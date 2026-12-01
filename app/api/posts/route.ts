@@ -6,6 +6,7 @@ import { publishPost } from '@/lib/publisher'
 import { z } from 'zod'
 import { rateLimitAsync, rateLimitKey, RATE_LIMITS } from '@/lib/rate-limit'
 import { validateMediaUrls, validateMediaUrlsDns } from '@/lib/media-url'
+import { formatValidationError } from '@/lib/validation-error'
 
 const POST_STATUSES = ['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED'] as const
 
@@ -51,7 +52,8 @@ export async function POST(req: NextRequest) {
   }
   const parsed = CreatePostSchema.safeParse(body)
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 })
+    const details = parsed.error.flatten()
+    return NextResponse.json({ error: formatValidationError(details), details }, { status: 400 })
   }
 
   const { text, mediaUrls, targetAccountIds, scheduledAt } = parsed.data
