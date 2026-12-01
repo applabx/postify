@@ -42,14 +42,16 @@ function isLocalRuntime(): boolean {
 
 /**
  * devAuthEnabled — evaluated at call time (not module-load time).
- * Reads process.env freshly on every invocation so Docker runtime values
- * are always used, even if the webpack bundle was built without them.
+ * Dev auth accepts password "dev" for ANY email, so it must never be
+ * reachable on a public deployment. In production builds it is allowed only
+ * when explicitly enabled AND the app URL is a loopback host (local docker).
+ * A stray ENABLE_DEV_AUTH=true on a public host is ignored.
  */
-function getDevAuthEnabled(): boolean {
-  return (
-    process.env.ENABLE_DEV_AUTH === 'true' ||
-    (!process.env.NODE_ENV || process.env.NODE_ENV !== 'production')
-  )
+export function getDevAuthEnabled(): boolean {
+  // Never on a public host, whatever NODE_ENV says (unset NODE_ENV included).
+  if (!isLocalRuntime()) return false
+  if (process.env.NODE_ENV === 'production') return process.env.ENABLE_DEV_AUTH === 'true'
+  return true
 }
 
 /**
