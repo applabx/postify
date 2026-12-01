@@ -49,6 +49,15 @@ export async function GET() {
     status: 'ok',
     timestamp: new Date().toISOString(),
     commit: process.env.SOURCE_COMMIT || null,
+    // Commit the builder actually compiled. If it differs from `commit`, the
+    // orchestrator deployed a newer label than the code it built (stale-code
+    // guard; see scripts/check-health.py).
+    buildSha: process.env.NEXT_PUBLIC_BUILD_SHA || null,
+    stale: Boolean(
+      process.env.NEXT_PUBLIC_BUILD_SHA &&
+        process.env.SOURCE_COMMIT &&
+        process.env.NEXT_PUBLIC_BUILD_SHA !== process.env.SOURCE_COMMIT
+    ),
     // Immutable-deployment fingerprint: set by the orchestrator when the
     // container is pinned to a GHCR digest (see docs/OPERATIONS.md). Absent
     // until the deployment is digest-pinned.

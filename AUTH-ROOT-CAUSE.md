@@ -65,7 +65,7 @@ async authorize(credentials) {
 | `app/login/page.tsx` | Full email+password form, show/hide password, better errors |
 | `app/sidebar-nav.tsx` | User name/email display, `signOut()` button, active nav |
 | `docker-compose.yaml` | Cleaned up `env_file` reference |
-| `.env.example` | Added SMTP + `AUTH_USE_PRISMA_ADAPTER` |
+| `env.example` | Added SMTP + `AUTH_USE_PRISMA_ADAPTER` |
 | `package.json` | Added: `bcryptjs`, `nodemailer`, `@types/bcryptjs`, `@types/nodemailer` |
 
 ### Prisma Migration Required

@@ -5,6 +5,8 @@ import { sendEmail, emailVerificationTemplate } from '@/lib/email'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import crypto from 'crypto'
+import { rateLimitAsync } from '@/lib/rate-limit'
+import { getClientIp } from '@/lib/client-ip'
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const MIN_PASSWORD_LENGTH = 8
@@ -40,8 +42,31 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Name must be at least 2 characters' }, { status: 400 })
     }
 
+    // ── Abuse limits (before any DB work) ────────────────────────────────────
+    // Registration is a public, unauthenticated endpoint: cap it per IP and per
+    // email so it cannot be used for mail bombing / account flooding.
+    const ip = getClientIp(req.headers)
+    const normalizedEmail = email.toLowerCase()
+    const ipLimit = await rateLimitAsync(`register-ip:${ip}`, { windowMs: 60 * 60_000, max: 5 })
+    if (!ipLimit.allowed) {
+      return NextResponse.json(
+        { error: 'Too many registration attempts. Please try again later.' },
+        { status: 429 }
+      )
+    }
+    const emailLimit = await rateLimitAsync(`register-email:${normalizedEmail}`, {
+      windowMs: 60 * 60_000,
+      max: 3,
+    })
+    if (!emailLimit.allowed) {
+      return NextResponse.json(
+        { error: 'Too many registration attempts for this email. Please try again later.' },
+        { status: 429 }
+      )
+    }
+
     // Check for existing user
-    const existing = await prisma.user.findUnique({ where: { email: email.toLowerCase() } })
+    const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } })
     if (existing) {
       return NextResponse.json(
         { error: 'An account with this email already exists' },

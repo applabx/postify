@@ -41,4 +41,5 @@ jobs:
       - run: npm run lint:gate
       - run: npx prisma validate
       - run: npx tsx --test --test-force-exit tests/*.test.ts
+      - run: npm audit --omit=dev --audit-level=high
       - run: npm run build

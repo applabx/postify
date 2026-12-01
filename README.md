@@ -39,7 +39,7 @@ docker compose up -d db redis
 ### 3. Configure environment
 
 ```bash
-cp .env.example .env
+cp env.example .env
 ```
 
 Edit `.env` — at minimum fill in:
@@ -168,7 +168,7 @@ git clone <your-repo> /var/www/postify
 cd /var/www/postify
 
 # Set up env
-cp .env.example .env
+cp env.example .env
 nano .env  # fill in all production values
 
 # Install, build, run
@@ -198,7 +198,7 @@ scp -r . root@your-droplet:/var/www/postify
 # SSH in
 ssh root@your-droplet
 cd /var/www/postify
-cp .env.example .env && nano .env
+cp env.example .env && nano .env
 
 # Build + run
 docker compose --profile app up -d
@@ -349,7 +349,7 @@ The daily cron at `/api/cron/refresh-tokens` handles LinkedIn, Meta, Twitter, an
 
 ```bash
 # Add to crontab (runs at 3am Ho Chi Minh time = 8pm UTC)
-0 20 * * * curl -s "https://yourdomain.com/api/cron/refresh-tokens?secret=YOUR_CRON_SECRET" >> /var/log/postify/cron.log 2>&1
+0 20 * * * curl -fsS -H "Authorization: Bearer $CRON_SECRET" https://yourdomain.com/api/cron/refresh-tokens >> /var/log/postify/cron.log 2>&1
 ```
 
 ---

@@ -3,6 +3,7 @@ import { http } from './oauth/http'
 import { decryptSecret, encryptSecret } from './secrets'
 import { refreshBlueskySession } from './oauth/platforms'
 import { safeCaptureException } from './sentry'
+import { safeError } from './safe-error'
 
 // Run this on a cron job daily: refreshes tokens expiring within 7 days
 export async function refreshExpiringTokens() {
@@ -32,7 +33,7 @@ export async function refreshExpiringTokens() {
         await refreshBlueskyToken(account.id, decryptSecret(account.refreshToken!))
       }
     } catch (err: any) {
-      console.error(`[TokenRefresh] Failed for account ${account.id} (${account.platform}):`, err.message)
+      console.error(`[TokenRefresh] Failed for account ${account.id} (${account.platform}):`, safeError(err))
       safeCaptureException(err, { phase: 'token-refresh', platform: account.platform })
       // Mark as expired so user sees the reconnect prompt
       await prisma.socialAccount.update({

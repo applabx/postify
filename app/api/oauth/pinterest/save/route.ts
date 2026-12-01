@@ -12,19 +12,27 @@ export async function POST(req: NextRequest) {
   }
 
   const body = await req.json() as { key: string; board: { id: string; name: string } }
-  const { key, board } = body
+  const { key } = body
 
   const pending = consumeOAuthData<{
     accessToken: string
     refreshToken: string
     expiresIn: number
     boards: Array<{ id: string; name: string }>
-  }>(key)
+  }>(key, session.user.id)
   if (!pending) {
     return NextResponse.json({ error: 'Session expired. Please reconnect Pinterest.' }, { status: 400 })
   }
 
   const { accessToken, refreshToken, expiresIn } = pending
+
+  // The board must be one the provider returned for this flow — never trust a
+  // client-supplied id/name pair with the account's access token.
+  const board = pending.boards.find((b) => b.id === body.board?.id)
+  if (!board) {
+    return NextResponse.json({ error: 'Unknown Pinterest board' }, { status: 400 })
+  }
+
   const tokenExpiry = expiresIn ? new Date(Date.now() + expiresIn * 1000).toISOString() : null
 
   await prisma.socialAccount.upsert({

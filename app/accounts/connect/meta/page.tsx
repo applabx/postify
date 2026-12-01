@@ -8,7 +8,6 @@ interface FacebookPage {
   name: string
   category: string
   pictureUrl?: string
-  pageAccessToken: string
   instagramAccountId?: string
 }
 
@@ -20,7 +19,6 @@ interface FacebookGroup {
 }
 
 interface PendingData {
-  accessToken: string
   pages: FacebookPage[]
   groups: FacebookGroup[]
 }

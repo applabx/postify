@@ -45,3 +45,7 @@ Thumbs.db
 # Test
 coverage/
 dist
+
+# Python bytecode produced by scripts/*.py checks
+__pycache__/
+*.pyc

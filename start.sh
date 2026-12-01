@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT_DIR"
 
 if [ ! -f ".env" ]; then
-  echo "Missing .env. Create it first: cp .env.example .env"
+  echo "Missing .env. Create it first: cp env.example .env"
   exit 1
 fi
 

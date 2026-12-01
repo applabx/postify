@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { createHash } from 'crypto'
 import { rateLimitAsync, rateLimitKey, RATE_LIMITS } from '@/lib/rate-limit'
+import { safeError } from '@/lib/safe-error'
 
 // POST /api/upload
 // Client sends file as FormData, server signs and proxies to Cloudinary
@@ -103,7 +104,7 @@ export async function POST(req: NextRequest) {
 
     if (!uploadRes.ok) {
       const err = await uploadRes.json()
-      console.error('Cloudinary error:', err)
+      console.error('Cloudinary error:', safeError(err))
       return NextResponse.json({ error: 'Upload failed', detail: err.error?.message }, { status: 500 })
     }
 
@@ -124,7 +125,7 @@ export async function POST(req: NextRequest) {
       },
     })
   } catch (err: any) {
-    console.error('Upload error:', err)
+    console.error('Upload error:', safeError(err))
     return NextResponse.json({ error: 'Upload failed' }, { status: 500 })
   }
 }

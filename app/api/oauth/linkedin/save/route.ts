@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
     tokenExpiry: string
     pages: LinkedInPage[]
   }
-  const pending = consumeOAuthData<PendingData>(key)
+  const pending = consumeOAuthData<PendingData>(key, session.user.id)
   if (!pending) {
     return NextResponse.json({ error: 'Session expired. Please reconnect LinkedIn.' }, { status: 400 })
   }

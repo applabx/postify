@@ -22,7 +22,7 @@ async function main() {
 
   console.log(`Dev user ready: ${user.email} (id: ${user.id})`)
   console.log('\nNext steps:')
-  console.log('  1. Copy .env.example to .env and fill in your credentials')
+  console.log('  1. Copy env.example to .env and fill in your credentials')
   console.log('  2. Run: npx prisma db push')
   console.log('  3. Run: npm run dev')
   console.log('  4. Go to /accounts and connect your social platforms')

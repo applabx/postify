@@ -18,7 +18,7 @@ export async function POST(req: NextRequest) {
     accessToken: string
     accessTokenSecret: string
     blogs: Array<{ name: string; title?: string }>
-  }>(key)
+  }>(key, session.user.id)
   if (!pending) {
     return NextResponse.json({ error: 'Session expired. Please reconnect Tumblr.' }, { status: 400 })
   }
@@ -29,8 +29,17 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'No blogs selected' }, { status: 400 })
   }
 
+  // Only blogs the provider returned for this flow may be saved.
+  const blogsToSave = selectedBlogs
+    .map((selected) => pending.blogs.find((b) => b.name === selected?.name))
+    .filter((b): b is { name: string; title?: string } => !!b)
+
+  if (blogsToSave.length === 0) {
+    return NextResponse.json({ error: 'Unknown Tumblr blog' }, { status: 400 })
+  }
+
   const saved = await Promise.all(
-    selectedBlogs.map((blog: any) =>
+    blogsToSave.map((blog) =>
       prisma.socialAccount.upsert({
         where: {
           userId_platform_externalId: {

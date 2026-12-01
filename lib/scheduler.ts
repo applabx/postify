@@ -3,6 +3,7 @@ import { prisma } from './prisma'
 import { publishPost } from './publisher'
 import { safeCaptureException, safeCaptureMessage } from './sentry'
 import './env'  // startup env validation (runs on import)
+import { safeError } from './safe-error'
 
 // ─── Queue setup ─────────────────────────────────────────────────────────────
 let publishQueue: Bull.Queue | null = null
@@ -59,7 +60,7 @@ export function registerPublishProcessor(queue: Bull.Queue): void {
   })
 
   queue.on('failed', (job, err) => {
-    console.error(`[Queue] Job ${job.id} failed:`, err.message)
+    console.error(`[Queue] Job ${job.id} failed:`, safeError(err))
     safeCaptureException(err, { phase: 'queue-job-failed', jobId: String(job.id) })
   })
 
@@ -137,7 +138,7 @@ export async function reconcileScheduledJobs(): Promise<void> {
         recovered++
       } catch (err) {
         failed++
-        console.error(`[Scheduler] Reconciliation failed for post ${post.id}:`, err)
+        console.error(`[Scheduler] Reconciliation failed for post ${post.id}:`, safeError(err))
       }
     }
 
@@ -191,7 +192,7 @@ export async function reconcileScheduledJobs(): Promise<void> {
 
         console.log(`[Scheduler] Recovered stuck PUBLISHING post ${post.id} → ${finalStatus} (${successCount} succeeded)`)
       } catch (err) {
-        console.error(`[Scheduler] Failed to recover stuck post ${post.id}:`, err)
+        console.error(`[Scheduler] Failed to recover stuck post ${post.id}:`, safeError(err))
       }
     }
 
@@ -200,7 +201,7 @@ export async function reconcileScheduledJobs(): Promise<void> {
     }
   } catch (err) {
     // Redis or DB unavailable — log and continue without crashing the app
-    console.error('[Scheduler] Reconciliation skipped (Redis or DB unavailable):', err)
+    console.error('[Scheduler] Reconciliation skipped (Redis or DB unavailable):', safeError(err))
   }
 }
 

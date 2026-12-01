@@ -12,8 +12,6 @@ interface Board {
 }
 
 interface PendingData {
-  accessToken: string
-  refreshToken?: string
   expiresIn?: number
   boards: Board[]
 }

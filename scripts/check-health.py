@@ -5,8 +5,14 @@ Usage:
   python3 scripts/check-health.py <health-json-file> <expected-commit> [expected-digest|-]
 
 Environment:
-  REQUIRE_IMAGE_DIGEST=true — fail when the deployment is not digest-pinned
-  (health.image missing or != expected-digest) — immutable-deployment mode.
+  DEPLOY_MODE=source|digest — how production is deployed.
+    source (default when PROD_REQUIRE_DIGEST is unset): Coolify builds from the
+      git source, so health.image is null. The run passes when the live commit
+      matches and the build-time SHA is not stale; it prints an explicit warning
+      that the deployment is not digest-pinned.
+    digest: the deployment must be pinned to the release digest
+      (health.image == expected digest).
+  REQUIRE_IMAGE_DIGEST=true — legacy alias for DEPLOY_MODE=digest.
 
 Asserts (Phase 6 smoke tests):
   - status == "ok"
@@ -28,6 +34,10 @@ def main() -> int:
     path, expected_commit = sys.argv[1], sys.argv[2]
     expected_digest = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] != "-" else None
     require_digest = os.environ.get("REQUIRE_IMAGE_DIGEST") == "true"
+    deploy_mode = os.environ.get("DEPLOY_MODE") or ("digest" if require_digest else "source")
+    if deploy_mode not in ("source", "digest"):
+        print(f"::error:: DEPLOY_MODE must be 'source' or 'digest', got {deploy_mode!r}")
+        return 1
 
     with open(path) as f:
         body = json.load(f)
@@ -44,17 +54,35 @@ def main() -> int:
     uptime = body.get("uptimeSec", 0)
     assert uptime >= 30, f"container restarted recently (uptimeSec={uptime})"
 
+    # Stale-code guard: the runtime SOURCE_COMMIT label can point at newer code
+    # than the clone that was built. buildSha is baked into the bundle at build
+    # time; when both are present they must agree.
+    if body.get("stale") is True:
+        print(
+            "::error:: stale deployment — buildSha "
+            f"{body.get('buildSha')!r} != runtime commit {body.get('commit')!r}"
+        )
+        return 1
+
     image = body.get("image")
-    if image:
+    if deploy_mode == "digest":
+        if not image:
+            print("::error:: DEPLOY_MODE=digest but health.image is missing (not digest-pinned)")
+            return 1
         if expected_digest and image != expected_digest:
             print(f"::error:: running image {image} != release digest {expected_digest}")
             return 1
         print("image matches release digest:", image)
-    elif require_digest:
-        print("::error:: deployment is not digest-pinned (health.image missing)")
-        return 1
     else:
-        print("health.image absent — deployment not yet digest-pinned (see docs/OPERATIONS.md)")
+        if image and expected_digest and image != expected_digest:
+            print(f"::error:: running image {image} != release digest {expected_digest}")
+            return 1
+        if not image:
+            print(
+                "WARNING: source-build deployment (health.image absent) — commit and "
+                "buildSha verified, artifact verified by the release workflow; "
+                "digest pinning is still recommended (docs/OPERATIONS.md)"
+            )
 
     # Stale-code guard: a commit label alone can lie (Coolify sets
     # SOURCE_COMMIT from the deploy event even when its source clone is

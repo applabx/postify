@@ -168,8 +168,36 @@ jobs:
             - **Migration:** applied at container start (`prisma migrate deploy`)
           files: release-manifest.json
 
-  deploy-coolify:
+  ci-gate:
     needs: build-and-push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Require CI success for this SHA before deploying
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          deadline=$((SECONDS + 1800))
+          while [ $SECONDS -lt $deadline ]; do
+            rc=2
+            if python3 scripts/check-ci.py "${{ github.repository }}" "${{ github.sha }}"; then
+              exit 0
+            else
+              rc=$?
+            fi
+            if [ $rc -ne 2 ]; then exit $rc; fi
+            sleep 20
+          done
+          echo "CI did not pass within 30 minutes — refusing to deploy" >&2
+          exit 1
+
+  deploy-coolify:
+    needs: [build-and-push, ci-gate]
     runs-on: ubuntu-latest
     env:
       COOLIFY_API_KEY: ${{ secrets.COOLIFY_API_KEY }}
@@ -232,18 +260,36 @@ jobs:
           PROD_ORIGIN_IP: ${{ vars.PROD_ORIGIN_IP || '178.105.157.205' }}
         run: |
           HOST=$(printf '%s' "$HEALTH_URL" | sed -E 's|https?://([^/:]+).*|\1|')
-          body=$(curl -sS --max-time 10 "$HEALTH_URL" 2>/dev/null || true)
-          valid=$(printf '%s' "$body" | python3 -c "import json,sys;json.load(sys.stdin);print('ok')" 2>/dev/null || true)
-          if [ "$valid" != "ok" ]; then
-            echo "Cloudflare blocked runner egress — falling back to origin $HOST -> $PROD_ORIGIN_IP"
-            echo "cf body head: $(printf '%s' "$body" | head -c 120)"
-            body=$(curl -sS --max-time 10 --resolve "$HOST:443:$PROD_ORIGIN_IP" -w '\n__CURL_EXIT__:%{exitcode}' "$HEALTH_URL" 2>/tmp/curlerr || true)
-            echo "origin curl exit=$? stderr=$(head -c 200 /tmp/curlerr 2>/dev/null)"
-            echo "origin body head: $(printf '%s' "$body" | head -c 160)"
-          fi
-          printf '%s' "$body" | sed 's/__CURL_EXIT__:.*//' > /tmp/health.json
-          REQUIRE_IMAGE_DIGEST=${{ vars.PROD_REQUIRE_DIGEST == 'true' }} \
-            python3 scripts/check-health.py /tmp/health.json '${{ github.sha }}' '${{ needs.build-and-push.outputs.digest }}'
+          # A freshly deployed container reports the new commit immediately but
+          # fails the uptimeSec >= 30 restart guard for the first 30 seconds.
+          # Retry the whole smoke check (bounded) instead of failing on that race.
+          deadline=$((SECONDS + 300))
+          attempt=0
+          while :; do
+            attempt=$((attempt + 1))
+            body=$(curl -sS --max-time 10 "$HEALTH_URL" 2>/dev/null || true)
+            valid=$(printf '%s' "$body" | python3 -c "import json,sys;json.load(sys.stdin);print('ok')" 2>/dev/null || true)
+            if [ "$valid" != "ok" ]; then
+              echo "Cloudflare blocked runner egress — falling back to origin $HOST -> $PROD_ORIGIN_IP"
+              echo "cf body head: $(printf '%s' "$body" | head -c 120)"
+              body=$(curl -sS --max-time 10 --resolve "$HOST:443:$PROD_ORIGIN_IP" -w '\n__CURL_EXIT__:%{exitcode}' "$HEALTH_URL" 2>/tmp/curlerr || true)
+              echo "origin curl exit=$? stderr=$(head -c 200 /tmp/curlerr 2>/dev/null)"
+              echo "origin body head: $(printf '%s' "$body" | head -c 160)"
+            fi
+            printf '%s' "$body" | sed 's/__CURL_EXIT__:.*//' > /tmp/health.json
+            if DEPLOY_MODE=${{ vars.DEPLOY_MODE || 'source' }} \
+               REQUIRE_IMAGE_DIGEST=${{ vars.PROD_REQUIRE_DIGEST == 'true' }} \
+                 python3 scripts/check-health.py /tmp/health.json '${{ github.sha }}' '${{ needs.build-and-push.outputs.digest }}'; then
+              echo "smoke passed on attempt $attempt"
+              exit 0
+            fi
+            if [ $SECONDS -ge $deadline ]; then
+              echo "::error:: smoke check did not pass within 5 minutes (attempts=$attempt)"
+              exit 1
+            fi
+            echo "smoke not green yet (attempt $attempt) — retrying in 15s"
+            sleep 15
+          done
 
   release-checklist:
     needs: [build-and-push, smoke-test]

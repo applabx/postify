@@ -8,6 +8,7 @@ import { randomBytes, createHash, createHmac } from 'crypto'
 import { setOAuthStateCookie } from '@/lib/oauth-state'
 import { redirectTo } from '@/lib/redirect-url'
 import { oauthEvent, oauthError } from '@/lib/oauth/telemetry'
+import { safeError } from '@/lib/safe-error'
 
 // GET /api/oauth/[platform]/start
 // Redirects the user to the correct OAuth consent screen
@@ -26,7 +27,7 @@ export async function GET(
   try {
     return await buildAuthUrl(platform, state)
   } catch (err) {
-    console.error(`[OAuth] start failed for ${platform}:`, err)
+    console.error(`[OAuth] start failed for ${platform}:`, safeError(err))
     oauthError(platform, 'start', err)
     return NextResponse.redirect(redirectTo(`/accounts?error=${platform}_failed`))
   }

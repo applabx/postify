@@ -12,8 +12,6 @@ interface TumblrBlog {
 }
 
 interface PendingData {
-  accessToken: string
-  accessTokenSecret: string
   blogs: TumblrBlog[]
 }
 

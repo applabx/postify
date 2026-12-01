@@ -40,7 +40,7 @@ export function validateEnv(platforms: (keyof typeof PLATFORM_REQUIRED)[] = []) 
 
   if (missing.length > 0) {
     throw new Error(
-      `Missing required environment variables:\n${missing.map(k => `  - ${k}`).join('\n')}\n\nSee .env.example for setup instructions.`
+      `Missing required environment variables:\n${missing.map(k => `  - ${k}`).join('\n')}\n\nSee env.example for setup instructions.`
     )
   }
 
@@ -67,6 +67,16 @@ export function validateEnv(platforms: (keyof typeof PLATFORM_REQUIRED)[] = []) 
       throw new Error(`NEXT_PUBLIC_APP_URL is not a valid URL: "${process.env.NEXT_PUBLIC_APP_URL}"`)
     }
   }
+}
+
+// Dev auth on a public production host is ignored by lib/auth.ts; say so loudly.
+if (
+  typeof window === 'undefined' &&
+  process.env.NODE_ENV === 'production' &&
+  process.env.ENABLE_DEV_AUTH === 'true' &&
+  !/^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:|\/|$)/.test(process.env.NEXTAUTH_URL || '')
+) {
+  console.error('[Postify] SECURITY: ENABLE_DEV_AUTH=true is ignored on a public production host. Remove it from the deployment env.')
 }
 
 // Check core env vars at module load time (runs once on server start)

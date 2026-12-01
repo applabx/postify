@@ -5,6 +5,8 @@ import { PrismaAdapter } from '@next-auth/prisma-adapter'
 import { prisma } from './prisma'
 import bcrypt from 'bcryptjs'
 import Redis from 'ioredis'
+import { getClientIp } from './client-ip'
+import { isLocked, nextLockoutState, shouldResetAttempts } from './login-lockout'
 
 // ─── Redis client (lazy singleton — shared across all workers) ────────────────
 
@@ -42,14 +44,16 @@ function isLocalRuntime(): boolean {
 
 /**
  * devAuthEnabled — evaluated at call time (not module-load time).
- * Reads process.env freshly on every invocation so Docker runtime values
- * are always used, even if the webpack bundle was built without them.
+ * Dev auth accepts password "dev" for ANY email, so it must never be
+ * reachable on a public deployment. In production builds it is allowed only
+ * when explicitly enabled AND the app URL is a loopback host (local docker).
+ * A stray ENABLE_DEV_AUTH=true on a public host is ignored.
  */
-function getDevAuthEnabled(): boolean {
-  return (
-    process.env.ENABLE_DEV_AUTH === 'true' ||
-    (!process.env.NODE_ENV || process.env.NODE_ENV !== 'production')
-  )
+export function getDevAuthEnabled(): boolean {
+  // Never on a public host, whatever NODE_ENV says (unset NODE_ENV included).
+  if (!isLocalRuntime()) return false
+  if (process.env.NODE_ENV === 'production') return process.env.ENABLE_DEV_AUTH === 'true'
+  return true
 }
 
 /**
@@ -77,7 +81,10 @@ const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000 // 15 minutes
 const MAX_ATTEMPTS_PER_WINDOW = 20
 
 // Synchronous in-memory check (fallback only — not shared across workers)
-export function checkRateLimit(key: string): { allowed: boolean } {
+export function checkRateLimit(
+  key: string,
+  max: number = MAX_ATTEMPTS_PER_WINDOW
+): { allowed: boolean } {
   const now = Date.now()
   const entry = rateLimitMap.get(key)
 
@@ -86,7 +93,7 @@ export function checkRateLimit(key: string): { allowed: boolean } {
     return { allowed: true }
   }
 
-  if (entry.count >= MAX_ATTEMPTS_PER_WINDOW) {
+  if (entry.count >= max) {
     return { allowed: false }
   }
 
@@ -95,7 +102,10 @@ export function checkRateLimit(key: string): { allowed: boolean } {
 }
 
 // Async — uses Redis when available (global across all workers), falls back to in-memory
-export async function checkRateLimitAsync(key: string): Promise<{ allowed: boolean }> {
+export async function checkRateLimitAsync(
+  key: string,
+  max: number = MAX_ATTEMPTS_PER_WINDOW
+): Promise<{ allowed: boolean }> {
   const redis = getRedis()
 
   if (redis) {
@@ -117,7 +127,7 @@ export async function checkRateLimitAsync(key: string): Promise<{ allowed: boole
         // limit — fall through to the in-memory limiter instead of
         // evaluating `undefined <= MAX_ATTEMPTS` (which is always false).
         if (typeof count !== 'number' || typeof ttl !== 'number') {
-          return checkRateLimit(key)
+          return checkRateLimit(key, max)
         }
 
         // Set expiry on first request in this window
@@ -125,7 +135,7 @@ export async function checkRateLimitAsync(key: string): Promise<{ allowed: boole
           await redis.pexpire(rlKey, RATE_LIMIT_WINDOW_MS)
         }
 
-        return { allowed: count <= MAX_ATTEMPTS_PER_WINDOW }
+        return { allowed: count <= max }
       }
     } catch {
       // Redis unavailable — fall through to in-memory
@@ -133,7 +143,7 @@ export async function checkRateLimitAsync(key: string): Promise<{ allowed: boole
   }
 
   // In-memory fallback
-  return checkRateLimit(key)
+  return checkRateLimit(key, max)
 }
 
 export async function clearRateLimit(key: string): Promise<void> {
@@ -166,22 +176,44 @@ export const authOptions: NextAuthOptions = {
         email: { label: 'Email', type: 'email' },
         password: { label: 'Password', type: 'password' },
       },
-      async authorize(credentials) {
+      async authorize(credentials, req) {
         if (!credentials?.email || !credentials?.password) return null
 
-        // ── Rate limit by IP + email ──────────────────────────────────────────
+        // ── Rate limit: per IP, per account, per IP+account ──────────────────
+        // The client IP is resolved through the trusted-proxy policy
+        // (lib/client-ip.ts) instead of blindly trusting X-Forwarded-For, so
+        // an attacker cannot rotate spoofed headers to dodge the limiter.
         const creds = credentials as { email: string; password: string }
-        const ip =
-          (credentials as unknown as { request?: { headers?: Record<string, string> } })
-            .request?.headers?.['x-forwarded-for'] ||
-          (credentials as unknown as { request?: { headers?: Record<string, string> } })
-            .request?.headers?.['x-real-ip'] ||
-          'unknown'
-        const rlKey = `${ip}:${creds.email}`
-        const { allowed } = await checkRateLimitAsync(rlKey)
-        if (!allowed) {
-          console.warn(`[Auth] Rate limit exceeded for ${rlKey}`)
-          throw new Error('Too many login attempts. Please try again in 15 minutes.')
+        // NextAuth v4 hands the request headers to authorize() as the second
+        // argument. Reading them from `credentials` (as the previous version
+        // did) always yielded an empty object, so every production login was
+        // bucketed under "unknown". Accept both shapes for safety.
+        const rawHeaders = ((req?.headers ??
+          (credentials as unknown as { request?: { headers?: Record<string, string | string[]> } })
+            .request?.headers ??
+          {}) as Record<string, string | string[] | undefined>)
+        const ip = getClientIp({
+          get: (name) => {
+            const value = rawHeaders[name] ?? rawHeaders[name.toLowerCase()]
+            if (Array.isArray(value)) return value.join(', ')
+            return value ?? null
+          },
+        })
+        const emailKey = String(creds.email).trim().toLowerCase()
+        const rlKeys = [
+          { key: `login-pair:${ip}:${emailKey}`, max: 20, bucket: 'pair' },
+          { key: `login-ip:${ip}`, max: 60, bucket: 'ip' },
+          { key: `login-email:${emailKey}`, max: 30, bucket: 'email' },
+        ]
+        for (const limiter of rlKeys) {
+          const { allowed } = await checkRateLimitAsync(limiter.key, limiter.max)
+          if (!allowed) {
+            console.warn(`[Auth] Rate limit exceeded (bucket=${limiter.bucket})`)
+            throw new Error('Too many login attempts. Please try again in 15 minutes.')
+          }
+        }
+        const clearLoginLimits = async () => {
+          for (const limiter of rlKeys) await clearRateLimit(limiter.key)
         }
 
         // ── Dev-mode bypass ──────────────────────────────────────────────────
@@ -189,7 +221,7 @@ export const authOptions: NextAuthOptions = {
         const usePrismaAdapter = getUsePrismaAdapter()
 
         if (devAuthEnabled && creds.password === 'dev') {
-          await clearRateLimit(rlKey)
+          await clearLoginLimits()
           // Dev mode: create/return user via DB (fast path for development)
           if (!usePrismaAdapter) {
             return {
@@ -226,39 +258,43 @@ export const authOptions: NextAuthOptions = {
           })
 
           if (!user || !user.passwordHash) {
-            await clearRateLimit(rlKey)
+            // No reset: clearing here would let an attacker probe unlimited
+            // unknown addresses from one IP.
             return null
           }
 
           // Block login while account is locked
-          if (user.lockedUntil && user.lockedUntil > new Date()) {
-            const remaining = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000)
-            console.warn(`[Auth] Login blocked — account locked for ${creds.email}, ${remaining}min remaining`)
+          if (isLocked(user.lockedUntil)) {
+            const remaining = Math.ceil((user.lockedUntil!.getTime() - Date.now()) / 60000)
+            console.warn(`[Auth] Login blocked — account locked (user ${user.id}), ${remaining}min remaining`)
             throw new Error('CredentialsSignin')
           }
 
+          // Expired locks reset the counter: a lock can never be extended into
+          // a permanent denial of service by further failed attempts.
+          const previousAttempts = shouldResetAttempts(user.lockedUntil)
+            ? 0
+            : user.failedLoginAttempts
+
           const passwordMatch = await bcrypt.compare(creds.password, user.passwordHash)
           if (!passwordMatch) {
-            // Increment failed login count
+            const next = nextLockoutState(previousAttempts)
             await prisma.user.update({
               where: { id: user.id },
               data: {
-                failedLoginAttempts: { increment: 1 },
-                lockedUntil:
-                  user.failedLoginAttempts >= 4
-                    ? new Date(Date.now() + 15 * 60 * 1000)
-                    : undefined,
+                failedLoginAttempts: next.failedLoginAttempts,
+                lockedUntil: next.lockedUntil,
               },
             })
             console.warn(
-              `[Auth] Failed login for ${creds.email}, attempt ${user.failedLoginAttempts + 1}`
+              `[Auth] Failed login for user ${user.id} (attempt ${next.failedLoginAttempts})`
             )
             return null
           }
 
           // Block unverified users — they must click the email link first
           if (!user.emailVerified) {
-            await clearRateLimit(rlKey)
+            await clearLoginLimits()
             console.warn(`[Auth] Login blocked — email not verified: ${creds.email}`)
             // Use CredentialsSignin so NextAuth preserves the error redirect
             // (NextAuth only passes through CredentialsSignin; all other thrown
@@ -267,8 +303,8 @@ export const authOptions: NextAuthOptions = {
           }
 
           // Success — reset failed attempts, clear rate limit
-          await clearRateLimit(rlKey)
-          if (user.failedLoginAttempts > 0 || user.lockedUntil) {
+          await clearLoginLimits()
+          if (previousAttempts > 0 || user.lockedUntil) {
             await prisma.user.update({
               where: { id: user.id },
               data: { failedLoginAttempts: 0, lockedUntil: null },

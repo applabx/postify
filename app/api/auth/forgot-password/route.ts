@@ -5,6 +5,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import crypto from 'crypto'
 import { reviewerResetBlocked } from '@/lib/authz'
+import { rateLimitAsync } from '@/lib/rate-limit'
+import { getClientIp } from '@/lib/client-ip'
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const RESET_TOKEN_EXPIRY_MS = 60 * 60 * 1000 // 1 hour
@@ -24,6 +26,23 @@ export async function POST(req: NextRequest) {
     }
 
     const normalizedEmail = email.toLowerCase()
+
+    // ── Abuse limits ─────────────────────────────────────────────────────────
+    // Password-reset mail is the classic unauthenticated spam vector. Limits are
+    // applied before the user lookup so the timing/behaviour does not reveal
+    // whether an address exists. The generic message is still returned on 429
+    // to avoid enumeration.
+    const ip = getClientIp(req.headers)
+    const ipLimit = await rateLimitAsync(`forgot-ip:${ip}`, { windowMs: 15 * 60_000, max: 5 })
+    const emailLimit = await rateLimitAsync(`forgot-email:${normalizedEmail}`, {
+      windowMs: 60 * 60_000,
+      max: 3,
+    })
+    if (!ipLimit.allowed || !emailLimit.allowed) {
+      const generic = 'If an account with that email exists, we sent a password reset link.'
+      return NextResponse.json({ success: true, message: generic })
+    }
+
     const user = await prisma.user.findUnique({ where: { email: normalizedEmail } })
 
     // Always return success to prevent email enumeration

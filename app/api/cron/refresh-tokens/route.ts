@@ -1,22 +1,45 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { refreshExpiringTokens } from '@/lib/token-refresh'
+import { safeError } from '@/lib/safe-error'
+import { authorizeCron } from '@/lib/cron-auth'
 
-// GET /api/cron/refresh-tokens
-// Secure this endpoint with a secret key in production
-// Add to your crontab: 0 3 * * * curl https://yourdomain.com/api/cron/refresh-tokens?secret=YOUR_SECRET
+/**
+ * Daily token refresh.
+ *
+ * Auth: `Authorization: Bearer <CRON_SECRET>` only. The secret is compared in
+ * constant time and is never accepted from the query string (URLs are written
+ * to proxy/CDN access logs).
+ *
+ *   curl -fsS -H "Authorization: Bearer $CRON_SECRET" \
+ *     https://postify.applabx.com/api/cron/refresh-tokens
+ *
+ * Fails closed when CRON_SECRET is not configured.
+ */
+
 export async function GET(req: NextRequest) {
-  const { searchParams } = new URL(req.url)
-  const secret = searchParams.get('secret')
-
-  if (secret !== process.env.CRON_SECRET) {
+  const auth = authorizeCron({
+    authorization: req.headers.get('authorization'),
+    querySecret: new URL(req.url).searchParams.get('secret'),
+    expectedSecret: process.env.CRON_SECRET,
+    allowLegacyQuery: process.env.CRON_ALLOW_LEGACY_QUERY === 'true',
+  })
+  if (auth.via === 'query-legacy') {
+    // Migration aid only: values are never logged.
+    console.warn('[Cron] legacy ?secret= authentication used — switch to Authorization: Bearer')
+  }
+  if (!auth.ok) {
+    if (auth.status === 503) {
+      console.error('[Cron] CRON_SECRET is not configured — refusing to run')
+      return NextResponse.json({ error: 'Cron is not configured' }, { status: 503 })
+    }
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
   try {
     await refreshExpiringTokens()
     return NextResponse.json({ success: true, timestamp: new Date().toISOString() })
-  } catch (err: any) {
-    console.error('[Cron] Token refresh failed:', err)
-    return NextResponse.json({ error: err.message }, { status: 500 })
+  } catch (err) {
+    console.error('[Cron] Token refresh failed:', safeError(err))
+    return NextResponse.json({ error: 'Token refresh failed' }, { status: 500 })
   }
 }

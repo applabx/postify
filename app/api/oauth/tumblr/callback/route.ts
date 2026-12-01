@@ -8,6 +8,7 @@ import { isValidOAuthState, clearOAuthStateCookie } from '@/lib/oauth-state'
 import { storeOAuthData } from '@/lib/oauth-temp-store'
 import { redirectTo } from '@/lib/redirect-url'
 import { oauthEvent, oauthError } from '@/lib/oauth/telemetry'
+import { safeError } from '@/lib/safe-error'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -43,7 +44,7 @@ export async function GET(req: NextRequest) {
       accessToken: tokens.accessToken,
       accessTokenSecret: tokens.accessTokenSecret,
       blogs,
-    })
+    }, session.user.id)
 
     const res = NextResponse.redirect(
       redirectTo(`/accounts/connect/tumblr?key=${key}`)
@@ -52,7 +53,7 @@ export async function GET(req: NextRequest) {
     oauthEvent('tumblr', 'callback', 'success')
     return res
   } catch (err: any) {
-    console.error('Tumblr OAuth error:', err.message)
+    console.error('Tumblr OAuth error:', safeError(err))
     oauthError('tumblr', 'callback', err)
     return NextResponse.redirect(redirectTo('/accounts?error=tumblr_failed'))
   }
