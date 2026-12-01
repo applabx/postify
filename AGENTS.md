@@ -60,6 +60,25 @@ Definition of done for any change: `tsc`, `lint:gate`, `npm test`, `npm run buil
 - No secrets in the repo. OC-Dev refuses to push any tree containing `.env*`, `.npmrc`, `*.pem|key` names or secret-like strings — the env template is `env.example`.
 - Update `HANDOFF.md` and `TODO.md` at the end of each session (a few lines, not reports).
 
+## Session protocol (mandatory for every implementation session)
+
+Priority order for all work: **security vulnerabilities → deployment reliability → publishing correctness → UX/performance → new features.**
+
+1. **Start:** read HANDOFF.md + TODO.md; `git log -5`; confirm you are on a branch based on current `master` (never on `master`). Start dev services if down (`postify-dev-services.sh status`).
+2. **Implement** one TODO item at a time, smallest diff that fully fixes it.
+3. **Self-audit the diff** before testing: auth/authorisation on every touched route, input validation, token/secret exposure (logs, responses, client bundles), idempotency of publish paths, error handling, migrations (none without approval).
+4. **Test — all must pass, report exact output:**
+   - Functional/unit + integration: `npx tsc --noEmit`, `npm run lint:gate`, `npm test` (add tests for every change; mock platform HTTP via `http.defaults.adapter`).
+   - Build: `npm run build && npm run build:worker`.
+   - Security: `npm audit --omit=dev` (no new high/critical), grep the diff for secrets, re-check any changed auth/redirect/upload logic with a negative test.
+   - E2E (dev server, dev-auth login, `PUBLISH_DRY_RUN=true`, seeded fake accounts): login → compose → Publish Now → schedule → queue → cancel → history → analytics → accounts, at desktop (1280 px) **and** mobile (375 px); no console errors; no horizontal overflow.
+   - Performance: note route timings from the dev log; for UI changes run Lighthouse mobile+desktop on the dev build and report scores; no regression >5 points.
+5. **Deliver:** commit with a clear message; push the `oc-dev/*` branch through OC-Dev review. The owner merges to `master` (ruleset: PR required) — merging auto-deploys via Coolify.
+6. **Live verification after each merge:** `curl -s https://postify.applabx.com/api/health` → `commit` = merged SHA and all components healthy; `/login` 200; protected routes redirect; the changed behaviour verified on production without publishing real posts. If verification fails, recommend immediate rollback (revert PR) and stop.
+7. **Close:** update HANDOFF.md (SHA, what changed, verified evidence, open issues) and TODO.md in a few lines. Never claim something passed that you did not run.
+
+Rollback: revert the merge commit through a PR (`git revert -m 1 <merge-sha>`) → merge → Coolify redeploys the previous code (~2 min). Schema changes need an explicit down-path before merge. Fallback image for the pre-recovery production code: `ghcr.io/applabx/postify:0d92d2e4b0c2a50d2e0d0437f249fe6ffab2a1f7` (`sha256:755da33c…`).
+
 ## Changes that need human approval
 
 Prisma schema/migrations, auth (`lib/auth.ts`, `middleware.ts`), token crypto (`lib/secrets.ts`), deployment files (`Dockerfile`, `docker-compose.yaml`, `deploy.sh`), `.github/workflows/*`, anything touching production or Coolify, and merging to `master`.
@@ -68,5 +87,7 @@ Prisma schema/migrations, auth (`lib/auth.ts`, `middleware.ts`), token crypto (`
 
 - Merge to `master` → Coolify (GitHub App) source-builds and deploys `https://postify.applabx.com` (~1–2 min); `release.yml` also builds `ghcr.io/applabx/postify:<sha>` (its smoke step currently fails closed because production is not digest-pinned).
 - Verify after merge: `curl -s https://postify.applabx.com/api/health` → `commit` equals the merged SHA, all components healthy.
-- Cloudflare fronts the site; origin `178.105.157.205`. Coolify app `eehzi4dz98bay175wko3wqut`. **No agent currently has Coolify API or SSH access** — see HANDOFF.md blockers.
+- Cloudflare fronts the site; origin `178.105.157.205`. Coolify app `eehzi4dz98bay175wko3wqut` at `https://coolify.applabx.com`.
+- Coolify API access lives in exactly one place: GitHub Actions secret `COOLIFY_API_KEY` (used by `release.yml` and `scripts/pin-coolify-digest.sh`). Agents never hold it; they verify deploys via `/api/health` and the Release run.
+- Repo variable `PROD_REQUIRE_DIGEST=true` makes the Release smoke test fail until production is digest-pinned; that red run does not block the Coolify GitHub-App deploy. Judge deploys by `/api/health.commit`.
 - LinkedIn OAuth must request exactly `openid profile email w_member_social` until Community Management API approval is confirmed (test-pinned). Always build redirects with `redirectTo()` (`lib/redirect-url.ts`), never `req.url`.

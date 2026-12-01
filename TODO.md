@@ -5,9 +5,18 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 ## Owner actions (blocking)
 
 - [ ] Merge PR `recovery/phase-0-1` → master, then verify `/api/health.commit`
-- [ ] Create scoped Coolify API token (GitHub secret `COOLIFY_API_KEY` + VPS file) — unblocks deploy verification, digest pin, worker, Redis AOF
+- [ ] OC-Dev UI: Postify → Pull + Approve setup (after merge)
+- [ ] Create Coolify API token (read+deploy) → GitHub secret `COOLIFY_API_KEY` only — unblocks digest pin, worker, Redis AOF
 - [ ] Rotate LinkedIn client secret; confirm Community Management API status for the production app
 - [ ] Platform approvals: Meta App Review, X paid tier, Pinterest Standard, Tumblr keys
+
+## P0 — security first
+
+- [ ] Production hardening via Coolify (runbook `QA/Phase-13-Operator-Cutover-Guide.md`): Redis AOF, worker container, digest pin — needs a write-scoped token or one owner UI session; until then the Release smoke gate stays red
+- [ ] `/api/oauth/pending`: return ids/names only; bind temp-store entries to `userId`
+- [ ] Login rate-limit uses real client IP (lockout DoS); rate-limit forgot-password/register
+- [ ] Release workflow: require CI success before `deploy-coolify`
+- [ ] Stop logging axios errors that contain tokens (meta save, upload, cron); cron secret via header + timing-safe compare
 
 ## P0 — publishing works on main platforms
 
@@ -19,12 +28,9 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [ ] Just-in-time token refresh in `publishToTarget` when `tokenExpiry` < 5 min (X, Bluesky); set Meta `tokenExpiry`
 - [ ] `finalizePostStatus(postId)` from DB target counts; call on every publisher/reconciler/failed path; include overdue SCHEDULED in reconciliation
 - [ ] Skip inactive (disconnected) accounts in publisher; clear tokens on disconnect
-- [ ] `/api/oauth/pending`: return ids/names only; bind temp-store entries to `userId`; move store to Redis
 - [ ] X: implement media upload (v2) or reject posts with media; Instagram: poll container status, use `REELS`
 - [ ] Timezone helper `lib/time.ts` (APP_TZ) for compose/queue/history; fix analytics `AT TIME ZONE`
 - [ ] Mobile layout: collapsible sidebar + single-column compose < 768 px
-- [ ] Login: real client IP for rate limit; avoid permanent lockout DoS
-- [ ] Release workflow: require CI success before `deploy-coolify`
 - [ ] Threads: separate OAuth flow; Tumblr: fix OAuth1 signing (keep request-token secret)
 
 ## P2
