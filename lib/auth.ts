@@ -176,7 +176,7 @@ export const authOptions: NextAuthOptions = {
         email: { label: 'Email', type: 'email' },
         password: { label: 'Password', type: 'password' },
       },
-      async authorize(credentials) {
+      async authorize(credentials, req) {
         if (!credentials?.email || !credentials?.password) return null
 
         // ── Rate limit: per IP, per account, per IP+account ──────────────────
@@ -184,11 +184,20 @@ export const authOptions: NextAuthOptions = {
         // (lib/client-ip.ts) instead of blindly trusting X-Forwarded-For, so
         // an attacker cannot rotate spoofed headers to dodge the limiter.
         const creds = credentials as { email: string; password: string }
-        const headers =
-          (credentials as unknown as { request?: { headers?: Record<string, string | undefined> } })
-            .request?.headers ?? {}
+        // NextAuth v4 hands the request headers to authorize() as the second
+        // argument. Reading them from `credentials` (as the previous version
+        // did) always yielded an empty object, so every production login was
+        // bucketed under "unknown". Accept both shapes for safety.
+        const rawHeaders = ((req?.headers ??
+          (credentials as unknown as { request?: { headers?: Record<string, string | string[]> } })
+            .request?.headers ??
+          {}) as Record<string, string | string[] | undefined>)
         const ip = getClientIp({
-          get: (name) => headers[name] ?? headers[name.toLowerCase()] ?? null,
+          get: (name) => {
+            const value = rawHeaders[name] ?? rawHeaders[name.toLowerCase()]
+            if (Array.isArray(value)) return value.join(', ')
+            return value ?? null
+          },
         })
         const emailKey = String(creds.email).trim().toLowerCase()
         const rlKeys = [

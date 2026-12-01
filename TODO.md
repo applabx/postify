@@ -34,7 +34,7 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [ ] Skip inactive (disconnected) accounts in publisher; clear tokens on disconnect
 - [ ] X: implement media upload (v2) or reject posts with media; Instagram: poll container status, use `REELS`
 - [ ] Timezone helper `lib/time.ts` (APP_TZ) for compose/queue/history; fix analytics `AT TIME ZONE`
-- [ ] Mobile layout: collapsible sidebar + single-column compose < 768 px
+- [ ] **Phase 2F** — mobile layout (collapsible sidebar, single-column compose < 768 px); Phase 2A.1 could not measure mobile viewports on the VPS (no Chromium system libs, no viewport emulation in the in-app browser)
 - [ ] Threads: separate OAuth flow; Tumblr: fix OAuth1 signing (keep request-token secret)
 
 ## P2

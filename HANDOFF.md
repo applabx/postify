@@ -9,6 +9,15 @@ Update at the end of every session (keep it short).
 - **Mac copy** `~/Developer/postify` untouched; integrity bundle in `~/Developer/postify-migration-20261201/` (and on VPS `~/postify-migration/`). All Mac refs verified identical on VPS/GitHub.
 - **Production:** healthy, uptime ~114 d, source build of `0d92d2e` (not GHCR-digest pinned), web process runs the queue, 0 publishes in 24 h. GHCR `0d92d2e` image = `sha256:755da33c…`. Release runs since 2026-08-07 fail closed at the digest smoke gate.
 
+### Phase 2A.1 verification (2026-12-01)
+
+- **Container gate green on the candidate**: `Container Scan` (workflow `46719580847`) built the PR head and Trivy passed (0 HIGH/CRITICAL fixable, `ignore-unfixed`), plus CI. Both are now check-runs on the PR SHA.
+- **Login proxy bug found and fixed**: NextAuth v4 passes request headers as the second `authorize()` argument; the previous code read `credentials.request`, so every production login was bucketed as `unknown`. Verified in a production-mode server: a request carrying `cf-connecting-ip: 203.0.113.9` produced `ratelimit:login-ip:203.0.113.9`.
+- **Email workflow verified end-to-end** against an isolated SMTP sink: registration → verification email (64-hex token) → 307 `/login?verified=1` → login → authenticated `/api/accounts|/api/posts|/api/analytics` 200; forgot-password → reset email → reset 200 → old password rejected, new password works. Nodemailer 10.6.2 override works with `lib/email.ts` (NextAuth's nodemailer peer is optional and unused).
+- **Auth edge cases**: 10 failed logins lock the account for 15 min (bounded, self-resetting); correct password is refused while locked; anonymous `/api/oauth/pending` and `/api/cron/*` return 401, including the legacy `?secret=` form; register limit trips at the 6th attempt.
+- **Candidate performance** (production build, local): `/login` p50 6 ms / p95 30 ms, `/api/health` p50 22 ms / p95 40 ms (n=20, warm); cold start to first 200 ≈ 4.6 s including `npx` boot.
+- **Not measured here**: Vietnam-network latency (no vantage point), mobile pixel layout (Playwright's bundled Chromium lacks system libs on this VPS and there is no root; the in-app browser has no viewport emulation). Mobile defects stay queued for Phase 2F.
+
 ## Phase 2A.1 release closure (2026-12-01, DeepSeek/OC-Dev agent)
 
 - OAuth pending store: wrong-owner access no longer consumes/destroys the entry (owner flow survives a stolen key or stale tab); single-use, 5-min expiry, replay rejection and redaction unchanged.
