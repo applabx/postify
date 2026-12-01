@@ -4,6 +4,8 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 
 ## Owner actions (blocking)
 
+- [ ] **Deploy the merged release:** Coolify → Postify → Deploy (Auto Deploy did not fire after PR #25 merged as `eda6720`), or add `COOLIFY_API_KEY`; then re-run the Release workflow so the smoke gate certifies it
+
 - [ ] Merge PR `recovery/phase-0-1` → master, then verify `/api/health.commit`
 - [ ] OC-Dev UI: Postify → Pull + Approve setup (after merge)
 - [ ] Create Coolify API token (read+deploy) → GitHub secret `COOLIFY_API_KEY` only — unblocks digest pin, worker, Redis AOF

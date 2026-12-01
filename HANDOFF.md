@@ -18,6 +18,19 @@ Update at the end of every session (keep it short).
 - **Candidate performance** (production build, local): `/login` p50 6 ms / p95 30 ms, `/api/health` p50 22 ms / p95 40 ms (n=20, warm); cold start to first 200 ≈ 4.6 s including `npx` boot.
 - **Not measured here**: Vietnam-network latency (no vantage point), mobile pixel layout (Playwright's bundled Chromium lacks system libs on this VPS and there is no root; the in-app browser has no viewport emulation). Mobile defects stay queued for Phase 2F.
 
+
+## Phase 2A.2 — merge and deployment status (2026-12-01, DeepSeek/OC-Dev agent)
+
+- **Merged:** PR #25 → `master` @ `eda6720f2236290292a08b3abfdaa9ec0c3957c6` (19:33:54Z). Ruleset gates (`build`, `build-scan`, strict sync) were green on `651dabb` before merge.
+- **GHCR published:** `ghcr.io/applabx/postify@sha256:e3cfc35b84cc10661bbf5eb40c50fb00bb892111f3ba58ddd7f773d6010a6051`, tags `latest` / `eda6720…` / `release-eda6720`; Trivy passed, cosign keyless signature, CycloneDX SBOM, manifest attached to `release-eda6720f22…`.
+- **Release pipeline:** `build-and-push` OK, `release-manifest` OK, `ci-gate` OK, `deploy-coolify` **skipped** (`COOLIFY_API_KEY` not set), `smoke-test` **failed** — production never served `eda6720`.
+- **Deployment did not happen.** Production still runs `0d92d2e` (continuous uptime, no restart since 2026-08-07). The Coolify GitHub App auto-deploy did not fire and the API deploy path is unavailable (no token, no Hetzner SSH); `/api/v1/applications/…` and `/api/v1/deploy` both return 401.
+- **Owner action to unblock:** Coolify → Postify → **Deploy** (or restore Auto Deploy/webhook), or add `COOLIFY_API_KEY` (read+deploy) as a repo secret; then re-run the Release workflow so the smoke gate certifies it.
+- **Candidate verification (local, merge SHA, production build):** tsc, lint 29/29, 50/50 tests, `next build`, worker build. API/flow E2E: register → verification email (64-hex) → 307 verify → login → authenticated `/api/accounts|/api/posts|/api/analytics` 200 → forgot → reset 200 → old password rejected / new accepted; anon `/api/oauth/pending` and `/api/cron/*` 401 (incl. `?secret=`); brute force blocked after 10 failures; register limit at the 5th attempt.
+- **Browser E2E (Playwright, now runnable locally via extracted Debian libs):** desktop 1280×800 register/login/compose/queue/history/analytics/accounts all 200, live char counter, no blocking console errors; **mobile 375×812: no horizontal overflow, nav links visible**; smallest interactive target 17 px (Phase 2F a11y item).
+- **Performance (local, merge SHA):** `/login` p50 4.1 ms / p95 14.5 ms; `/api/health` p50 12.9 ms / p95 486 ms (one DB/queue outlier); warm compose navigation 172–247 ms. Production (old build, via Cloudflare) `/login` p50 102 ms / p95 183 ms. Vietnam-network latency still unavailable.
+- **Rollback:** baseline `0d92d2e`; PR contained no schema/migration change; reverse patch applies cleanly; nothing to roll back while the deploy has not happened.
+
 ## Phase 2A.1 release closure (2026-12-01, DeepSeek/OC-Dev agent)
 
 - OAuth pending store: wrong-owner access no longer consumes/destroys the entry (owner flow survives a stolen key or stale tab); single-use, 5-min expiry, replay rejection and redaction unchanged.
