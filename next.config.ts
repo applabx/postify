@@ -4,6 +4,9 @@ const nextConfig: NextConfig = {
   output: 'standalone',
   serverExternalPackages: ['bull'],
   images: {
+    // The app never uses next/image; disabling the optimizer removes the public
+    // /_next/image endpoint (unauthenticated RCE/SSRF advisories in Next <16.4.5).
+    unoptimized: true,
     remotePatterns: [
       { protocol: 'https', hostname: 'res.cloudinary.com' },
       { protocol: 'https', hostname: 'media.licdn.com' },
