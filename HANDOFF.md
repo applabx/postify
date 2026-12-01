@@ -30,6 +30,11 @@ Login (dev auth), compose with 3 platforms + live char limits, Publish Now (3/3 
 - Timezone bugs (compose default time uses browser zone; analytics buckets shifted −7 h). Mobile layout unusable (375 px). Post status can stick in PUBLISHING / be marked PUBLISHED early.
 - No drafts, edit, retry, or content calendar.
 
+## OpenCode Desktop workspace (2026-12-01)
+
+- Desktop runs as `ocdev-agent` on :4096. Postify's home workspace `/home/ocdev-agent/projects/postify` is created by one run of `bash /home/ocdevadmin/postify-agent/setup-home-workspace.sh` from a Desktop session (only `ocdev-agent` can write its home; OC-Dev tasks see it read-only). The script clones, adds a repo-scoped deploy key (registered automatically), installs the agent env and runs install/migrate/tsc/lint/test/build.
+- OC-Dev `p-postify` stays on `/var/lib/oc-dev/repos/postify` (migrate rolled back: migrated workspaces cannot produce reviews/pushes under isolation). Verify steps: npm ci → tsc → lint (all pass).
+
 ## Blockers needing the owner
 
 1. **Merge PR #25** (GitHub UI). Auto-deploys; verify `/api/health.commit`. Rollback: revert PR (AGENTS.md › Session protocol).

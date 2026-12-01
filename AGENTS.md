@@ -22,6 +22,9 @@ Platforms: LinkedIn, Facebook Pages, Instagram, X, Threads, Bluesky, Pinterest, 
 |---|---|---|
 | DeepSeek / OpenCode | OC-Dev project `p-postify` (`/var/lib/oc-dev/cloud-projects/postify`), one isolated worktree per task | OC-Dev GitHub App, `oc-dev/*` branches only, after operator approval |
 | Claude Code | `/home/ocdevadmin/projects/postify` (SSH target "BlogReel VPS") | deploy key `github-postify`, feature/`recovery/*` branches |
+| OpenCode Desktop (Mac → tunnel → :4096, runs as `ocdev-agent`) | `/home/ocdev-agent/projects/postify` (created once by `/home/ocdevadmin/postify-agent/setup-home-workspace.sh`) | own deploy key `github-postify`, feature branches only |
+
+Do not code in `/var/lib/oc-dev/cloud-projects/postify` (rolled-back OC-Dev copy, stale; OC-Dev's isolation only allows task review/push from `/var/lib/oc-dev/repos`). Desktop and OC-Dev share the agent dev DB/Redis — do not run OC-Dev tasks and Desktop migrations at the same moment.
 
 `master` is protected by a GitHub ruleset (PR required, no force-push/deletion, **no bypass**). Merging to `master` deploys production automatically (Coolify GitHub App). Never push to `master`.
 
