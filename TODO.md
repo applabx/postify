@@ -1,90 +1,47 @@
 # TODO.md
 
-## High Priority
+Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). Detail and file:line refs: `QA/Phase-14-VPS-Migration-and-Recovery-Audit.md`.
 
-- [x] Rename proxy.ts → middleware.ts (was never loaded by Next.js)
-- [x] Fix OAuth tokens exposed in URLs (server-side temp store)
-- [x] Fix Bluesky token refresh and image uploads from publisher
-- [x] Fix LinkedIn OAuth scopes (add offline_access, w_member_social) and refresh token handling
-- [x] Fix schedule timezone bug (HCM UTC+7 vs browser local)
-- [x] Fix scheduler processor registration at startup
-- [x] Fix LinkedIn/Meta OAuth redirect_uri mismatch behind proxy
-- [x] Fix mediaTypes for video uploads
-- [x] Fix Tumblr OAuth 1.0a request token signature
-- [x] Fix Instagram to support VIDEO and CAROUSEL media types
-- [x] Extract `ensureSessionUser` into shared lib/session-user.ts
-- [x] Fix Bluesky connect not setting tokenExpiry (refresh cron never triggered)
-- [x] Fix Instagram video detection (mediaTypes now passed to publishToTarget)
-- [x] Add magic byte validation in upload route
-- [x] Remove duplicate @auth/prisma-adapter package
-- [x] Add CSP header in next.config.ts
-- [ ] Move Bull job processing out of the web process into a dedicated worker
-- [ ] Replace `deploy.sh` schema push with Prisma migrations before production use
-- [ ] Add `command: redis-server --appendonly yes` to docker-compose.yml
+## Owner actions (blocking)
 
-## Deployment Blockers (2026-08-06 — see QA/Phase-8B-Deployment-Certification-Report.md)
+- [ ] Merge PR `recovery/phase-0-1` → master, then verify `/api/health.commit`
+- [ ] Create scoped Coolify API token (GitHub secret `COOLIFY_API_KEY` + VPS file) — unblocks deploy verification, digest pin, worker, Redis AOF
+- [ ] Rotate LinkedIn client secret; confirm Community Management API status for the production app
+- [ ] Platform approvals: Meta App Review, X paid tier, Pinterest Standard, Tumblr keys
 
-- [x] PUSH `76ee8ad` (release.yml: `aquasecurity/trivy-action@0.28.0` → `v0.30.0`) — local commit, cannot be pushed from this environment
-- [x] Confirm GHCR has the a3ae2a4 image (Release run `31042238685` failed; no sha-tag ever pushed)
-- [x] Force Coolify redeploy and run `prisma migrate deploy` on prod (3 pending migrations)
-- [x] Verify prod health now returns `components` (currently absent → pre-Sprint-2 runtime)
+## P0 — publishing works on main platforms
 
-## CI/CD Recovery Sprint (2026-08-06 — see QA/Phase-9-CICD-Recovery-Report.md)
+- [ ] LinkedIn: publish as member (`urn:li:person:{sub}`, `w_member_social`) via `POST /rest/posts` + current `LinkedIn-Version`; text + image (`lib/oauth/linkedin.ts`, `lib/publisher.ts:160`)
+- [ ] Meta connect: drop Groups + Threads scopes and the `/me/groups` fetch; pages-only; pin current Graph version (`lib/oauth/meta.ts`, `app/api/oauth/meta/callback/route.ts`)
 
-- [x] Rebuild release.yml (all actions current, Trivy, cosign, SBOM, OCI label verify, artifacts, release per SHA)
-- [x] Fix CI (DATABASE_URL, Redis+Postgres services, migrate deploy, --test-force-exit, node 22)
-- [x] Clear Trivy gate (next 16.3.0, uuid override, strip bundled npm) — 45 → 0 HIGH/CRITICAL
-- [x] Cloudflare runner-egress workaround (origin fallback in smoke test)
-- [x] Certified release `9a3f76aa` end-to-end (CI → GHCR digest → Coolify → health commit)
-- [ ] Switch Coolify to pull the GHCR digest instead of source build (strict digest provenance)
-- [ ] Add Cloudflare WAF rule allowing GitHub Actions egress ranges
-- [ ] Merge dependabot PRs (checkout v7, setup-node v7) to clear Node 20 deprecation warnings
+## P1
 
-## RC4 — SaaS Readiness (2026-08-06 — see QA/Phase-10-RC4-SaaS-Readiness-Report.md)
+- [ ] Just-in-time token refresh in `publishToTarget` when `tokenExpiry` < 5 min (X, Bluesky); set Meta `tokenExpiry`
+- [ ] `finalizePostStatus(postId)` from DB target counts; call on every publisher/reconciler/failed path; include overdue SCHEDULED in reconciliation
+- [ ] Skip inactive (disconnected) accounts in publisher; clear tokens on disconnect
+- [ ] `/api/oauth/pending`: return ids/names only; bind temp-store entries to `userId`; move store to Redis
+- [ ] X: implement media upload (v2) or reject posts with media; Instagram: poll container status, use `REELS`
+- [ ] Timezone helper `lib/time.ts` (APP_TZ) for compose/queue/history; fix analytics `AT TIME ZONE`
+- [ ] Mobile layout: collapsible sidebar + single-column compose < 768 px
+- [ ] Login: real client IP for rate limit; avoid permanent lockout DoS
+- [ ] Release workflow: require CI success before `deploy-coolify`
+- [ ] Threads: separate OAuth flow; Tumblr: fix OAuth1 signing (keep request-token secret)
 
-- [x] Dedicated worker + graceful shutdown + heartbeats + multi-worker (verified 0 dupes)
-- [x] /api/metrics (Prometheus) + docs/GRAFANA.md
-- [x] Sentry integration (node+react, PII scrub) — `lib/sentry.ts`
-- [x] OAuth certification harness (7 tests) + docs/OAUTH_CERTIFICATION.md
-- [x] Soak + 6 chaos scenarios, all PASS (evidence in report §10–12)
-- [x] Immutable-deploy tooling (health.image, pin-coolify-digest.sh, smoke digest gate)
-- [x] docs/OPERATIONS.md
-- [x] CERTIFY `c21d6c5` — re-run Release workflow after the GitHub Actions major outage clears
-- [ ] Deploy worker container in prod (PUBLISH_WORKER=true) + set PUBLISH_WORKER=false on web
-- [ ] Pin Coolify to GHCR digest + set CONTAINER_IMAGE (strict digest mode)
-- [ ] Set SENTRY_DSN + NEXT_PUBLIC_SENTRY_DSN in Coolify
-- [ ] Enable Redis appendonly persistence in prod Coolify compose
-- [ ] Activate COOLIFY_API_KEY secret to auto-trigger deploys from the pipeline
+## P2
 
-## Medium Priority
+- [ ] API routes return 401 JSON (not 307) when unauthenticated (`middleware.ts`)
+- [ ] Publish Now via queue (202) to avoid proxy-timeout duplicates; cancel uses conditional status update
+- [ ] Retry 429/5xx with backoff; keep target PUBLISHING ("verify") if finalize DB write fails
+- [ ] Rate-limit forgot-password/register; cron secret via header + timing-safe compare; stop logging axios errors with tokens
+- [ ] Protect `/api/metrics`; add HSTS; tighten CSP
+- [ ] Upload: check Content-Length before buffering; lower limit
+- [ ] Production `postify_redis_up 0` while health says healthy — investigate metric
+- [ ] CI: run `build:worker`; dependabot action bumps
 
-- [ ] Fix validateEnv() — it's dead code (never imported)
-- [ ] Add total count metadata to paginated API responses
-- [ ] Make sidebar responsive (collapse on mobile)
-- [ ] Add account health UI on `/accounts`: configured, connected, expired, missing permission, and last publish status
-- [ ] Hide or disable OAuth connect buttons when required provider env vars are missing
-- [ ] Add platform-specific previews and allow optional text overrides per platform
-- [ ] Add media validation by platform: image/video support, counts, sizes, and required image rules
-- [ ] Add reconnect flows for expired or revoked tokens
-- [ ] Add integration coverage for `/api/posts`, scheduled cancellation, OAuth save routes, upload, and token refresh
-- [ ] Add dark mode support
+## P3 / features
 
-## Technical Debt
-
-- [ ] Align README with live code: Next.js 16, React 19, `bull` v4, `middleware.ts`, and current build caveats
-- [ ] Reduce ESLint baseline warnings instead of only enforcing the current warning count
-- [ ] Remove repeated inline style objects by extracting local components or shared style helpers where it reduces complexity
-- [ ] Audit every token save path to confirm `encryptSecret()` is used consistently
-- [ ] Add structured platform error mapping instead of exposing raw provider failures
-- [ ] Add pagination and loading/error states for account, history, queue, and analytics APIs
-
-## Future Ideas
-
-- [ ] AI-assisted caption variants per platform
-- [ ] Best-time-to-post suggestions from historical analytics
-- [ ] Team/workspace support with roles and approvals
-- [ ] Asset library for reusable images and videos
-- [ ] Bulk upload/import of scheduled posts
-- [ ] UTM/link tracking and campaign analytics
-- [ ] Approval workflow before publishing to sensitive channels
-- [ ] Webhooks or notifications for publish failures
+- [ ] Drafts, edit/reschedule, retry failed targets, content calendar
+- [ ] Schema: PostTarget→SocialAccount RESTRICT blocks user deletion; add indexes `Post(status,scheduledAt)`, `PostTarget(socialAccountId)` (needs approval)
+- [ ] OAuth start routes: fail clearly when client id is unset
+- [ ] Accessibility: buttons instead of clickable divs, labels, aria-current
+- [ ] Remove dead weight: ecosystem.config.js, QA/*.mjs, root report .md files
