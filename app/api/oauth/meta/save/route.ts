@@ -6,6 +6,7 @@ import { prisma } from '@/lib/prisma'
 import { encryptSecret } from '@/lib/secrets'
 import { consumeOAuthData } from '@/lib/oauth-temp-store'
 import { ensureSessionUser } from '@/lib/session-user'
+import { safeError } from '@/lib/safe-error'
 
 type MetaPage = {
   id: string
@@ -42,7 +43,7 @@ export async function POST(req: NextRequest) {
     accessToken: string
     pages: MetaPage[]
     groups: MetaGroup[]
-  }>(key)
+  }>(key, session.user.id)
   if (!pending) {
     return NextResponse.json({ error: 'Session expired. Please reconnect Meta.' }, { status: 400 })
   }
@@ -192,7 +193,7 @@ export async function POST(req: NextRequest) {
           // Threads not available for this account — skip silently
         }
       } catch (err) {
-        console.error(`Failed to fetch Instagram for page ${page.id}:`, err)
+        console.error(`Failed to fetch Instagram for page ${page.id}:`, safeError(err))
       }
     }
   }

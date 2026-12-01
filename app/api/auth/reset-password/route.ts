@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import bcrypt from 'bcryptjs'
 import { prisma } from '@/lib/prisma'
 import { reviewerResetBlocked } from '@/lib/authz'
+import { rateLimitAsync } from '@/lib/rate-limit'
+import { getClientIp } from '@/lib/client-ip'
 
 const MIN_PASSWORD_LENGTH = 8
 
@@ -17,6 +19,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` },
         { status: 400 }
+      )
+    }
+
+    // Reset tokens are 256-bit, but cap attempts anyway so a stolen list of
+    // hashes cannot be sprayed against this endpoint.
+    const ip = getClientIp(req.headers)
+    const limit = await rateLimitAsync(`reset-ip:${ip}`, { windowMs: 60 * 60_000, max: 10 })
+    if (!limit.allowed) {
+      return NextResponse.json(
+        { error: 'Too many reset attempts. Please try again later.' },
+        { status: 429 }
       )
     }
 

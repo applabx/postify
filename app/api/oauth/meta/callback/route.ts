@@ -13,6 +13,7 @@ import { storeOAuthData } from '@/lib/oauth-temp-store'
 import { ensureSessionUser } from '@/lib/session-user'
 import { redirectTo } from '@/lib/redirect-url'
 import { oauthEvent, oauthError } from '@/lib/oauth/telemetry'
+import { safeError } from '@/lib/safe-error'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -51,7 +52,7 @@ export async function GET(req: NextRequest) {
     ])
 
     // 4. Pass to picker UI
-    const key = storeOAuthData({ accessToken: longToken, pages, groups })
+    const key = storeOAuthData({ accessToken: longToken, pages, groups }, session.user.id)
 
     const res = NextResponse.redirect(
       redirectTo(`/accounts/connect/meta?key=${key}`)
@@ -61,7 +62,7 @@ export async function GET(req: NextRequest) {
     return res
   } catch (err: unknown) {
     const error = err as { response?: { data?: unknown }; message?: string }
-    console.error('Meta OAuth error:', error.response?.data || error.message)
+    console.error('Meta OAuth error:', safeError(error))
     oauthError('meta', 'callback', err)
     return NextResponse.redirect(redirectTo('/accounts?error=meta_failed'))
   }

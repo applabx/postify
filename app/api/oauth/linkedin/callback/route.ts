@@ -13,6 +13,7 @@ import { storeOAuthData } from '@/lib/oauth-temp-store'
 import { ensureSessionUser } from '@/lib/session-user'
 import { redirectTo } from '@/lib/redirect-url'
 import { oauthEvent, oauthError } from '@/lib/oauth/telemetry'
+import { safeError } from '@/lib/safe-error'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -57,7 +58,7 @@ export async function GET(req: NextRequest) {
       if (apiError?.code === 'ACCESS_DENIED') {
         orgAccessDenied = true
       }
-      console.warn('LinkedIn admin pages fetch failed (proceeding with personal account only):', error.response?.data || error.message)
+      console.warn('LinkedIn admin pages fetch failed (proceeding with personal account only):', safeError(error))
     }
 
     const tokenExpiry = new Date(Date.now() + expiresIn * 1000)
@@ -112,7 +113,7 @@ export async function GET(req: NextRequest) {
     }
 
     // 4b. Pages found — let user pick which ones to connect
-    const key = storeOAuthData({ accessToken, refreshToken, tokenExpiry, profile, pages })
+    const key = storeOAuthData({ accessToken, refreshToken, tokenExpiry, profile, pages }, session.user.id)
 
     const res = NextResponse.redirect(
       redirectTo(`/accounts/connect/linkedin?key=${key}`)
@@ -122,7 +123,7 @@ export async function GET(req: NextRequest) {
     return res
   } catch (err: unknown) {
     const error = err as { response?: { data?: unknown }; message?: string }
-    console.error('LinkedIn OAuth error:', error.response?.data || error.message)
+    console.error('LinkedIn OAuth error:', safeError(error))
     oauthError('linkedin', 'callback', err)
     return NextResponse.redirect(
       redirectTo('/accounts?error=linkedin_failed')

@@ -13,10 +13,11 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 ## P0 — security first
 
 - [ ] Production hardening via Coolify (runbook `QA/Phase-13-Operator-Cutover-Guide.md`): Redis AOF, worker container, digest pin — needs a write-scoped token or one owner UI session; until then the Release smoke gate stays red
-- [ ] `/api/oauth/pending`: return ids/names only; bind temp-store entries to `userId`
-- [ ] Login rate-limit uses real client IP (lockout DoS); rate-limit forgot-password/register
-- [ ] Release workflow: require CI success before `deploy-coolify`
-- [ ] Stop logging axios errors that contain tokens (meta save, upload, cron); cron secret via header + timing-safe compare
+- [x] `/api/oauth/pending`: return ids/names only; bind temp-store entries to `userId` (Phase 2A)
+- [x] Login rate-limit uses real client IP (lockout DoS); rate-limit forgot-password/register (Phase 2A)
+- [x] Release workflow: require CI success before `deploy-coolify` (Phase 2A `ci-gate`)
+- [x] Stop logging axios errors that contain tokens (meta save, upload, cron); cron secret via header + timing-safe compare (Phase 2A)
+- [ ] **Owner:** update the cron scheduled task to `Authorization: Bearer $CRON_SECRET` (query `?secret=` is now rejected)
 
 ## P0 — publishing works on main platforms
 

@@ -7,6 +7,7 @@ import { isValidOAuthState, clearOAuthStateCookie } from '@/lib/oauth-state'
 import { storeOAuthData } from '@/lib/oauth-temp-store'
 import { redirectTo } from '@/lib/redirect-url'
 import { oauthEvent, oauthError } from '@/lib/oauth/telemetry'
+import { safeError } from '@/lib/safe-error'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -39,7 +40,7 @@ export async function GET(req: NextRequest) {
       refreshToken: tokens.refresh_token,
       expiresIn: tokens.expires_in,
       boards,
-    })
+    }, session.user.id)
 
     const res = NextResponse.redirect(
       redirectTo(`/accounts/connect/pinterest?key=${key}`)
@@ -48,7 +49,7 @@ export async function GET(req: NextRequest) {
     oauthEvent('pinterest', 'callback', 'success')
     return res
   } catch (err: any) {
-    console.error('Pinterest OAuth error:', err.response?.data || err.message)
+    console.error('Pinterest OAuth error:', safeError(err))
     oauthError('pinterest', 'callback', err)
     return NextResponse.redirect(redirectTo('/accounts?error=pinterest_failed'))
   }

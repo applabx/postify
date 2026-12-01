@@ -349,7 +349,7 @@ The daily cron at `/api/cron/refresh-tokens` handles LinkedIn, Meta, Twitter, an
 
 ```bash
 # Add to crontab (runs at 3am Ho Chi Minh time = 8pm UTC)
-0 20 * * * curl -s "https://yourdomain.com/api/cron/refresh-tokens?secret=YOUR_CRON_SECRET" >> /var/log/postify/cron.log 2>&1
+0 20 * * * curl -fsS -H "Authorization: Bearer $CRON_SECRET" https://yourdomain.com/api/cron/refresh-tokens >> /var/log/postify/cron.log 2>&1
 ```
 
 ---

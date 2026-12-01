@@ -7,6 +7,7 @@ import { isValidOAuthState, clearOAuthStateCookie } from '@/lib/oauth-state'
 import { encryptSecret } from '@/lib/secrets'
 import { redirectTo } from '@/lib/redirect-url'
 import { oauthEvent, oauthError } from '@/lib/oauth/telemetry'
+import { safeError } from '@/lib/safe-error'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -83,7 +84,7 @@ export async function GET(req: NextRequest) {
     res.cookies.delete('twitter_code_verifier')
     return res
   } catch (err: any) {
-    console.error('Twitter OAuth error:', err.response?.data || err.message)
+    console.error('Twitter OAuth error:', safeError(err))
     oauthError('twitter', 'callback', err)
     return NextResponse.redirect(redirectTo('/accounts?error=twitter_failed'))
   }

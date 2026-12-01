@@ -12,8 +12,6 @@ interface LinkedInPage {
 }
 
 interface PendingData {
-  accessToken: string
-  tokenExpiry: string
   profile: { id: string; name: string; email: string; picture?: string }
   pages: LinkedInPage[]
 }

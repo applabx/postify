@@ -9,6 +9,22 @@ Update at the end of every session (keep it short).
 - **Mac copy** `~/Developer/postify` untouched; integrity bundle in `~/Developer/postify-migration-20261201/` (and on VPS `~/postify-migration/`). All Mac refs verified identical on VPS/GitHub.
 - **Production:** healthy, uptime ~114 d, source build of `0d92d2e` (not GHCR-digest pinned), web process runs the queue, 0 publishes in 24 h. GHCR `0d92d2e` image = `sha256:755da33c…`. Release runs since 2026-08-07 fail closed at the digest smoke gate.
 
+## Phase 2A security hardening (2026-12-01, DeepSeek/OC-Dev agent)
+
+Branch `recovery/phase-0-1` (PR #25) now also carries Phase 2A. Verified: tsc, lint 29/29, 49/49 tests, `next build`, `build:worker`, dev E2E (health, cron, login, pending, register limits).
+
+- OAuth pending store: entries bound to `userId`, 5-min expiry, single-use consume (payload wiped), replay rejected, wrong-owner probes destroy the entry. `/api/oauth/pending` returns a redacted view (tokens stripped) and validates the key shape.
+- Pinterest/Tumblr save routes accept only boards/blogs returned by the provider flow (no client-supplied ids).
+- Cron auth: `Authorization: Bearer` only, constant-time compare, 503 when `CRON_SECRET` unset. **The scheduled task must switch from `?secret=` to the header on deploy.**
+- Login: trusted-proxy IP resolution (`lib/client-ip.ts`, TRUST_PROXY), limits per IP / per email / per pair, bounded 15-min lockout that resets (no permanent lockout DoS).
+- Registration, forgot-password and reset-password are rate limited.
+- Errors logged through `lib/safe-error.ts` (bearer/query/JSON/URL credentials redacted) across OAuth callbacks, upload, token refresh and scheduler.
+- Dependencies: `nodemailer` 7.0.13 → 10.6.2 via override (next-auth peer is optional; only `createTransport`/`sendMail` used). `npm audit --omit=dev` = **0 vulnerabilities**.
+- CI: `npm audit --omit=dev --audit-level=high`; release: new `ci-gate` job — `deploy-coolify` now requires CI success for the SHA.
+- Dockerfile: `apt-get upgrade -y` in the base stage so fixable Debian CVEs stay patched for the Trivy gate.
+
+Blocker: merge is still owner-only (branch protection). Production still runs `0d92d2e`.
+
 ## What the recovery branch adds (verified: tsc, lint, 37/37 tests, build, worker build)
 
 - Dev auth can never be enabled on a public host (was: `ENABLE_DEV_AUTH=true` **or unset `NODE_ENV`** → password `dev` logs in as any existing user).
