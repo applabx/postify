@@ -1,0 +1,524 @@
+================================================================================
+POSTIFY — FINAL ARCHITECTURE AUDIT
+Principal Engineering Review · August 2026
+8 platforms · 18 planned
+================================================================================
+
+
+01  EXECUTIVE SUMMARY
+--------------------------------------------------------------------------------
+
+The codebase is production-ready and functionally solid. The core pipeline —
+draft → validate → schedule → publish → history — is correctly implemented. The
+Bull queue, Prisma schema, authentication, and secrets handling are all well-
+considered. No fundamental re-architecture is required.
+
+However, the architecture carries a hidden scaling constraint: three in-memory
+singletons (OAuth temp store, publish rate limiter, upload rate limiter) will
+silently fail or become bypassable when the application runs more than one
+process. This is the most urgent finding.
+
+The second concern is structural: every new platform requires touching five to
+nine separate files — publisher router, token refresh, OAuth start route, OAuth
+callback, platform config, connect page, and accounts error strings. At 8
+platforms this is manageable. At 18 platforms this is a maintenance tax that
+compounds with each addition. A targeted adapter-pattern refactor would reduce
+this to two to three files per platform.
+
+VERDICT: SMALL REFACTOR BEFORE NEXT PLATFORM
+
+
+================================================================================
+02  HIDDEN BUGS
+================================================================================
+
+Severity key:
+  P0 — Data loss / security / crash in production
+  P1 — Breaks a feature under realistic production conditions
+  P2 — Intermittent failure or correctness issue
+  P3 — Low-risk but misleading for future developers
+
+────────────────────────────────────────────────────────────────────────────────
+[P1] OAuth temp store is process-local — OAuth flow breaks under multi-instance
+     deployment or container restart mid-flow
+────────────────────────────────────────────────────────────────────────────────
+Evidence:   lib/oauth-temp-store.ts:3
+            `const store = new Map()` at module scope. Used by Meta, LinkedIn,
+            Pinterest, and Tumblr OAuth callbacks to pass token data to the
+            account-picker page.
+
+Risk:       If the user starts an OAuth flow on process A, the platform redirects
+            back, and the load balancer routes the callback to process B (or the
+            container restarts), consumeOAuthData() returns null. The connection
+            silently fails with no recovery. Coolify's multi-replica mode
+            triggers this immediately.
+
+Fix:        Replace the Map with Redis SETEX using the existing Redis client
+            already initialised in lib/auth.ts. Same 5-minute TTL. The data is
+            already JSON-serialisable.
+
+────────────────────────────────────────────────────────────────────────────────
+[P1] Publish and upload rate limiters are in-memory — bypassed in any
+     multi-worker deployment
+────────────────────────────────────────────────────────────────────────────────
+Evidence:   lib/rate-limit.ts:9
+            `const store = new Map()`. Used by /api/posts (publish: 10/min) and
+            /api/upload (upload: 20/min). Auth already uses a Redis-backed
+            limiter in lib/auth.ts:checkRateLimitAsync.
+
+Risk:       Rate limits are enforced per process, not globally. A user sending
+            10 publish requests per minute across two workers hits 20/min total.
+            The limits are never enforced at scale. There are also two separate
+            rate limit implementations in the codebase with duplicated logic.
+
+Fix:        Retire lib/rate-limit.ts. Replace call sites with checkRateLimitAsync
+            from lib/auth.ts, adding per-action key prefixes (publish:, upload:).
+            One rate limiter, Redis-backed, everywhere.
+
+────────────────────────────────────────────────────────────────────────────────
+[P2] Instagram media_publish called without polling container status — video
+     and carousel posts fail intermittently
+────────────────────────────────────────────────────────────────────────────────
+Evidence:   lib/oauth/meta.ts:225–238 (carousel path)
+            lib/oauth/meta.ts:255–263 (single media path)
+            After POST /{igAccountId}/media creates the container, code
+            immediately calls media_publish. Meta's API requires polling
+            GET /{container-id}?fields=status_code until FINISHED before
+            publishing.
+
+Risk:       Image posts usually process fast enough to work by chance. Video and
+            carousel posts will intermittently fail with "media not ready" errors
+            from Instagram. This is a required step documented in Meta's content
+            publishing guide.
+
+Fix:        Add a polling helper: GET /{containerId}?fields=status_code,status
+            with up to 10 attempts and 2s delay. Throw if status_code === 'ERROR'.
+            Call before media_publish.
+
+────────────────────────────────────────────────────────────────────────────────
+[P2] Bluesky image fetch has no timeout or size guard — can exhaust worker memory
+────────────────────────────────────────────────────────────────────────────────
+Evidence:   lib/publisher.ts:127–132
+            `const imageRes = await fetch(url)` followed by
+            `Buffer.from(await imageRes.arrayBuffer())`. No AbortSignal, no
+            content-length check.
+
+Risk:       A slow Cloudinary response or a video URL passed mistakenly (Bluesky
+            doesn't support video but the code doesn't validate media type before
+            fetching) will stall the Bull worker for the full request timeout and
+            may OOM the process if the file is large.
+
+Fix:        Add `signal: AbortSignal.timeout(10_000)`. Read Content-Length header;
+            throw if absent or over 1 MB (Bluesky's blob upload limit). Only then
+            read the body.
+
+────────────────────────────────────────────────────────────────────────────────
+[P2] detectMediaType uses file extension — fails on Cloudinary transformation URLs
+────────────────────────────────────────────────────────────────────────────────
+Evidence:   app/api/posts/route.ts:16–18
+            `url.split('.').pop()?.toLowerCase()`. Cloudinary eager transform
+            URLs have no extension (e.g. .../upload/c_fill,w_1080,h_1080/
+            postify/uid/abc123). The function defaults to 'image' for all such
+            URLs.
+
+Risk:       All video uploads stored via Cloudinary are silently typed as 'image'.
+            publisher.ts:111 uses `mediaTypes[0] === 'video'` to pick Instagram's
+            VIDEO media type, so Instagram video posts will fail.
+
+Fix:        The upload route at app/api/upload/route.ts:67 already computes
+            resourceType from the MIME type. Return it to the client and store it
+            on the Post; use it instead of inferring from the URL.
+
+────────────────────────────────────────────────────────────────────────────────
+[P2] Token refresh cron runs all accounts sequentially — slow at scale
+────────────────────────────────────────────────────────────────────────────────
+Evidence:   lib/token-refresh.ts:20
+            `for (const account of expiringAccounts) { await refreshLinkedInToken(...) }`
+            All refresh calls are serial. No concurrency.
+
+Risk:       A user with 20 connected accounts causes the cron to make 20 serial
+            HTTP calls. At 1–2 seconds each, the cron takes 20–40 seconds.
+            With multiple users near the expiry window, this grows proportionally
+            and risks duplicate cron runs.
+
+Fix:        Replace the for-await loop with:
+            Promise.allSettled(expiringAccounts.map(a => refreshAccount(a)))
+            Each per-platform function already has its own error handling and
+            database update. Concurrency is safe.
+
+────────────────────────────────────────────────────────────────────────────────
+[P3] Tumblr accessTokenSecret stored in refreshToken column — cron silently
+     attempts refresh on a non-expiring token type
+────────────────────────────────────────────────────────────────────────────────
+Evidence:   lib/token-refresh.ts:14
+            Query finds accounts where `refreshToken: { not: null }`. Tumblr
+            accounts always have a value in refreshToken (it's their OAuth 1.0a
+            secret). The refresh if-else has no Tumblr branch, so these accounts
+            fall through silently.
+
+Risk:       Low operational impact today (the loop just skips Tumblr accounts).
+            The risk is developer confusion: any engineer reading the schema will
+            incorrectly assume Tumblr refreshToken can be refreshed like OAuth 2.0.
+
+Fix:        Add `platform !== 'TUMBLR'` guard to the query's where clause, or add
+            an explicit no-op TUMBLR branch with a comment.
+
+────────────────────────────────────────────────────────────────────────────────
+[P3] Scheduled time hardcodes UTC+7 — wrong for users outside Vietnam
+────────────────────────────────────────────────────────────────────────────────
+Evidence:   app/compose/page.tsx:144
+            `new Date(`${scheduledAt}T${scheduledTime}:00+07:00`)`
+            The label reads "Time (Ho Chi Minh)" but the offset is hardcoded.
+
+Risk:       Any user outside UTC+7 scheduling a post at "9:00 AM" will actually
+            publish at 9:00 AM Ho Chi Minh time. As the product grows
+            internationally, scheduled post timing will be incorrect with no
+            indication to the user. The analytics SQL also hardcodes this timezone
+            at app/api/analytics/route.ts:85.
+
+Fix:        Use Intl.DateTimeFormat().resolvedOptions().timeZone in the browser to
+            detect the user's local timezone, or expose a timezone selector.
+
+
+================================================================================
+03  ENGINEERING DEBT
+================================================================================
+
+Ranked by return on investment (future effort saved / refactoring cost).
+
+ROI: Very High | High | Medium | Low
+Size: Small (~1 day) | Medium (~2–3 days) | Large (~1 week+)
+
+────────────────────────────────────────────────────────────────────────────────
+Token refresh has no adapter interface — grows with every platform
+ROI: Very High | Size: Medium
+────────────────────────────────────────────────────────────────────────────────
+lib/token-refresh.ts:20 — if-else chain, one private function per platform.
+Adding a platform requires editing this file in two places. At 8 platforms
+this is a 146-line file. At 18 platforms it will be ~350 lines with all logic
+coupled in one module.
+
+────────────────────────────────────────────────────────────────────────────────
+Publisher routing is a flat switch — grows linearly
+ROI: Very High | Size: Medium
+────────────────────────────────────────────────────────────────────────────────
+lib/publisher.ts:87 — 8 cases. Each new platform adds another case. At 18
+platforms this file becomes a 250-line routing table with a growing regression
+surface. A mistake in one case can affect unrelated platforms.
+
+────────────────────────────────────────────────────────────────────────────────
+OAuth temp store must move to Redis
+ROI: Very High | Size: Small
+────────────────────────────────────────────────────────────────────────────────
+lib/oauth-temp-store.ts:3 — in-memory Map. Also listed as a P1 bug. Structural
+debt because it must be fixed before horizontal scaling is possible.
+
+────────────────────────────────────────────────────────────────────────────────
+OAuth callback routes are structural boilerplate, copy-pasted 5 times
+ROI: High | Size: Medium
+────────────────────────────────────────────────────────────────────────────────
+LinkedIn, Meta, Twitter, Pinterest, Tumblr callbacks each implement:
+session check → state verify → code exchange → store/redirect.
+~60 lines of identical structure per file, ~300 lines total across 5 files.
+A bug in the pattern (e.g. state cookie not cleared on error path) must be
+fixed in 5 places.
+
+────────────────────────────────────────────────────────────────────────────────
+Tumblr OAuth 1.0a signing duplicated in two route files
+ROI: High | Size: Small
+────────────────────────────────────────────────────────────────────────────────
+app/api/oauth/[platform]/start/route.ts:79 (getTumblrRequestToken)
+app/api/oauth/tumblr/callback/route.ts:55 (exchangeTumblrToken)
+Identical HMAC-SHA1 base string construction and auth header building in both.
+A future bug in signing logic requires a fix in two separate files.
+
+────────────────────────────────────────────────────────────────────────────────
+Two separate rate limit implementations
+ROI: High | Size: Small
+────────────────────────────────────────────────────────────────────────────────
+lib/rate-limit.ts (in-memory only, used by API routes)
+lib/auth.ts:checkRateLimitAsync (Redis-backed with fallback, used by login)
+Auth's version is strictly superior. Two implementations diverge over time and
+one of them (rate-limit.ts) is broken in production multi-instance deployments.
+
+────────────────────────────────────────────────────────────────────────────────
+PLATFORMS config missing capability fields — forces business logic into components
+ROI: Medium | Size: Small
+────────────────────────────────────────────────────────────────────────────────
+lib/platforms.ts has no requiresMedia, oauthFlow, supportsCarousel, or
+supportsVideo fields. Compose page hardcodes:
+  `const MEDIA_REQUIRED = new Set(['INSTAGRAM', 'PINTEREST'])` (line 24)
+Adding a platform that requires media means editing the component, not the
+platform registry.
+
+────────────────────────────────────────────────────────────────────────────────
+PostTarget lacks (postId, status) index
+ROI: Low | Size: Small
+────────────────────────────────────────────────────────────────────────────────
+Schema has @@unique([postId, socialAccountId]) but no index on (postId, status).
+The stuck-post recovery at lib/scheduler.ts:133 filters by status using an
+include clause, generating a full scan of PostTarget rows per post.
+
+────────────────────────────────────────────────────────────────────────────────
+Analytics SQL hardcodes Ho Chi Minh timezone
+ROI: Low | Size: Small
+────────────────────────────────────────────────────────────────────────────────
+app/api/analytics/route.ts:85 — `AT TIME ZONE 'Asia/Ho_Chi_Minh'`
+Day-boundary grouping is always Vietnam-local regardless of user timezone.
+
+
+================================================================================
+04  REFACTORS
+================================================================================
+
+Ranked by expected increase in development velocity when adding new platforms.
+
+────────────────────────────────────────────────────────────────────────────────
+1. Introduce a PlatformAdapter interface (~70% per-platform effort reduction)
+────────────────────────────────────────────────────────────────────────────────
+Currently, adding one platform requires editing:
+  • lib/publisher.ts (switch case)
+  • lib/token-refresh.ts (private function + if-else)
+  • app/api/oauth/[platform]/start/route.ts (switch case)
+  • app/api/oauth/<platform>/callback/route.ts (new file)
+  • app/api/oauth/<platform>/save/route.ts (new file, multi-account platforms)
+  • app/accounts/connect/<platform>/page.tsx (new file, picker UI)
+  • lib/platforms.ts (registry entry)
+  • app/accounts/page.tsx (error message strings)
+= 5–9 files per platform
+
+Proposed adapter interface:
+
+  interface PlatformAdapter {
+    id:           PlatformId
+    capabilities: PlatformCapabilities
+    publish(ctx: PublishContext): Promise<string>
+    refreshToken?(accountId: string, tokens: TokenSet): Promise<TokenSet>
+    oauth: {
+      startUrl(state: string): string | Promise<string>
+      handleCallback(req: NextRequest): Promise<ConnectedAccount[]>
+    }
+  }
+
+Adding a platform then means: create lib/adapters/<platform>.ts, register it
+in lib/adapters/index.ts, add to lib/platforms.ts.
+= 2–3 files per platform
+
+The publisher, refresh cron, and OAuth start route become loops over the adapter
+registry rather than manually extended switch/if-else blocks.
+
+────────────────────────────────────────────────────────────────────────────────
+2. Migrate OAuth temp store and API rate limiter to Redis
+   (Unblocks horizontal scaling)
+────────────────────────────────────────────────────────────────────────────────
+Both lib/oauth-temp-store.ts and lib/rate-limit.ts use module-scope Maps. The
+Redis client is already initialised in lib/auth.ts. Migrating both to Redis
+resolves the P1 bugs and eliminates the duplicate rate-limiter.
+Total change: ~80 lines across 3 files, no interface changes.
+
+────────────────────────────────────────────────────────────────────────────────
+3. Extend PLATFORMS capability descriptors
+   (~40% reduction in validation scatter)
+────────────────────────────────────────────────────────────────────────────────
+Add to lib/platforms.ts:
+  • requiresMedia: boolean
+  • oauthFlow: 'oauth2' | 'oauth1a' | 'app-password'
+  • supportsCarousel: boolean
+  • supportsVideo: boolean
+
+The compose page's MEDIA_REQUIRED constant and any future platform-specific
+validation can be derived from the registry. This is a prerequisite for the
+adapter pattern to work cleanly.
+
+────────────────────────────────────────────────────────────────────────────────
+4. Extract Tumblr OAuth 1.0a signing to a shared utility
+   (Removes duplication, reduces bug surface)
+────────────────────────────────────────────────────────────────────────────────
+Move HMAC-SHA1 signature generation into lib/oauth/tumblr.ts and export:
+  buildOAuth1aHeader(method, url, params, consumerSecret, tokenSecret)
+
+Both getTumblrRequestToken and exchangeTumblrToken call it. A future signing
+bug currently requires fixing in two places. Any future OAuth 1.0a platform
+(e.g. Reddit legacy) reuses this utility at no additional cost.
+
+────────────────────────────────────────────────────────────────────────────────
+5. Add Instagram container status polling
+   (Required for correct video/carousel publishing)
+────────────────────────────────────────────────────────────────────────────────
+Add pollContainerStatus(containerId, accessToken, maxAttempts = 10) in
+lib/oauth/meta.ts. Call it after every POST /{id}/media and before
+media_publish. This is not optional — it is required by Meta's documented
+publishing flow for video and carousel content.
+
+────────────────────────────────────────────────────────────────────────────────
+6. Parallelize token refresh
+   (Scales with account growth)
+────────────────────────────────────────────────────────────────────────────────
+Replace the sequential for-await loop in lib/token-refresh.ts:20 with:
+  Promise.allSettled(expiringAccounts.map(a => refreshAccount(a)))
+
+Each per-platform function already has its own error handling and DB update.
+Concurrency is safe. A user connected to 15 platforms will refresh in parallel
+instead of ~30 seconds serially.
+
+
+================================================================================
+05  ARCHITECTURE SCORE
+================================================================================
+
+Dimension           Score   Justification
+──────────────────  ──────  ──────────────────────────────────────────────────
+Modularity          6/10    Platform logic is split across publisher, token-
+                            refresh, OAuth routes, and accounts UI. Related code
+                            is not co-located. Growing correctly but approaching
+                            the coupling inflection point.
+
+Maintainability     6/10    Each new platform touches 5–9 files. Token refresh
+                            and publisher routing must be manually extended. The
+                            Tumblr OAuth signing duplication is an existing
+                            maintenance risk.
+
+Scalability         5/10    Three in-memory singletons (OAuth store, two rate
+                            limiters) are the blockers. Bull queue and Prisma are
+                            correctly configured for scale. After the Redis
+                            migration this score rises to 8.
+
+Testability         4/10    No test suite exists. Platform adapters are not
+                            injected — publisher imports them statically. The
+                            adapter interface refactor would naturally enable
+                            mocking.
+
+Developer           7/10    Codebase is readable and consistently structured. Zod
+Experience                  validation on API routes, clear error propagation, env
+                            validation at startup. Switch-based routing is legible
+                            for a first read.
+
+Reliability         7/10    Bull scheduling is solid. Stuck-post recovery is
+                            thoughtful. Idempotent publish correctly skips SUCCESS
+                            targets on retry. Docked for Instagram polling bug and
+                            in-memory scaling constraints.
+
+Overall             6/10    Solid foundation. Functional for current scope. Two
+                            targeted changes — Redis migration and adapter
+                            interface — would move this to 8. The architecture is
+                            not a liability; it is approaching the natural refactor
+                            point.
+
+
+================================================================================
+06  FUTURE PLATFORM EXPANSION
+================================================================================
+
+Effort expressed as file changes required (new files + edits to existing files).
+
+                    Current architecture     After adapter refactor
+──────────────────  ──────────────────────  ──────────────────────────────────
+1 platform          5–9 files               2–3 files
+5 platforms         25–45 files             10–15 files
+10 platforms        50–90 files             20–30 files
+Cross-file risk     HIGH                    LOW (contained per adapter)
+Regression risk     Grows linearly          Contained per adapter
+
+The current architecture begins to degrade noticeably around the 11–13 platform
+mark. The publishToTarget switch statement becomes long enough that spotting a
+missing case requires scanning the whole function. The token-refresh if-else
+grows similarly.
+
+For the 10 planned additions beyond the current 8, the adapter refactor pays for
+itself after approximately the 3rd new platform.
+
+OAuth 1.0a platforms (Tumblr, any future Reddit-style platform) are more
+expensive under the current structure because the signing logic has no shared
+utilities. Under the adapter pattern, the buildOAuth1aHeader utility is reused
+across any OAuth 1.0a adapter at no additional cost.
+
+
+================================================================================
+07  WHAT SHOULD NOT BE CHANGED
+================================================================================
+
+The following existing designs are already correct and should remain unchanged:
+
+Bull queue with deterministic job IDs
+  Using `jobId: \`post:${postId}\`` provides natural idempotency — duplicate
+  schedule calls don't create duplicate fires. The 3-attempt exponential backoff
+  and stuck-post reconciler on startup are well-designed.
+
+Idempotent publish logic
+  Filtering pending targets by `status !== 'SUCCESS'` before the publish loop
+  (lib/publisher.ts:43) is correct. Bull retries are safe because already-
+  succeeded targets are never re-posted.
+
+AES-256-GCM token encryption with per-token IVs
+  The enc:v1: prefix, random 12-byte IV per encryption, and GCM auth tag in
+  lib/secrets.ts are correctly implemented. Do not simplify this.
+
+Prisma schema design
+  The PostTarget model cleanly separates per-platform publish status from the
+  parent Post. The @@unique([postId, socialAccountId]) constraint prevents
+  double-targeting. The cascade delete structure is correct.
+
+Environment validation at startup
+  lib/env.ts imported in lib/scheduler.ts ensures missing env vars fail fast at
+  boot rather than mid-publish. This is the right pattern for a publish pipeline.
+
+OAuth state CSRF protection
+  Short-lived HttpOnly state cookies with platform-namespaced keys
+  (oauth_state_linkedin, etc.) in lib/oauth-state.ts are correct and consistent
+  across all platforms.
+
+Cloudinary proxy upload with server-side signing
+  app/api/upload/route.ts correctly keeps the API secret server-side and validates
+  file type by magic bytes rather than trusting the client's Content-Type. Magic
+  byte validation at line 31 is solid defensive practice.
+
+The ensureSessionUser pattern
+  Upserting the user record on each OAuth callback handles the case where a dev-
+  mode JWT session references a user not yet in the database. Simple, correct,
+  and idempotent.
+
+instrumentation.ts scheduler initialisation
+  Starting the Bull queue and running job reconciliation exactly once at server
+  startup (not on dynamic import inside route handlers) directly solved the P2002
+  race condition. This structure should be preserved.
+
+Brute-force lockout on login
+  Progressive account locking after 5 failed attempts, with Redis-backed rate
+  limiting per IP+email, is correctly implemented in lib/auth.ts. It correctly
+  falls back to in-memory without crashing.
+
+
+================================================================================
+08  FINAL RECOMMENDATION
+================================================================================
+
+  SMALL REFACTOR BEFORE NEXT PLATFORM
+
+The current architecture is not broken and does not require a major rewrite. The
+pipeline is functionally correct. The Prisma schema is clean. The scheduling and
+retry logic are solid. This should not be refactored for its own sake.
+
+However, two issues are blocking further growth and must be resolved before the
+next platform is added:
+
+IMMEDIATELY (before next deploy with horizontal scaling):
+  Migrate oauth-temp-store.ts and lib/rate-limit.ts to Redis. These are P1 bugs
+  in disguise — they work in single-process development but fail silently in
+  production under load. The Redis client already exists. This is a one-day
+  change.
+
+BEFORE ADDING THE NEXT PLATFORM:
+  Extract per-platform publish logic into adapter files. Specifically, eliminate
+  the growing switch in lib/publisher.ts:87 and the growing if-else in
+  lib/token-refresh.ts:20 by moving each platform's publish and refresh into a
+  co-located adapter. Fix the Instagram container polling omission in
+  lib/oauth/meta.ts at the same time — it is a real publishing bug for video
+  content. Extract Tumblr OAuth 1.0a signing to a shared utility.
+
+After those two changes, adding the next 10 platforms becomes a straightforward,
+low-risk, file-per-platform operation. The architecture will support the stated
+goal of 18+ platforms without further structural intervention.
+
+================================================================================
+END OF REPORT
+================================================================================
