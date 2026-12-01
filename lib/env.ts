@@ -40,7 +40,7 @@ export function validateEnv(platforms: (keyof typeof PLATFORM_REQUIRED)[] = []) 
 
   if (missing.length > 0) {
     throw new Error(
-      `Missing required environment variables:\n${missing.map(k => `  - ${k}`).join('\n')}\n\nSee .env.example for setup instructions.`
+      `Missing required environment variables:\n${missing.map(k => `  - ${k}`).join('\n')}\n\nSee env.example for setup instructions.`
     )
   }
 

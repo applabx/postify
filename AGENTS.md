@@ -101,7 +101,7 @@ Do not treat `deploy.sh` as production-safe until `prisma db push --accept-data-
 - `lib/env.ts`: required env validation.
 - `lib/auth.ts`: NextAuth options.
 - `prisma/schema.prisma`: database schema.
-- `.env.example`: env template. Never expose `.env` values.
+- `env.example`: env template. Never expose `.env` values.
 
 ## Coding Conventions
 

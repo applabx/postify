@@ -39,7 +39,7 @@ docker compose up -d db redis
 ### 3. Configure environment
 
 ```bash
-cp .env.example .env
+cp env.example .env
 ```
 
 Edit `.env` — at minimum fill in:
@@ -168,7 +168,7 @@ git clone <your-repo> /var/www/postify
 cd /var/www/postify
 
 # Set up env
-cp .env.example .env
+cp env.example .env
 nano .env  # fill in all production values
 
 # Install, build, run
@@ -198,7 +198,7 @@ scp -r . root@your-droplet:/var/www/postify
 # SSH in
 ssh root@your-droplet
 cd /var/www/postify
-cp .env.example .env && nano .env
+cp env.example .env && nano .env
 
 # Build + run
 docker compose --profile app up -d

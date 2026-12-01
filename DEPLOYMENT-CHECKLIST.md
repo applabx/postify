@@ -27,7 +27,7 @@
 | `app/login/page.tsx` | Full email+password form with show/hide, forgot password link, better errors |
 | `app/sidebar-nav.tsx` | User name/email display, signOut button, active nav highlight |
 | `docker-compose.yaml` | Cleaned up `env_file` reference (was pointing to gitignored file) |
-| `.env.example` | Added SMTP vars + AUTH_USE_PRISMA_ADAPTER |
+| `env.example` | Added SMTP vars + AUTH_USE_PRISMA_ADAPTER |
 | `package.json` | Added: bcryptjs, nodemailer, @types/bcryptjs, @types/nodemailer |
 
 ---
