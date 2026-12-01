@@ -17,7 +17,16 @@ import { authorizeCron } from '@/lib/cron-auth'
  */
 
 export async function GET(req: NextRequest) {
-  const auth = authorizeCron(req.headers.get('authorization'), process.env.CRON_SECRET)
+  const auth = authorizeCron({
+    authorization: req.headers.get('authorization'),
+    querySecret: new URL(req.url).searchParams.get('secret'),
+    expectedSecret: process.env.CRON_SECRET,
+    allowLegacyQuery: process.env.CRON_ALLOW_LEGACY_QUERY === 'true',
+  })
+  if (auth.via === 'query-legacy') {
+    // Migration aid only: values are never logged.
+    console.warn('[Cron] legacy ?secret= authentication used — switch to Authorization: Bearer')
+  }
   if (!auth.ok) {
     if (auth.status === 503) {
       console.error('[Cron] CRON_SECRET is not configured — refusing to run')

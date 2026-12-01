@@ -17,7 +17,10 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [x] Login rate-limit uses real client IP (lockout DoS); rate-limit forgot-password/register (Phase 2A)
 - [x] Release workflow: require CI success before `deploy-coolify` (Phase 2A `ci-gate`)
 - [x] Stop logging axios errors that contain tokens (meta save, upload, cron); cron secret via header + timing-safe compare (Phase 2A)
-- [ ] **Owner:** update the cron scheduled task to `Authorization: Bearer $CRON_SECRET` (query `?secret=` is now rejected)
+- [ ] **Owner:** update the cron scheduled task to `Authorization: Bearer $CRON_SECRET` (query `?secret=` rejected unless `CRON_ALLOW_LEGACY_QUERY=true`)
+- [ ] **Owner:** make CI + Container Scan required checks on the master ruleset, or switch Coolify to GHCR digest deploys (auto-deploy bypasses release gates)
+- [x] Pre-merge container build + Trivy scan workflow (Phase 2A.1)
+- [x] Digest gate: `DEPLOY_MODE=source|digest` + build-time SHA stale guard (Phase 2A.1)
 
 ## P0 — publishing works on main platforms
 

@@ -2,7 +2,12 @@ import { timingSafeEqual } from 'crypto'
 
 /**
  * Bearer-token check for machine endpoints (cron). Constant-time comparison,
- * no secrets accepted from the query string.
+ * no secrets accepted from the query string by default.
+ *
+ * Legacy migration: a deployment whose scheduler cannot yet send headers may
+ * opt in to `CRON_ALLOW_LEGACY_QUERY=true` for one release cycle. The secret is
+ * then still accepted as `?secret=`, logged only as a deprecation warning (never
+ * the value), and must be removed once the scheduler sends the header.
  */
 
 export function constantTimeEquals(a: string, b: string): boolean {
@@ -23,15 +28,35 @@ export function extractBearer(header: string | null | undefined): string | null 
   return match ? match[1].trim() : null
 }
 
-/** Returns true when the request presents the expected bearer secret. */
-export function authorizeCron(
-  authorizationHeader: string | null | undefined,
-  expectedSecret: string | undefined
-): { ok: boolean; status?: number } {
+export interface CronAuthInput {
+  authorization?: string | null
+  querySecret?: string | null
+  expectedSecret?: string
+  allowLegacyQuery?: boolean
+}
+
+export interface CronAuthResult {
+  ok: boolean
+  status?: number
+  via?: 'header' | 'query-legacy'
+}
+
+export function authorizeCron(input: CronAuthInput): CronAuthResult {
+  const { authorization, querySecret, expectedSecret, allowLegacyQuery } = input
   if (!expectedSecret) return { ok: false, status: 503 }
-  const provided = extractBearer(authorizationHeader)
-  if (!provided) return { ok: false, status: 401 }
-  return constantTimeEquals(provided, expectedSecret)
-    ? { ok: true }
-    : { ok: false, status: 401 }
+
+  const provided = extractBearer(authorization)
+  if (provided) {
+    return constantTimeEquals(provided, expectedSecret)
+      ? { ok: true, via: 'header' }
+      : { ok: false, status: 401 }
+  }
+
+  if (allowLegacyQuery && querySecret) {
+    return constantTimeEquals(querySecret, expectedSecret)
+      ? { ok: true, via: 'query-legacy' }
+      : { ok: false, status: 401 }
+  }
+
+  return { ok: false, status: 401 }
 }

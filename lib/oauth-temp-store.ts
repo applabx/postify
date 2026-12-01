@@ -9,8 +9,8 @@ import { randomBytes } from 'crypto'
  *    read/consume is bound to the authenticated user that started the flow.
  *  - entries expire (5 min) and are single-use (`consume` tombstones the data
  *    and wipes the plaintext tokens, so a replayed key yields nothing).
- *  - repeated access with the wrong userId destroys the entry (key guessing is
- *    infeasible with 192 bits, but a stolen key should not survive probing).
+ *  - a wrong-owner read never consumes or destroys the entry (a stolen key or
+ *    a stale tab must not be able to kill the owner's flow).
  *
  * Limitation: the store is per-process. Postify runs a single web process;
  * if it is ever scaled horizontally this must move to Redis.
@@ -18,7 +18,7 @@ import { randomBytes } from 'crypto'
 
 const TTL_MS = 5 * 60 * 1000
 const MAX_ENTRIES = 1000
-const MAX_BAD_ATTEMPTS = 5
+const BAD_ATTEMPT_LOG_AT = 5
 
 export interface PendingEntry {
   data: unknown
@@ -48,11 +48,13 @@ function liveEntry(key: string): PendingEntry | null {
   return entry
 }
 
-function recordBadAttempt(key: string, entry: PendingEntry) {
+// A wrong owner must NOT consume or destroy a legitimate entry: a user with a
+// stale tab, or an attacker who learned the key, could otherwise kill the real
+// owner's in-flight OAuth flow. We only count and log the mismatch.
+function recordBadAttempt(entry: PendingEntry) {
   entry.badAttempts = (entry.badAttempts ?? 0) + 1
-  if (entry.badAttempts >= MAX_BAD_ATTEMPTS) {
-    store.delete(key)
-    console.warn('[OAuth] pending key destroyed after repeated owner mismatch')
+  if (entry.badAttempts === BAD_ATTEMPT_LOG_AT) {
+    console.warn('[OAuth] pending key accessed by a non-owner (entry preserved)')
   }
 }
 
@@ -61,7 +63,7 @@ export function peekOAuthData<T>(key: string, userId: string): T | null {
   const entry = liveEntry(key)
   if (!entry) return null
   if (entry.userId !== userId) {
-    recordBadAttempt(key, entry)
+    recordBadAttempt(entry)
     return null
   }
   if (entry.consumedAt) return null
@@ -73,7 +75,7 @@ export function consumeOAuthData<T>(key: string, userId: string): T | null {
   const entry = liveEntry(key)
   if (!entry) return null
   if (entry.userId !== userId) {
-    recordBadAttempt(key, entry)
+    recordBadAttempt(entry)
     return null
   }
   if (entry.consumedAt) {

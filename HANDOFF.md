@@ -9,6 +9,15 @@ Update at the end of every session (keep it short).
 - **Mac copy** `~/Developer/postify` untouched; integrity bundle in `~/Developer/postify-migration-20261201/` (and on VPS `~/postify-migration/`). All Mac refs verified identical on VPS/GitHub.
 - **Production:** healthy, uptime ~114 d, source build of `0d92d2e` (not GHCR-digest pinned), web process runs the queue, 0 publishes in 24 h. GHCR `0d92d2e` image = `sha256:755da33c…`. Release runs since 2026-08-07 fail closed at the digest smoke gate.
 
+## Phase 2A.1 release closure (2026-12-01, DeepSeek/OC-Dev agent)
+
+- OAuth pending store: wrong-owner access no longer consumes/destroys the entry (owner flow survives a stolen key or stale tab); single-use, 5-min expiry, replay rejection and redaction unchanged.
+- Cron: `Authorization: Bearer` primary; `CRON_ALLOW_LEGACY_QUERY=true` is a one-cycle migration escape hatch (default off, logs a warning, never the value).
+- Pre-merge container gate: new `.github/workflows/container-scan.yml` builds the exact PR head and fails on HIGH/CRITICAL Trivy findings (`ignore-unfixed`).
+- Digest gate fixed: `DEPLOY_MODE=source|digest` (default source). Source-build deployments pass when commit matches **and** the build-time SHA is not stale; digest mode still hard-requires `health.image == digest`. `PROD_REQUIRE_DIGEST=true` remains an alias for digest mode.
+- Stale-code guard: `SOURCE_COMMIT` is baked at build time into the bundle (`NEXT_PUBLIC_BUILD_SHA`), `/api/health` reports `buildSha` + `stale`; smoke fails on `stale:true`.
+- Coolify GitHub App auto-deploy bypasses Release workflow gates (confirmed). Owner must either set required status checks (CI + Container Scan) on the master ruleset or switch Coolify to GHCR digest deploys.
+
 ## Phase 2A security hardening (2026-12-01, DeepSeek/OC-Dev agent)
 
 Branch `recovery/phase-0-1` (PR #25) now also carries Phase 2A. Verified: tsc, lint 29/29, 49/49 tests, `next build`, `build:worker`, dev E2E (health, cron, login, pending, register limits).

@@ -2,6 +2,13 @@ import type { NextConfig } from 'next'
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  env: {
+    // Baked at build time. Coolify source builds set SOURCE_COMMIT in the build
+    // environment, so the running bundle can be cross-checked against the
+    // runtime SOURCE_COMMIT (a deploy event alone can point at newer code than
+    // the clone that was actually built). Not a secret — /api/health is public.
+    NEXT_PUBLIC_BUILD_SHA: process.env.SOURCE_COMMIT ?? '',
+  },
   serverExternalPackages: ['bull'],
   images: {
     // The app never uses next/image; disabling the optimizer removes the public

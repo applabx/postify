@@ -94,3 +94,13 @@ Prisma schema/migrations, auth (`lib/auth.ts`, `middleware.ts`), token crypto (`
 - Coolify API access lives in exactly one place: GitHub Actions secret `COOLIFY_API_KEY` (used by `release.yml` and `scripts/pin-coolify-digest.sh`). Agents never hold it; they verify deploys via `/api/health` and the Release run.
 - Repo variable `PROD_REQUIRE_DIGEST=true` makes the Release smoke test fail until production is digest-pinned; that red run does not block the Coolify GitHub-App deploy. Judge deploys by `/api/health.commit`.
 - LinkedIn OAuth must request exactly `openid profile email w_member_social` until Community Management API approval is confirmed (test-pinned). Always build redirects with `redirectTo()` (`lib/redirect-url.ts`), never `req.url`.
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->

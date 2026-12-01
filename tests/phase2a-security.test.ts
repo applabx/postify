@@ -51,11 +51,24 @@ test('pending store expires entries', (t) => {
   assert.equal(consumeOAuthData(key, 'user-A'), null)
 })
 
-test('pending store destroys an entry after repeated owner mismatch', () => {
+test('wrong-owner access never consumes or destroys the legitimate entry', () => {
   __clearOAuthTempStore()
   const key = storeOAuthData({ accessToken: 'tok' }, 'user-A')
-  for (let i = 0; i < 5; i++) assert.equal(peekOAuthData(key, 'attacker'), null)
-  assert.equal(peekOAuthData(key, 'user-A'), null, 'entry is gone, not just hidden')
+  for (let i = 0; i < 10; i++) {
+    assert.equal(peekOAuthData(key, 'attacker'), null)
+    assert.equal(consumeOAuthData(key, 'attacker'), null)
+  }
+  assert.deepEqual(peekOAuthData(key, 'user-A'), { accessToken: 'tok' }, 'owner entry intact')
+  assert.deepEqual(consumeOAuthData(key, 'user-A'), { accessToken: 'tok' }, 'owner can still consume')
+})
+
+test('concurrent consumption yields the payload exactly once', async () => {
+  __clearOAuthTempStore()
+  const key = storeOAuthData({ accessToken: 'tok' }, 'user-A')
+  const results = await Promise.all(
+    Array.from({ length: 8 }, async () => consumeOAuthData<{ accessToken: string }>(key, 'user-A'))
+  )
+  assert.equal(results.filter(Boolean).length, 1, 'only one consumer wins')
 })
 
 test('storeOAuthData refuses an anonymous owner', () => {
@@ -173,11 +186,35 @@ test('cron auth requires a bearer header (query secrets rejected)', () => {
   assert.equal(extractBearer('s3cret'), null)
   assert.equal(extractBearer(null), null)
 
-  assert.deepEqual(authorizeCron(null, 's3cret'), { ok: false, status: 401 })
-  assert.deepEqual(authorizeCron('Bearer wrong', 's3cret'), { ok: false, status: 401 })
-  assert.deepEqual(authorizeCron('Bearer s3cret', 's3cret'), { ok: true })
-  assert.deepEqual(authorizeCron('Bearer s3cret', undefined), { ok: false, status: 503 })
-  assert.deepEqual(authorizeCron('Bearer s3cret', ''), { ok: false, status: 503 })
+  assert.deepEqual(authorizeCron({ authorization: null, expectedSecret: 's3cret' }), { ok: false, status: 401 })
+  assert.deepEqual(authorizeCron({ authorization: 'Bearer wrong', expectedSecret: 's3cret' }), { ok: false, status: 401 })
+  assert.deepEqual(authorizeCron({ authorization: 'Bearer s3cret', expectedSecret: 's3cret' }), { ok: true, via: 'header' })
+  assert.deepEqual(authorizeCron({ authorization: 'Bearer s3cret', expectedSecret: undefined }), { ok: false, status: 503 })
+  assert.deepEqual(authorizeCron({ authorization: 'Bearer s3cret', expectedSecret: '' }), { ok: false, status: 503 })
+
+  // Query secrets are rejected unless the migration flag is explicitly on.
+  assert.deepEqual(
+    authorizeCron({ authorization: null, querySecret: 's3cret', expectedSecret: 's3cret' }),
+    { ok: false, status: 401 }
+  )
+  assert.deepEqual(
+    authorizeCron({
+      authorization: null,
+      querySecret: 's3cret',
+      expectedSecret: 's3cret',
+      allowLegacyQuery: true,
+    }),
+    { ok: true, via: 'query-legacy' }
+  )
+  assert.deepEqual(
+    authorizeCron({
+      authorization: null,
+      querySecret: 'wrong',
+      expectedSecret: 's3cret',
+      allowLegacyQuery: true,
+    }),
+    { ok: false, status: 401 }
+  )
   assert.equal(constantTimeEquals('abc', 'abc'), true)
   assert.equal(constantTimeEquals('abc', 'abcd'), false)
 })
