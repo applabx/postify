@@ -14,6 +14,7 @@ export default function SidebarNav() {
 
   const navItems = [
     { href: '/compose', label: 'Compose', icon: '✏' },
+    { href: '/calendar', label: 'Calendar', icon: '🗓' },
     { href: '/queue', label: 'Queue', icon: '⏱' },
     { href: '/history', label: 'History', icon: '📋' },
     { href: '/analytics', label: 'Analytics', icon: '📊' },

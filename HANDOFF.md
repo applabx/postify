@@ -24,6 +24,16 @@ Update at the end of every session (keep it short).
 
 
 
+
+## Phase 2E — composer, scheduling, calendar, recovery (2026-12-03)
+
+- **Timezone-correct scheduling**: `lib/time.ts` (no dependency) converts workspace wall time → UTC with a two-pass offset that survives DST (verified for HCMC, New York and Berlin). The composer no longer hardcodes `+07:00`; it uses `NEXT_PUBLIC_APP_TZ` (default `Asia/Ho_Chi_Minh`), validates future dates and shows the zone label. `?date=` deep links from the calendar prefill the schedule date.
+- **Visual calendar** (`/calendar`): month grid (42 cells), status + platform filters, prev/next/Today, per-day post counts and status colours, day panel, quick-create deep link, loading/empty/error states. Backed by new `from`/`to`/`platform`/`accountId` filters on `GET /api/posts`, so only the visible window is fetched (200-row cap), not the full history.
+- **Recovery**: `POST /api/posts/{id}/retry` retries only cleanly-failed targets — uncertain outcomes and disconnected accounts are refused server-side (`classifyRetryable`), with a “Retry failed destinations” action in history. `[UNCERTAIN]` is enforced in the API, not just the UI.
+- **Benchmark**: `PRODUCT_BENCHMARK.md` compares Postify with Zernio (retrieved 2026-12-03) feature by feature, with implemented/mocked/live/blocked status and the Phase 2F gap list.
+- **Browser E2E (authenticated, local production build)**: calendar renders 42 cells, filters, month navigation, Today, day panel, composer prefill (`2026-12-20`), zero console/page errors; mobile 375 px has no horizontal overflow but the 200 px sidebar still squeezes the grid — mobile layout remains a Phase 2F item.
+- **Not done (tracked for 2F)**: per-platform overrides, drafts/autosave/templates/duplicate, week/day views, drag-and-drop, CSV bulk import, queue-slot engine, X media, FB/LinkedIn multi-image + video, TikTok/YouTube.
+
 ## Phase 2D — platform matrix and publishing reliability (2026-12-03)
 
 ### Capability matrix (code-verified; "real acceptance" = tested against the live provider)

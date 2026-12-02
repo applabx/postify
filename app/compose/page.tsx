@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import { PLATFORMS } from '@/lib/platforms'
+import { APP_TZ, APP_TZ_LABEL, dayKeyInZone, formatInZone, validateSchedule, zonedTimeToUtc } from '@/lib/time'
 
 interface SocialAccount {
   id: string
@@ -100,11 +101,16 @@ export default function ComposePage() {
       .catch(console.error)
   }, [status])
 
-  // Set default schedule time to now + 1 hour
+  // Default schedule: now + 1 hour in the workspace timezone (never UTC wall
+  // time); a `?date=YYYY-MM-DD` from the calendar preselects that day.
   useEffect(() => {
-    const d = new Date(Date.now() + 3600000)
-    setScheduledAt(d.toISOString().split('T')[0])
-    setScheduledTime(d.toTimeString().slice(0, 5))
+    const requested = new URLSearchParams(window.location.search).get('date')
+    const inOneHour = new Date(Date.now() + 3600000)
+    const hhmm = new Intl.DateTimeFormat('en-GB', {
+      timeZone: APP_TZ, hour: '2-digit', minute: '2-digit', hour12: false,
+    }).format(inOneHour)
+    setScheduledAt(requested && /^\d{4}-\d{2}-\d{2}$/.test(requested) ? requested : dayKeyInZone(inOneHour))
+    setScheduledTime(hhmm)
   }, [])
 
   const toggleAccount = (id: string) => {
@@ -141,9 +147,13 @@ export default function ComposePage() {
     }
 
     if (schedule) {
-      const dt = new Date(`${scheduledAt}T${scheduledTime}:00+07:00`)
-      if (isNaN(dt.getTime())) { setResult({ type: 'error', msg: 'Invalid schedule date/time.' }); setPublishing(false); return }
-      body.scheduledAt = dt.toISOString()
+      const check = validateSchedule(scheduledAt, scheduledTime)
+      if (!check.ok || !check.instant) {
+        setResult({ type: 'error', msg: check.error || 'Invalid schedule date/time.' })
+        setPublishing(false)
+        return
+      }
+      body.scheduledAt = check.instant.toISOString()
     }
 
     try {
@@ -157,7 +167,7 @@ export default function ComposePage() {
       if (!res.ok) {
         setResult({ type: 'error', msg: data.error || 'Something went wrong.' })
       } else if (schedule) {
-        setResult({ type: 'success', msg: `Scheduled for ${new Date(`${scheduledAt}T${scheduledTime}`).toLocaleString('en-GB', { timeZone: 'Asia/Ho_Chi_Minh' })}` })
+        setResult({ type: 'success', msg: `Scheduled for ${formatInZone(zonedTimeToUtc(scheduledAt, scheduledTime))} (${APP_TZ_LABEL})` })
         setText('')
       } else if (data.status === 'published') {
         setResult({ type: 'success', msg: `Published to all ${data.successCount} destination${data.successCount !== 1 ? 's' : ''} successfully.` })
@@ -259,7 +269,7 @@ export default function ComposePage() {
               <input type="date" style={s.input} value={scheduledAt} onChange={e => setScheduledAt(e.target.value)} />
             </div>
             <div>
-              <div style={s.inputLabel}>Time (Ho Chi Minh)</div>
+              <div style={s.inputLabel}>Time ({APP_TZ_LABEL})</div>
               <input type="time" style={s.input} value={scheduledTime} onChange={e => setScheduledTime(e.target.value)} />
             </div>
           </div>

@@ -29,6 +29,20 @@ test('uncertain-outcome markers are machine-readable and not retry-safe', async 
   assert.equal(isRetrySafe({ status: 'SUCCESS' }), false)
 })
 
+test('retry classification excludes uncertain and disconnected accounts', async () => {
+  const { classifyRetryable } = await import('../lib/publishing-outcome')
+  const result = classifyRetryable([
+    { id: 'a', status: 'FAILED', errorMessage: 'plain 500', socialAccount: { isActive: true } },
+    { id: 'b', status: 'FAILED', errorMessage: '[UNCERTAIN] timeout', socialAccount: { isActive: true } },
+    { id: 'c', status: 'FAILED', errorMessage: 'token expired', socialAccount: { isActive: false } },
+    { id: 'd', status: 'SUCCESS' },
+    { id: 'e', status: 'PENDING' },
+  ])
+  assert.deepEqual(result.retryable, ['a'])
+  assert.deepEqual(result.uncertain, ['b'])
+  assert.deepEqual(result.inactive, ['c'])
+})
+
 test('ambiguous provider failures are stored as UNCERTAIN, not as retryable failures', { skip }, async () => {
   const { prisma } = await import('../lib/prisma')
   const { encryptSecret } = await import('../lib/secrets')
