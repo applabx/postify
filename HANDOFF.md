@@ -18,6 +18,18 @@ Update at the end of every session (keep it short).
 - **Candidate performance** (production build, local): `/login` p50 6 ms / p95 30 ms, `/api/health` p50 22 ms / p95 40 ms (n=20, warm); cold start to first 200 ≈ 4.6 s including `npx` boot.
 - **Not measured here**: Vietnam-network latency (no vantage point), mobile pixel layout (Playwright's bundled Chromium lacks system libs on this VPS and there is no root; the in-app browser has no viewport emulation). Mobile defects stay queued for Phase 2F.
 
+
+## Phase 2A.2 — deployed and certified (2026-12-02, DeepSeek/OC-Dev agent)
+
+- **Production live on `eda6720f2236290292a08b3abfdaa9ec0c3957c6`** (merge of PR #25): `/api/health` reports that commit with `uptimeSec` reset (real redeploy), db/redis/queue/worker healthy, queue 0 waiting/active/failed, `workers: []` (queue runs in the web process), `publish.published24h=0`.
+- **GHCR artifact:** `ghcr.io/applabx/postify@sha256:e3cfc35b84cc10661bbf5eb40c50fb00bb892111f3ba58ddd7f773d6010a6051` (Trivy pass, cosign, SBOM, release manifest `release-eda6720f22…`).
+- **Routing:** `postify.applabx.com` 200 via Cloudflare and direct origin; DNS 104.21.58.250 / 172.67.166.131. Only 80/443 reachable from the internet — **5432/6379/3000 closed**, so no dev-DB exposure and no compose leftovers listening.
+- **Live security:** `/api/oauth/pending` 401, `/api/cron/refresh-tokens` 401 with no header and with `?secret=`, `/api/accounts` 307, CSP + `X-Frame-Options: DENY` + `nosniff` + referrer policy present. `/api/metrics` public (pre-existing P2).
+- **Smoke:** `scripts/check-health.py` against live health with `DEPLOY_MODE=source` → SMOKE PASS. The Release run for `eda6720` predates the deploy and stays failed; re-running it now should pass.
+- **Performance (live):** `/login` via Cloudflare p50 127 ms / p95 173 ms; `/api/health` p50 120 ms / p95 200 ms (origin p50 71 ms). Desktop 1280×800 and mobile 375×812 unauthenticated pages all 200, no horizontal overflow; the only console error is Cloudflare's analytics beacon blocked by our CSP.
+- **Stale-code protection (this branch):** `scripts/source-fingerprint.mjs` hashes a deterministic source allowlist, the Dockerfile bakes it into the image, `/api/health` exposes `buildFingerprint`, and `check-health.py` + the Release smoke compare it with the checkout (mismatch/missing → fail). `buildSha` is null by Coolify design (runtime-only `SOURCE_COMMIT`), so `stale=false` is no longer the sole evidence. Verified locally: matching fingerprint passes, wrong/missing fails.
+- **Owner-gated remainder:** locate the token-refresh caller (Coolify → postify-v2 → Scheduled Tasks) and switch it to `Authorization: Bearer`, then remove `CRON_ALLOW_LEGACY_QUERY=true`; add `COOLIFY_API_KEY` (read+deploy) so the Release workflow owns deployment before the GitHub App auto-deploy is disabled.
+
 ## Phase 2A.1 release closure (2026-12-01, DeepSeek/OC-Dev agent)
 
 - OAuth pending store: wrong-owner access no longer consumes/destroys the entry (owner flow survives a stolen key or stale tab); single-use, 5-min expiry, replay rejection and redaction unchanged.
