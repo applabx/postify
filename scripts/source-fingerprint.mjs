@@ -103,11 +103,17 @@ export function computeSourceFingerprint(root = process.cwd()) {
 
   files.sort()
   const outer = createHash('sha256')
+  // Per-group digests make a mismatch diagnosable without another deploy:
+  // /api/health exposes them and the smoke prints them when the gate fails.
+  const groupHash = new Map()
   for (const rel of files) {
     const inner = createHash('sha256').update(readFileSync(join(root, rel))).digest('hex')
     outer.update(`${rel}\0${inner}\n`)
+    const group = SOURCE_DIRS.find((dir) => rel.startsWith(dir + '/')) || 'root'
+    groupHash.set(group, createHash('sha256').update(`${groupHash.get(group) ?? ''}${rel}\0${inner}\n`).digest('hex'))
   }
-  return { fingerprint: outer.digest('hex'), fileCount: files.length, mode }
+  const groups = Object.fromEntries([...groupHash.entries()].sort())
+  return { fingerprint: outer.digest('hex'), fileCount: files.length, mode, groups }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

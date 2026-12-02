@@ -78,7 +78,8 @@ def main() -> int:
                 f"{actual[:16]}… != expected {expected_fingerprint[:16]}… "
                 "(the deployed image was built from different sources; "
                 f"mode={body.get('buildFingerprintMode')!r}, "
-                f"files={body.get('buildFingerprintFiles')!r})"
+                f"files={body.get('buildFingerprintFiles')!r}) "
+                f"groups={json.dumps(body.get('buildFingerprintGroups'))}"
             )
             return 1
         print("source fingerprint matches:", actual[:16] + "…")

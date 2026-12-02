@@ -60,11 +60,17 @@ export async function GET() {
       try {
         const raw = readFileSync(join(process.cwd(), '.build-fingerprint'), 'utf8').trim()
         try {
-          const parsed = JSON.parse(raw) as { fingerprint?: string; fileCount?: number; mode?: string }
+          const parsed = JSON.parse(raw) as {
+            fingerprint?: string
+            fileCount?: number
+            mode?: string
+            groups?: Record<string, string>
+          }
           return {
             buildFingerprint: parsed.fingerprint ?? null,
             buildFingerprintFiles: parsed.fileCount ?? null,
             buildFingerprintMode: parsed.mode ?? null,
+            buildFingerprintGroups: parsed.groups ?? null,
           }
         } catch {
           return { buildFingerprint: raw || null }

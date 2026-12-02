@@ -192,27 +192,9 @@ test('cron auth requires a bearer header (query secrets rejected)', () => {
   assert.deepEqual(authorizeCron({ authorization: 'Bearer s3cret', expectedSecret: undefined }), { ok: false, status: 503 })
   assert.deepEqual(authorizeCron({ authorization: 'Bearer s3cret', expectedSecret: '' }), { ok: false, status: 503 })
 
-  // Query secrets are rejected unless the migration flag is explicitly on.
+  // Query-string secrets are not part of the API at all (legacy support removed).
   assert.deepEqual(
-    authorizeCron({ authorization: null, querySecret: 's3cret', expectedSecret: 's3cret' }),
-    { ok: false, status: 401 }
-  )
-  assert.deepEqual(
-    authorizeCron({
-      authorization: null,
-      querySecret: 's3cret',
-      expectedSecret: 's3cret',
-      allowLegacyQuery: true,
-    }),
-    { ok: true, via: 'query-legacy' }
-  )
-  assert.deepEqual(
-    authorizeCron({
-      authorization: null,
-      querySecret: 'wrong',
-      expectedSecret: 's3cret',
-      allowLegacyQuery: true,
-    }),
+    authorizeCron({ authorization: null, expectedSecret: 's3cret' }),
     { ok: false, status: 401 }
   )
   assert.equal(constantTimeEquals('abc', 'abc'), true)

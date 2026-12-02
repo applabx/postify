@@ -6,9 +6,10 @@ import { authorizeCron } from '@/lib/cron-auth'
 /**
  * Daily token refresh.
  *
- * Auth: `Authorization: Bearer <CRON_SECRET>` only. The secret is compared in
- * constant time and is never accepted from the query string (URLs are written
- * to proxy/CDN access logs).
+ * Auth: `Authorization: Bearer <CRON_SECRET>` only, compared in constant time.
+ * Query-string secrets are rejected unconditionally (URLs land in access logs).
+ * The daily refresh normally runs in-process via the Bull repeatable job; this
+ * endpoint remains for manual/ops use.
  *
  *   curl -fsS -H "Authorization: Bearer $CRON_SECRET" \
  *     https://postify.applabx.com/api/cron/refresh-tokens
@@ -19,14 +20,8 @@ import { authorizeCron } from '@/lib/cron-auth'
 export async function GET(req: NextRequest) {
   const auth = authorizeCron({
     authorization: req.headers.get('authorization'),
-    querySecret: new URL(req.url).searchParams.get('secret'),
     expectedSecret: process.env.CRON_SECRET,
-    allowLegacyQuery: process.env.CRON_ALLOW_LEGACY_QUERY === 'true',
   })
-  if (auth.via === 'query-legacy') {
-    // Migration aid only: values are never logged.
-    console.warn('[Cron] legacy ?secret= authentication used — switch to Authorization: Bearer')
-  }
   if (!auth.ok) {
     if (auth.status === 503) {
       console.error('[Cron] CRON_SECRET is not configured — refusing to run')
