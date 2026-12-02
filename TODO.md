@@ -21,15 +21,16 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [x] Required checks (`build`, `build-scan`, strict sync) active on master
 - [x] `COOLIFY_API_KEY` verified working (read + deploy) via workflow 46847585564
 - [x] Autonomous auto-merge pipeline implemented; one end-to-end acceptance run succeeded (merge `beec628`)
-- [ ] **Owner:** enable Settings → Actions → General → “Allow GitHub Actions to create and approve pull requests” (verified blocker: GITHUB_TOKEN cannot create PRs)
-- [ ] Fingerprint mismatch: diagnose with telemetry after the toggle, then certify
+- [x] Owner enabled Actions PR creation; PRs #27/#28 auto-created and merged
+- [x] Fingerprint mismatch resolved (Dockerfile excluded: Coolify rewrites the recipe); live == master, smoke passes
 - [ ] **Owner:** disable Coolify GitHub App auto-deploy once the gated Release deploy is proven
 - [ ] Stale-code fingerprint guard: merge `phase-2b/linkedin-publishing` (contains `phase-2a2/build-fingerprint`)
 - [x] Phase 2B: LinkedIn personal-profile publishing (text + image, retries, expiry, ambiguous outcomes)
 - [x] LinkedIn retry safety (429-only retry, ambiguous 5xx/timeout marked for manual verification)
 - [x] In-app daily token refresh via Bull (no external cron needed)
 - [ ] Phase 2B follow-up: organization-page publishing once LinkedIn Community Management API is approved
-- [ ] Phase 2C: Facebook/Instagram end-to-end validation against a reviewed Meta app (scopes fixed, Graph version configurable)
+- [x] Phase 2C code+tests: FB page text/photo, IG container→publish, provider errors, scopes fixed
+- [ ] Phase 2C live validation once Meta App Review grants pages/Instagram permissions
 - [ ] Set `METRICS_TOKEN` (or `METRICS_ALLOW_IPS`) in Coolify before the metrics endpoint is scraped
 - [x] Pre-merge container build + Trivy scan workflow (Phase 2A.1)
 - [x] Digest gate: `DEPLOY_MODE=source|digest` + build-time SHA stale guard (Phase 2A.1)

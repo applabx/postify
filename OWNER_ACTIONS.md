@@ -77,3 +77,23 @@ Until that is enabled, the agent will keep pushing verified branches and the pip
 ### Open technical item
 
 Live build fingerprint `7123112…` ≠ `master` `999a0f4…` (smoke failed correctly). The branch under test now carries fingerprint telemetry (`mode`, `fileCount`) and a git-canonical mode; one deploy after the toggle will pinpoint the differing files. **Phase 2A certification stays open until this matches.**
+
+## 2026-12-02 — pipeline CERTIFIED (no routine owner action left)
+
+| Evidence | Result |
+|---|---|
+| Auto PR creation (Actions permission enabled) | PR **#27** and **#28** were created by the workflow itself, titled `Automated release: …` |
+| Native auto-merge | both PRs merged automatically after `build` + `build-scan` passed on the pushed SHA |
+| Release dispatch | Auto Merge dispatched CI for the merge commit, then Release (no push event from `GITHUB_TOKEN` merges) |
+| Coolify deploy | `POST /api/v1/deploy?uuid=…&cancel_previous=queued` (v4.7 endpoint) |
+| Live revision | production serves `79ad9b322a288a11b68f3bc39790b4ebafe1ab69` = `master` |
+| Build fingerprint | live `4cda44534bd81214…` == checkout, `mode=walk`, 128 files — **SMOKE PASS** |
+| Security | branch protection, required checks and Container Scan untouched; the workflow cannot self-approve and never force-pushes |
+
+### Remaining (optional, non-blocking)
+
+| Action | Note |
+|---|---|
+| Set `METRICS_TOKEN` (or `METRICS_ALLOW_IPS`) | `/api/metrics` returns 404 until a scrape credential exists |
+| Disable Coolify GitHub App auto-deploy | Only after the gated Release deploy is observed green end-to-end; the Release path now works, so this can be a one-time UI toggle |
+| Remove the inert `CRON_ALLOW_LEGACY_QUERY` variable | The application no longer reads it; no owner edit is required |
