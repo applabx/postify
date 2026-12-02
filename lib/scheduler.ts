@@ -80,7 +80,7 @@ export function registerPublishProcessor(queue: Bull.Queue): void {
 export const TOKEN_REFRESH_JOB = 'token-refresh'
 
 /** Registers the daily token-refresh repeatable job and its processor. */
-export function registerTokenRefreshSchedule(queue: Bull.Queue): void {
+export async function registerTokenRefreshSchedule(queue: Bull.Queue): Promise<void> {
   queue.process(TOKEN_REFRESH_JOB, async () => {
     console.log('[Scheduler] Daily token refresh starting')
     await refreshExpiringTokens()
@@ -88,20 +88,22 @@ export function registerTokenRefreshSchedule(queue: Bull.Queue): void {
     return { refreshedAt: new Date().toISOString() }
   })
 
-  queue
-    .add(
+  try {
+    await queue.add(
       TOKEN_REFRESH_JOB,
       {},
       {
-        repeat: { cron: '0 3 * * *' },
+        repeat: { cron: '0 3 * * *' }, // container TZ (UTC)
         jobId: 'postify-token-refresh-daily',
         attempts: 1,
         removeOnComplete: 20,
         removeOnFail: 50,
       }
     )
-    .then(() => console.log('[Scheduler] Token refresh scheduled daily at 03:00'))
-    .catch((err) => console.error('[Scheduler] Could not schedule token refresh:', safeError(err)))
+    console.log('[Scheduler] Token refresh scheduled daily at 03:00')
+  } catch (err) {
+    console.error('[Scheduler] Could not schedule token refresh:', safeError(err))
+  }
 }
 
 export function getPublishQueue(): Bull.Queue {

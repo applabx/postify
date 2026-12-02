@@ -20,7 +20,7 @@ COPY . .
 # Source fingerprint baked into the image: the release smoke gate recomputes it
 # from the checkout it expects to be live, so a stale build cannot masquerade as
 # the labelled commit.
-RUN node scripts/source-fingerprint.mjs > .build-fingerprint && cat .build-fingerprint
+RUN node scripts/source-fingerprint.mjs --json > .build-fingerprint && cat .build-fingerprint
 
 # Generate Prisma client for the container's OS
 RUN npx prisma generate

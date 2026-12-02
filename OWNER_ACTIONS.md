@@ -28,8 +28,8 @@ between that run and 2026-12-02).
 
 | # | Action | Why it cannot be done by the agent | Status |
 |---|---|---|---|
-| 1 | **Merge `phase-2b/linkedin-publishing`** into `master` (PR link in the session report) | Branch protection requires a human with GitHub auth; the agent holds a deploy key only (branch write, no API/merge). Checks are green on the head SHA | Blocking deployment of: source fingerprint, metrics protection, LinkedIn member publishing, Meta scope fix, in-app token refresh |
-| 2 | Remove `CRON_ALLOW_LEGACY_QUERY` from Coolify env | It is a Coolify-injected runtime variable; the agent has no Coolify session (API token exists only inside Actions). Safe to remove now: Scheduled Tasks are empty and the app now refreshes tokens itself daily at 03:00 in-process | Blocking the final cron hardening step |
+| 1 | ~~Merge PR / enable auto-merge~~ **DONE 2026-12-02** | Owner enabled *Settings → Actions → General → Allow GitHub Actions to create and approve pull requests*. Auto Merge now creates the PR, enables native auto-merge and merges after the mandatory checks | Unblocked the autonomous pipeline |
+| 2 | ~~Remove `CRON_ALLOW_LEGACY_QUERY`~~ **DONE in code** | The flag is no longer read anywhere (legacy query-secret support deleted); the stale Coolify variable is inert and needs no owner edit | Closed |
 | 3 | Set `METRICS_TOKEN` (or `METRICS_ALLOW_IPS`) before scraping `/api/metrics` | Secret/config value only the owner can set. After the next deploy, metrics return **404** until configured (previously public) | Non-blocking for publishing; blocks monitoring only |
 | 4 | Disable Coolify GitHub App auto-deploy | Must only be done **after** the gated Release deploy is proven. Needs one Coolify UI action (or an API call with a token the agent cannot read) | Deferred until #1 proves the pipeline |
 
@@ -46,3 +46,34 @@ between that run and 2026-12-02).
   empty, and the refresh now runs in-process via Bull.
 - Do **not** ask the owner to run terminal commands; use GitHub Actions for any
   command that needs the deploy host or secrets.
+
+## 2026-12-02 (later): autonomous pipeline — verified blocker
+
+### What now works without owner involvement
+
+- **CI + Container Scan + Coolify verification run on every `phase-*` push** (deploy-key pushes do raise `push` events).
+- **Auto Merge workflow ran end-to-end once**: it waited for `build`/`build-scan` on the exact SHA, reused PR #26, enabled GitHub native auto-merge, the PR merged to `master` (`beec628`), and it dispatched CI for the merge commit and the Release workflow.
+- **Release deployed through Coolify** (production serves `beec628`; `/api/metrics` now 404 as designed, the in-app token-refresh job is registered).
+- **Fail-closed guard proven**: the smoke gate failed the release because the live build fingerprint did not match `master` — exactly the protection we wanted.
+
+### Verified blocker (one toggle)
+
+`GITHUB_TOKEN` **cannot create pull requests** in this repository. Evidence:
+
+- Auto Merge run [46857710469](https://github.com/applabx/postify/actions/runs/46857710469): step *"Create or reuse the pull request"* failed; every other step was skipped.
+- PR #26 was **reused**, not created (its title is human-authored).
+- A presence probe (workflow run [46859242033](https://github.com/applabx/postify/actions/runs/46859242033)) shows **no** GitHub App / PAT secret exists — only `COOLIFY_API_KEY` — so an App token cannot be used instead.
+
+**Single owner action:** repository **Settings → Actions → General → Workflow permissions** → enable **“Allow GitHub Actions to create and approve pull requests”** → Save. Nothing else is required; no credential, no terminal command.
+
+Until that is enabled, the agent will keep pushing verified branches and the pipeline will stop at PR creation (it never force-pushes or bypasses protection).
+
+### Permission change recorded (2026-12-02)
+
+| Change | Evidence |
+|---|---|
+| *Allow GitHub Actions to create and approve pull requests* enabled | Auto PR creation verified in the pipeline run for branch `phase-2b/linkedin-publishing` (see session report); the workflow uses `GITHUB_TOKEN` with `contents: write`, `pull-requests: write`, `checks: read`, `actions: write` — no App, no PAT, no self-approval (the PR is merged only when the `protect-master` ruleset is satisfied) |
+
+### Open technical item
+
+Live build fingerprint `7123112…` ≠ `master` `999a0f4…` (smoke failed correctly). The branch under test now carries fingerprint telemetry (`mode`, `fileCount`) and a git-canonical mode; one deploy after the toggle will pinpoint the differing files. **Phase 2A certification stays open until this matches.**

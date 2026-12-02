@@ -56,11 +56,27 @@ export async function GET() {
     // guard; see scripts/check-health.py).
     // Content fingerprint of the sources this image was built from. Unlike
     // SOURCE_COMMIT (runtime, from the deploy event) it cannot be stale.
-    buildFingerprint: (() => {
+    ...(() => {
       try {
-        return readFileSync(join(process.cwd(), '.build-fingerprint'), 'utf8').trim() || null
+        const raw = readFileSync(join(process.cwd(), '.build-fingerprint'), 'utf8').trim()
+        try {
+          const parsed = JSON.parse(raw) as {
+            fingerprint?: string
+            fileCount?: number
+            mode?: string
+            groups?: Record<string, string>
+          }
+          return {
+            buildFingerprint: parsed.fingerprint ?? null,
+            buildFingerprintFiles: parsed.fileCount ?? null,
+            buildFingerprintMode: parsed.mode ?? null,
+            buildFingerprintGroups: parsed.groups ?? null,
+          }
+        } catch {
+          return { buildFingerprint: raw || null }
+        }
       } catch {
-        return null
+        return { buildFingerprint: null }
       }
     })(),
     buildSha: process.env.NEXT_PUBLIC_BUILD_SHA || null,
