@@ -77,3 +77,40 @@ jobs:
           echo "- endpoint reachable" >> "$GITHUB_STEP_SUMMARY"
           echo "- application UUID readable" >> "$GITHUB_STEP_SUMMARY"
           echo "- deploy ability probed non-destructively" >> "$GITHUB_STEP_SUMMARY"
+
+  app-secret-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Presence only — values are never printed. Each step fails when absent, so
+      # the step list shows which credentials already exist.
+      - name: probe OCOV_APP_ID
+        env: { V: '${{ secrets.OCOV_APP_ID }}' }
+        run: '[ -n "$V" ]'
+      - name: probe OCOV_APP_PRIVATE_KEY
+        env: { V: '${{ secrets.OCOV_APP_PRIVATE_KEY }}' }
+        run: '[ -n "$V" ]'
+      - name: probe OC_DEV_APP_ID
+        env: { V: '${{ secrets.OC_DEV_APP_ID }}' }
+        run: '[ -n "$V" ]'
+      - name: probe OC_DEV_APP_PRIVATE_KEY
+        env: { V: '${{ secrets.OC_DEV_APP_PRIVATE_KEY }}' }
+        run: '[ -n "$V" ]'
+      - name: probe GH_APP_ID
+        env: { V: '${{ secrets.GH_APP_ID }}' }
+        run: '[ -n "$V" ]'
+      - name: probe GH_APP_PRIVATE_KEY
+        env: { V: '${{ secrets.GH_APP_PRIVATE_KEY }}' }
+        run: '[ -n "$V" ]'
+      - name: probe OC_DEV_TOKEN
+        env: { V: '${{ secrets.OC_DEV_TOKEN }}' }
+        run: '[ -n "$V" ]'
+      - name: probe GH_PAT
+        env: { V: '${{ secrets.GH_PAT }}' }
+        run: '[ -n "$V" ]'
+      - name: probe AGENT_APP_ID
+        env: { V: '${{ secrets.AGENT_APP_ID }}' }
+        run: '[ -n "$V" ]'
+      - name: probe AGENT_APP_PRIVATE_KEY
+        env: { V: '${{ secrets.AGENT_APP_PRIVATE_KEY }}' }
+        run: '[ -n "$V" ]'
