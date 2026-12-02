@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { getMetaAuthUrl } from '../lib/oauth/meta'
 
 // ─── Regression guard: OAuth redirect URLs ───────────────────────────────────
 // Production must never generate http://0.0.0.0, localhost, or 127.0.0.1
@@ -126,5 +127,18 @@ test('validateEnv rejects internal-host NEXT_PUBLIC_APP_URL (runtime misconfigur
       if (v === undefined) delete process.env[k]
       else process.env[k] = v
     }
+  }
+})
+
+test('Meta OAuth requests pages/Instagram scopes only (no dead Groups or Threads scopes)', () => {
+  process.env.META_CLIENT_ID ||= 'test-client'
+  process.env.NEXT_PUBLIC_APP_URL ||= 'https://postify.example.com'
+  const url = new URL(getMetaAuthUrl('state123'))
+  const scope = url.searchParams.get('scope') || ''
+  for (const required of ['pages_manage_posts', 'pages_show_list', 'instagram_content_publish']) {
+    assert.ok(scope.split(',').includes(required), `missing ${required}: ${scope}`)
+  }
+  for (const dead of ['publish_to_groups', 'groups_access_member_info', 'threads_basic', 'threads_content_publish']) {
+    assert.ok(!scope.includes(dead), `dead scope requested: ${dead}`)
   }
 })

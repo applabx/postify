@@ -26,14 +26,18 @@ export async function POST(req: NextRequest) {
 
   const body = await req.json() as {
     key: string
-    selectedPageIds: string[]
+    selectedPageIds?: string[]
+    connectPersonal?: boolean
   }
-  const { key, selectedPageIds } = body
+  const { key } = body
+  const selectedPageIds = body.selectedPageIds ?? []
+  const connectPersonal = body.connectPersonal !== false
 
   type PendingData = {
     accessToken: string
     refreshToken?: string
     tokenExpiry: string
+    profile?: { id: string; name: string; email?: string; picture?: string }
     pages: LinkedInPage[]
   }
   const pending = consumeOAuthData<PendingData>(key, session.user.id)
@@ -43,14 +47,53 @@ export async function POST(req: NextRequest) {
 
   const { accessToken, refreshToken, tokenExpiry, pages } = pending
 
-  if (!selectedPageIds?.length) {
-    return NextResponse.json({ error: 'No pages selected' }, { status: 400 })
+  if (selectedPageIds.length === 0 && !connectPersonal) {
+    return NextResponse.json({ error: 'Select at least one page or your personal profile' }, { status: 400 })
   }
 
   const selectedPages = pages.filter((p) => selectedPageIds.includes(p.id))
 
+  const saved: string[] = []
+
+  // Personal profile (works with the approved w_member_social scope today)
+  if (connectPersonal && pending.profile?.id) {
+    const profile = pending.profile
+    await prisma.socialAccount.upsert({
+      where: {
+        userId_platform_externalId: {
+          userId: session.user.id,
+          platform: 'LINKEDIN',
+          externalId: profile.id,
+        },
+      },
+      update: {
+        name: profile.name,
+        handle: profile.email ?? null,
+        avatarUrl: profile.picture ?? null,
+        accessToken: encryptSecret(accessToken),
+        refreshToken: refreshToken ? encryptSecret(refreshToken) : undefined,
+        tokenExpiry: new Date(tokenExpiry),
+        isActive: true,
+      },
+      create: {
+        userId: session.user.id,
+        platform: 'LINKEDIN',
+        accountType: 'PERSONAL',
+        externalId: profile.id,
+        name: profile.name,
+        handle: profile.email ?? null,
+        avatarUrl: profile.picture ?? null,
+        accessToken: encryptSecret(accessToken),
+        refreshToken: refreshToken ? encryptSecret(refreshToken) : undefined,
+        tokenExpiry: new Date(tokenExpiry),
+        isActive: true,
+      },
+    })
+    saved.push(`personal:${profile.id}`)
+  }
+
   // Upsert each selected page as a SocialAccount
-  const saved = await Promise.all(
+  const pageResults = await Promise.all(
     selectedPages.map((page) =>
       prisma.socialAccount.upsert({
         where: {
@@ -86,5 +129,5 @@ export async function POST(req: NextRequest) {
     )
   )
 
-  return NextResponse.json({ saved: saved.length })
+  return NextResponse.json({ saved: saved.length + pageResults.length })
 }

@@ -223,6 +223,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Compute expected source fingerprint
+        run: echo "EXPECTED_FINGERPRINT=$(node scripts/source-fingerprint.mjs)" >> "$GITHUB_ENV"
+
       - name: Wait for production to serve ${{ github.sha }}
         env:
           EXPECTED_COMMIT: ${{ github.sha }}
@@ -279,7 +282,7 @@ jobs:
             printf '%s' "$body" | sed 's/__CURL_EXIT__:.*//' > /tmp/health.json
             if DEPLOY_MODE=${{ vars.DEPLOY_MODE || 'source' }} \
                REQUIRE_IMAGE_DIGEST=${{ vars.PROD_REQUIRE_DIGEST == 'true' }} \
-                 python3 scripts/check-health.py /tmp/health.json '${{ github.sha }}' '${{ needs.build-and-push.outputs.digest }}'; then
+                 python3 scripts/check-health.py /tmp/health.json '${{ github.sha }}' '${{ needs.build-and-push.outputs.digest }}' "$EXPECTED_FINGERPRINT"; then
               echo "smoke passed on attempt $attempt"
               exit 0
             fi

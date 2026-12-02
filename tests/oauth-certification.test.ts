@@ -64,12 +64,16 @@ test('meta auth URL: required scopes, redirect_uri, state', async () => {
   for (const required of [
     'pages_manage_posts',
     'pages_read_engagement',
+    'pages_show_list',
     'instagram_basic',
     'instagram_content_publish',
-    'threads_basic',
-    'threads_content_publish',
   ]) {
     assert.ok(scopes.includes(required), `missing meta scope ${required}`)
+  }
+  // Groups (retired by Meta) and Threads (separate OAuth flow) must not be
+  // requested: either one makes the whole dialog fail for apps without it.
+  for (const dead of ['publish_to_groups', 'groups_access_member_info', 'threads_basic', 'threads_content_publish']) {
+    assert.ok(!scopes.includes(dead), `retired scope requested: ${dead}`)
   }
 })
 

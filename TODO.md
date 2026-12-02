@@ -17,8 +17,16 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [x] Login rate-limit uses real client IP (lockout DoS); rate-limit forgot-password/register (Phase 2A)
 - [x] Release workflow: require CI success before `deploy-coolify` (Phase 2A `ci-gate`)
 - [x] Stop logging axios errors that contain tokens (meta save, upload, cron); cron secret via header + timing-safe compare (Phase 2A)
-- [ ] **Owner:** update the cron scheduled task to `Authorization: Bearer $CRON_SECRET` (query `?secret=` rejected unless `CRON_ALLOW_LEGACY_QUERY=true`)
-- [ ] **Owner:** make CI + Container Scan required checks on the master ruleset, or switch Coolify to GHCR digest deploys (auto-deploy bypasses release gates)
+- [ ] **Owner:** locate the token-refresh caller (Coolify → postify-v2 → Scheduled Tasks), switch it to `Authorization: Bearer $CRON_SECRET`, then remove `CRON_ALLOW_LEGACY_QUERY=true` and redeploy
+- [x] Required checks (`build`, `build-scan`, strict sync) active on master
+- [ ] **Owner:** add `COOLIFY_API_KEY` (read+deploy) so the Release workflow performs deploys; only then disable Coolify's GitHub App auto-deploy
+- [ ] Stale-code fingerprint guard: merge `phase-2b/linkedin-publishing` (contains `phase-2a2/build-fingerprint`)
+- [x] Phase 2B: LinkedIn personal-profile publishing (text + image, retries, expiry, ambiguous outcomes)
+- [x] LinkedIn retry safety (429-only retry, ambiguous 5xx/timeout marked for manual verification)
+- [x] In-app daily token refresh via Bull (no external cron needed)
+- [ ] Phase 2B follow-up: organization-page publishing once LinkedIn Community Management API is approved
+- [ ] Phase 2C: Facebook/Instagram end-to-end validation against a reviewed Meta app (scopes fixed, Graph version configurable)
+- [ ] Set `METRICS_TOKEN` (or `METRICS_ALLOW_IPS`) in Coolify before the metrics endpoint is scraped
 - [x] Pre-merge container build + Trivy scan workflow (Phase 2A.1)
 - [x] Digest gate: `DEPLOY_MODE=source|digest` + build-time SHA stale guard (Phase 2A.1)
 

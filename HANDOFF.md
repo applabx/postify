@@ -18,6 +18,48 @@ Update at the end of every session (keep it short).
 - **Candidate performance** (production build, local): `/login` p50 6 ms / p95 30 ms, `/api/health` p50 22 ms / p95 40 ms (n=20, warm); cold start to first 200 ≈ 4.6 s including `npx` boot.
 - **Not measured here**: Vietnam-network latency (no vantage point), mobile pixel layout (Playwright's bundled Chromium lacks system libs on this VPS and there is no root; the in-app browser has no viewport emulation). Mobile defects stay queued for Phase 2F.
 
+
+
+
+## Phase 2A-R completion + 2B retry safety + 2C start (2026-12-02, later session)
+
+- **`COOLIFY_API_KEY` proven.** New workflow `.github/workflows/verify-coolify-access.yml` checks presence, Coolify reachability, application UUID readability and deploy ability with a non-destructive probe (deploy against a non-existent uuid → 404 = authorised). Run 46847585564: all steps green, value never printed. The earlier `deploy-coolify` skip happened because the secret was empty at that run's time.
+- **Token refresh now in-app.** Coolify Scheduled Tasks are empty and no host cron exists, so tokens were never refreshed. `lib/scheduler.ts` registers a Bull repeatable job `token-refresh` (`0 3 * * *`) processed in-process via `refreshExpiringTokens()`; verified locally (registered and cleaned up). `CRON_ALLOW_LEGACY_QUERY` is therefore unnecessary and can be removed.
+- **LinkedIn retry safety.** Post creation retries only on 429 (request rejected before a post exists). 5xx/timeouts are ambiguous: no retry, target marked FAILED with "outcome unknown — verify on LinkedIn before retrying". Image init/upload keep full retries (idempotent). Tests: 7 LinkedIn cases incl. 5xx, timeout, 429, 401, expired token, ambiguous 201.
+- **Phase 2C started — Meta:** OAuth no longer requests retired Groups scopes or Threads scopes (both made the whole dialog fail), the callback no longer calls the removed `/me/groups` API, and the Graph version is configurable (`META_GRAPH_VERSION`, default `v23.0` instead of the sunset v19.0).
+- **Metrics** protected (token / ADMIN / IP allowlist; 404 when unconfigured).
+- Branch `phase-2b/linkedin-publishing` (head includes `phase-2a2/build-fingerprint`) is ready to merge; see `OWNER_ACTIONS.md`.
+
+## Phase 2A-R + Phase 2B (2026-12-02)
+
+### 2A-R
+- **Production certified on `eda6720`** (deployed 07:37Z): commit matches `master`, `uptimeSec` reset, db/redis/queue/worker healthy, `workers: []`, queue 0/0/0, `publish.published24h=0`. Domain 200 via Cloudflare and origin.
+- **Container removal is expected, not data loss.** The switch from Compose → Dockerfile made Coolify retire the three containers the *dev compose* created (`db`, `redis`, `app`). They were never the production data store: production uses the managed `postify-db` / `postify-redis` resources reached through the injected `DATABASE_URL`/`REDIS_URL`, which are separate containers with their own persistent volumes and were not removed. Corroborated by: app healthy against the managed DB, host ports **5432/6379/3000 closed**, queue empty-but-reachable (Bull keys live in managed Redis). Historical rows cannot be counted without DB credentials; nothing in the deploy path drops tables (`prisma migrate deploy` only).
+- **Stale-code protection:** `scripts/source-fingerprint.mjs` (deterministic allowlist: app/lib/prisma/public/scripts/types/worker + package.json, package-lock.json, next.config.ts, tsconfig.json, middleware.ts, instrumentation.ts, Dockerfile, entrypoint/start scripts, eslint/postcss config) is baked into the image and compared by `check-health.py` + the release smoke. Committed on this branch — not yet deployed, so the live build still reports `buildFingerprint: null`.
+- **Metrics endpoint protected:** `/api/metrics` now requires `METRICS_TOKEN` (Bearer), an ADMIN session, or an IP listed in `METRICS_ALLOW_IPS`; unset both ⇒ 404 (no public exposure). Tests cover 404/401/200 and header-spoof rejection with proxy trust off.
+- **Scans:** `npm audit --omit=dev` = 0 vulnerabilities; container scan workflow runs on every PR (HIGH/CRITICAL, ignore-unfixed).
+
+### 2B — LinkedIn publishing
+- **Verified capability, not assumed:** the production app is approved for *Sign In with LinkedIn using OpenID Connect* (`openid profile email`) plus **Share on LinkedIn** (`w_member_social`). Organization scopes (`r_organization_admin`, `w_organization_social`) and `offline_access` are **not** approved — requesting them makes LinkedIn reject the whole flow (probed 2026-08-05). Personal-profile publishing is therefore the supported path; page publishing stays implemented but requires Community Management API approval.
+- **Implemented:** versioned REST member publishing (`POST /rest/posts` with `urn:li:person:{sub}`, `LinkedIn-Version` configurable via `LINKEDIN_API_VERSION`), image flow (`/rest/images?action=initializeUpload` → PUT bytes → post with `content.media.id`), SSRF re-validation of media at publish time, retry with `Retry-After` for 429/5xx/network, fail-fast on 401 and on expired tokens, ambiguous-outcome handling (201 without post id ⇒ FAILED), and `externalPostId` persisted for audit/dedupe.
+- **OAuth/account handling:** personal-only org-denial no longer dead-ends the user (personal account is saved), and the connect page offers “Connect my personal profile” alongside pages so member publishing is available even when LinkedIn org scopes are refused.
+- **Scheduling:** unchanged path — scheduled posts enqueue through Bull and call the same `publishPost`; no new infrastructure.
+- **Tests:** 6 new LinkedIn tests (member text, image upload contract, 401 no-retry, 429 retry, expired token, ambiguous 201, page endpoint) + 4 metrics tests; suite is **59/59 green**, builds (app + worker) pass.
+
+### Next
+- Merge this branch to ship the fingerprint guard, metrics protection and LinkedIn member publishing, then deploy and verify.
+
+## Phase 2A.2 — deployed and certified (2026-12-02, DeepSeek/OC-Dev agent)
+
+- **Production live on `eda6720f2236290292a08b3abfdaa9ec0c3957c6`** (merge of PR #25): `/api/health` reports that commit with `uptimeSec` reset (real redeploy), db/redis/queue/worker healthy, queue 0 waiting/active/failed, `workers: []` (queue runs in the web process), `publish.published24h=0`.
+- **GHCR artifact:** `ghcr.io/applabx/postify@sha256:e3cfc35b84cc10661bbf5eb40c50fb00bb892111f3ba58ddd7f773d6010a6051` (Trivy pass, cosign, SBOM, release manifest `release-eda6720f22…`).
+- **Routing:** `postify.applabx.com` 200 via Cloudflare and direct origin; DNS 104.21.58.250 / 172.67.166.131. Only 80/443 reachable from the internet — **5432/6379/3000 closed**, so no dev-DB exposure and no compose leftovers listening.
+- **Live security:** `/api/oauth/pending` 401, `/api/cron/refresh-tokens` 401 with no header and with `?secret=`, `/api/accounts` 307, CSP + `X-Frame-Options: DENY` + `nosniff` + referrer policy present. `/api/metrics` public (pre-existing P2).
+- **Smoke:** `scripts/check-health.py` against live health with `DEPLOY_MODE=source` → SMOKE PASS. The Release run for `eda6720` predates the deploy and stays failed; re-running it now should pass.
+- **Performance (live):** `/login` via Cloudflare p50 127 ms / p95 173 ms; `/api/health` p50 120 ms / p95 200 ms (origin p50 71 ms). Desktop 1280×800 and mobile 375×812 unauthenticated pages all 200, no horizontal overflow; the only console error is Cloudflare's analytics beacon blocked by our CSP.
+- **Stale-code protection (this branch):** `scripts/source-fingerprint.mjs` hashes a deterministic source allowlist, the Dockerfile bakes it into the image, `/api/health` exposes `buildFingerprint`, and `check-health.py` + the Release smoke compare it with the checkout (mismatch/missing → fail). `buildSha` is null by Coolify design (runtime-only `SOURCE_COMMIT`), so `stale=false` is no longer the sole evidence. Verified locally: matching fingerprint passes, wrong/missing fails.
+- **Owner-gated remainder:** locate the token-refresh caller (Coolify → postify-v2 → Scheduled Tasks) and switch it to `Authorization: Bearer`, then remove `CRON_ALLOW_LEGACY_QUERY=true`; add `COOLIFY_API_KEY` (read+deploy) so the Release workflow owns deployment before the GitHub App auto-deploy is disabled.
+
 ## Phase 2A.1 release closure (2026-12-01, DeepSeek/OC-Dev agent)
 
 - OAuth pending store: wrong-owner access no longer consumes/destroys the entry (owner flow survives a stolen key or stale tab); single-use, 5-min expiry, replay rejection and redaction unchanged.

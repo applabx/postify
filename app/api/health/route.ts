@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getPublishQueue } from '@/lib/scheduler'
 import { readWorkerHeartbeats } from '@/lib/worker'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 // GET /api/health — liveness/readiness + lightweight observability.
 // No auth required. Returns 200 if the server is up. When a dependency is
@@ -52,6 +54,15 @@ export async function GET() {
     // Commit the builder actually compiled. If it differs from `commit`, the
     // orchestrator deployed a newer label than the code it built (stale-code
     // guard; see scripts/check-health.py).
+    // Content fingerprint of the sources this image was built from. Unlike
+    // SOURCE_COMMIT (runtime, from the deploy event) it cannot be stale.
+    buildFingerprint: (() => {
+      try {
+        return readFileSync(join(process.cwd(), '.build-fingerprint'), 'utf8').trim() || null
+      } catch {
+        return null
+      }
+    })(),
     buildSha: process.env.NEXT_PUBLIC_BUILD_SHA || null,
     stale: Boolean(
       process.env.NEXT_PUBLIC_BUILD_SHA &&

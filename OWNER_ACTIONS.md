@@ -1,0 +1,48 @@
+# OWNER_ACTIONS.md
+
+Single source of truth for things only the repository owner can do. Agents must
+read this before asking the owner for anything, and must only add an entry when a
+blocker has been verified and cannot be resolved autonomously.
+
+Last updated: 2026-12-02 (Phase 2A-R / 2B / 2C session)
+
+## Completed owner actions (with evidence)
+
+| Action | Evidence |
+|---|---|
+| Master ruleset with required checks + strict sync | Ruleset `protect-master` (id 28453553) active: required `build`, `build-scan`, `strict_required_status_checks_policy: true`; PR #25 merged with them green |
+| Coolify app corrected to Dockerfile build (empty registry image/tag, port 3000) | Production deployed `eda6720` on 2026-12-02 07:37Z; `/api/health` commit matches `master`, `uptimeSec` reset, components healthy |
+| `COOLIFY_API_KEY` present in repo secrets | Workflow run [46847585564](https://github.com/applabx/postify/actions/runs/46847585564) — steps "Secret presence", "Coolify reachability", "Application UUID resolves (read ability)" and "Token has deploy ability (non-destructive probe)" all passed. Value never printed |
+| Managed Postgres/Redis kept separate from the dev compose | Host ports 5432/6379/3000 closed; app healthy against managed DB; Coolify resources `postify-db`/`postify-redis` untouched |
+| `CRON_ALLOW_LEGACY_QUERY=true` set temporarily | Confirmed by behaviour on the candidate build (legacy query accepted, warning logged, value never logged) |
+
+### Why `deploy-coolify` was skipped before
+
+The job's step is conditional on `secrets.COOLIFY_API_KEY` being non-empty at run
+time. The only Release run for `eda6720` (2026-12-01 19:33Z) executed the step as
+**skipped**, i.e. the secret did not exist/held no value then. It exists now and
+has been proven functional by the verification workflow above (secret added
+between that run and 2026-12-02).
+
+## Outstanding authorisation (verified blockers only)
+
+| # | Action | Why it cannot be done by the agent | Status |
+|---|---|---|---|
+| 1 | **Merge `phase-2b/linkedin-publishing`** into `master` (PR link in the session report) | Branch protection requires a human with GitHub auth; the agent holds a deploy key only (branch write, no API/merge). Checks are green on the head SHA | Blocking deployment of: source fingerprint, metrics protection, LinkedIn member publishing, Meta scope fix, in-app token refresh |
+| 2 | Remove `CRON_ALLOW_LEGACY_QUERY` from Coolify env | It is a Coolify-injected runtime variable; the agent has no Coolify session (API token exists only inside Actions). Safe to remove now: Scheduled Tasks are empty and the app now refreshes tokens itself daily at 03:00 in-process | Blocking the final cron hardening step |
+| 3 | Set `METRICS_TOKEN` (or `METRICS_ALLOW_IPS`) before scraping `/api/metrics` | Secret/config value only the owner can set. After the next deploy, metrics return **404** until configured (previously public) | Non-blocking for publishing; blocks monitoring only |
+| 4 | Disable Coolify GitHub App auto-deploy | Must only be done **after** the gated Release deploy is proven. Needs one Coolify UI action (or an API call with a token the agent cannot read) | Deferred until #1 proves the pipeline |
+
+## External approvals (not owner work in this repo)
+
+- LinkedIn **Community Management API** (organization pages) — personal-profile publishing is live-capable with `w_member_social`; pages need LinkedIn approval.
+- Meta App Review for `pages_manage_posts`, `pages_show_list`, `instagram_content_publish` — the code no longer requests the retired Groups/Threads scopes, so the dialog can succeed once the app holds these permissions.
+- X paid tier, Pinterest Standard, Tumblr keys — unchanged from previous reports.
+
+## Rules
+
+- Do **not** ask the owner to re-create `COOLIFY_API_KEY`; it is verified.
+- Do **not** ask the owner to inspect Scheduled Tasks again; they were confirmed
+  empty, and the refresh now runs in-process via Bull.
+- Do **not** ask the owner to run terminal commands; use GitHub Actions for any
+  command that needs the deploy host or secrets.

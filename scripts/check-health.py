@@ -2,7 +2,12 @@
 """Smoke-check a production /api/health response.
 
 Usage:
-  python3 scripts/check-health.py <health-json-file> <expected-commit> [expected-digest|-]
+  python3 scripts/check-health.py <health-json-file> <expected-commit> [expected-digest|-] [expected-fingerprint|-]
+
+The optional fingerprint is computed from the checkout (`scripts/source-fingerprint.mjs`)
+and must match `health.buildFingerprint`. It is the only check that proves the
+running image was built from the expected sources — the commit label comes from
+the deploy event at runtime and can be stale.
 
 Environment:
   DEPLOY_MODE=source|digest — how production is deployed.
@@ -33,6 +38,9 @@ from datetime import datetime, timezone
 def main() -> int:
     path, expected_commit = sys.argv[1], sys.argv[2]
     expected_digest = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] != "-" else None
+    expected_fingerprint = (
+        sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] not in ("", "-") else None
+    )
     require_digest = os.environ.get("REQUIRE_IMAGE_DIGEST") == "true"
     deploy_mode = os.environ.get("DEPLOY_MODE") or ("digest" if require_digest else "source")
     if deploy_mode not in ("source", "digest"):
@@ -54,9 +62,27 @@ def main() -> int:
     uptime = body.get("uptimeSec", 0)
     assert uptime >= 30, f"container restarted recently (uptimeSec={uptime})"
 
-    # Stale-code guard: the runtime SOURCE_COMMIT label can point at newer code
-    # than the clone that was built. buildSha is baked into the bundle at build
-    # time; when both are present they must agree.
+    # Stale-code guard (primary): compare the fingerprint baked into the image
+    # with the fingerprint of the checkout this run expects to be live.
+    if expected_fingerprint:
+        actual = body.get("buildFingerprint")
+        if not actual:
+            print(
+                "::error:: health.buildFingerprint is missing — the running image "
+                "predates the source fingerprint and cannot be certified"
+            )
+            return 1
+        if actual != expected_fingerprint:
+            print(
+                "::error:: stale build — image fingerprint "
+                f"{actual[:16]}… != expected {expected_fingerprint[:16]}… "
+                "(the deployed image was built from different sources)"
+            )
+            return 1
+        print("source fingerprint matches:", actual[:16] + "…")
+
+    # Secondary: buildSha is baked at build time when SOURCE_COMMIT is available
+    # to the builder; when both are present they must agree.
     if body.get("stale") is True:
         print(
             "::error:: stale deployment — buildSha "

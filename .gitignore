@@ -49,3 +49,6 @@ dist
 # Python bytecode produced by scripts/*.py checks
 __pycache__/
 *.pyc
+
+# Build-time source fingerprint (generated inside the Docker build / CI smoke)
+.build-fingerprint

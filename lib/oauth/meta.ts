@@ -1,20 +1,22 @@
 import { http } from './http'
 
-const META_GRAPH = 'https://graph.facebook.com/v19.0'
+// Graph API version is configurable so a deprecated version can be raised
+// without a code change. v19.0 is past its support window; v23.0 is current.
+const META_GRAPH_VERSION = process.env.META_GRAPH_VERSION || 'v23.0'
+const META_GRAPH = `https://graph.facebook.com/${META_GRAPH_VERSION}`
 const META_AUTH = 'https://www.facebook.com/dialog/oauth'
 
 // ─── Step 1: Auth URL ─────────────────────────────────────────────────────────
 export function getMetaAuthUrl(state: string, appOrigin?: string): string {
+  // Pages + Instagram only. Groups permissions are dead (Meta removed the
+  // Groups API) and Threads needs its own OAuth flow — requesting either makes
+  // Meta reject the whole dialog for apps that do not hold them.
   const scopes = [
     'pages_manage_posts',
     'pages_read_engagement',
     'pages_show_list',
-    'groups_access_member_info',
-    'publish_to_groups',
     'instagram_basic',
     'instagram_content_publish',
-    'threads_basic',
-    'threads_content_publish',
     'public_profile',
     'email',
   ].join(',')

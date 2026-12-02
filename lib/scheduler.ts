@@ -4,6 +4,7 @@ import { publishPost } from './publisher'
 import { safeCaptureException, safeCaptureMessage } from './sentry'
 import './env'  // startup env validation (runs on import)
 import { safeError } from './safe-error'
+import { refreshExpiringTokens } from './token-refresh'
 
 // ─── Queue setup ─────────────────────────────────────────────────────────────
 let publishQueue: Bull.Queue | null = null
@@ -54,6 +55,12 @@ export function registerPublishProcessor(queue: Bull.Queue): void {
     return result
   })
 
+  // ─── Daily token refresh (replaces the external cron) ──────────────────
+  // Coolify has no scheduled task for this deployment and no host cron exists,
+  // so platform tokens (X, Bluesky, Meta, Pinterest) were never refreshed.
+  // A Bull repeatable job keeps it inside the existing queue infrastructure.
+  registerTokenRefreshSchedule(queue)
+
   // ─── Event handlers ───────────────────────────────────────────────────
   queue.on('completed', (job, result) => {
     console.log(`[Queue] Job ${job.id} completed`, result)
@@ -68,6 +75,33 @@ export function registerPublishProcessor(queue: Bull.Queue): void {
     console.warn(`[Queue] Job ${job.id} stalled`)
     safeCaptureMessage('Queue job stalled', 'warning', { phase: 'queue-job-stalled', jobId: String(job.id) })
   })
+}
+
+export const TOKEN_REFRESH_JOB = 'token-refresh'
+
+/** Registers the daily token-refresh repeatable job and its processor. */
+export function registerTokenRefreshSchedule(queue: Bull.Queue): void {
+  queue.process(TOKEN_REFRESH_JOB, async () => {
+    console.log('[Scheduler] Daily token refresh starting')
+    await refreshExpiringTokens()
+    console.log('[Scheduler] Daily token refresh finished')
+    return { refreshedAt: new Date().toISOString() }
+  })
+
+  queue
+    .add(
+      TOKEN_REFRESH_JOB,
+      {},
+      {
+        repeat: { cron: '0 3 * * *' },
+        jobId: 'postify-token-refresh-daily',
+        attempts: 1,
+        removeOnComplete: 20,
+        removeOnFail: 50,
+      }
+    )
+    .then(() => console.log('[Scheduler] Token refresh scheduled daily at 03:00'))
+    .catch((err) => console.error('[Scheduler] Could not schedule token refresh:', safeError(err)))
 }
 
 export function getPublishQueue(): Bull.Queue {

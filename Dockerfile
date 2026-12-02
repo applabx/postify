@@ -17,6 +17,11 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
+# Source fingerprint baked into the image: the release smoke gate recomputes it
+# from the checkout it expects to be live, so a stale build cannot masquerade as
+# the labelled commit.
+RUN node scripts/source-fingerprint.mjs > .build-fingerprint && cat .build-fingerprint
+
 # Generate Prisma client for the container's OS
 RUN npx prisma generate
 
@@ -47,6 +52,7 @@ RUN groupadd --system --gid 1001 nodejs \
     && useradd --system --uid 1001 --gid 1001 -m -d /home/nextjs nextjs
 
 # Copy built app
+COPY --from=builder /app/.build-fingerprint ./.build-fingerprint
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
