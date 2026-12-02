@@ -57,8 +57,15 @@ export async function DELETE(
     return NextResponse.json({ error: 'Post not found' }, { status: 404 })
   }
 
+  // Drafts are deleted outright (ownership already enforced above); scheduled
+  // posts are cancelled. Published/publishing posts are never deleted here.
+  if (post.status === 'DRAFT') {
+    await prisma.post.delete({ where: { id: post.id } })
+    return NextResponse.json({ deleted: true, status: 'draft-removed' })
+  }
+
   if (post.status !== 'SCHEDULED') {
-    return NextResponse.json({ error: 'Only scheduled posts can be cancelled' }, { status: 400 })
+    return NextResponse.json({ error: 'Only drafts and scheduled posts can be removed' }, { status: 400 })
   }
 
   // Remove from BullMQ queue
@@ -91,7 +98,7 @@ export async function PATCH(
   const { id } = await params
 
   const body = await req.json().catch(() => null) as
-    | { text?: string; overrides?: Record<string, string>; scheduledAt?: string | null }
+    | { text?: string; overrides?: Record<string, string>; scheduledAt?: string | null; expectedUpdatedAt?: string }
     | null
   if (!body) return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
 
@@ -102,6 +109,14 @@ export async function PATCH(
   if (!post) return NextResponse.json({ error: 'Post not found' }, { status: 404 })
   if (post.status !== 'DRAFT' && post.status !== 'SCHEDULED') {
     return NextResponse.json({ error: 'Only drafts and scheduled posts can be edited' }, { status: 409 })
+  }
+
+  // Optimistic concurrency: a stale editor must not overwrite newer content.
+  if (body.expectedUpdatedAt && body.expectedUpdatedAt !== post.updatedAt.toISOString()) {
+    return NextResponse.json(
+      { error: 'This draft changed in another tab or session. Reload before saving.', conflict: true },
+      { status: 409 }
+    )
   }
 
   const text = body.text?.trim()

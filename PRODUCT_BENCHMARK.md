@@ -29,7 +29,8 @@ Legend: ✅ implemented · 🟡 partial · ❌ missing · 🧪 covered by mocked
 | Queue / next slot | ✅ | 🟡 scheduled list, no slot engine | Phase 2F |
 | Calendar (month/week/day/list) | ✅ (hosted UI) | 🟡 month view + filters + day panel; no week/day | 🟡 |
 | Mobile navigation | ✅ | ✅ top bar + drawer <768px, icon rail 768–1023px, 44px targets | ✅ 🧪 |
-| Calendar filters (status/platform) | ✅ | ✅ now (status + platform) | ✅ |
+| Calendar filters (status/platform) | ✅ | ✅ | ✅ |
+| Calendar scalability (10k posts) | ✅ | ✅ summary API + on-demand details; no silent cap | ✅ 🧪 |
 | Drag-and-drop rescheduling | ✅ | ❌ (safe alternative: edit + reschedule) | Phase 2F |
 | Bulk CSV import | ✅ `POST /v1/posts/bulk-upload` | ❌ | Phase 2F |
 | Publish history with status | ✅ | ✅ per-target status, external id, error | ✅ 🚀 |

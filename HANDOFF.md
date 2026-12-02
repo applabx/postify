@@ -27,6 +27,15 @@ Update at the end of every session (keep it short).
 
 
 
+
+## Phase 2F.2 increment 1 — calendar scalability + draft safety (2026-12-03)
+
+- **Calendar counts are now accurate and bounded**: new `GET /api/posts/summary` aggregates per-status and per-day counts from a narrow projection (no text/media), returns `truncated` explicitly (20k cap, never silent), and day details are fetched on demand (`limit=100`). The 200-row cap can no longer hide scheduled content in day counts.
+- **Drafts**: deletion (owner-scoped; drafts only), optimistic concurrency on `PATCH` (`expectedUpdatedAt` → 409 `conflict` with a reload message), and autosave is now stored per authenticated user (`postify:composer-autosave:<userId>`), so logout/account switching cannot leak another user's draft.
+- Tests: **83/83**, incl. calendar aggregation (10,000-row fixture: exact counts, <2s) and draft/override guards.
+
+**Explicitly not delivered in this increment** (tracked): week/day/list calendar views, drag-and-drop rescheduling, per-user timezone preferences, recurring queues, bulk CSV import, saved templates, per-platform media selection, first-comment scheduling.
+
 ## Phase 2F.1-R — pipeline recovery and composer acceptance (2026-12-03)
 
 **Pipeline recovery (evidence):**

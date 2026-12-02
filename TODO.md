@@ -36,7 +36,8 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [x] Phase 2F.1: per-destination overrides, drafts (create/edit/delete), autosave+recovery, duplicate, mobile drawer navigation
 - [ ] Phase 2F.1 remainder: templates, first-comment scheduling, per-platform media selection, draft deletion
 - [x] 2F.1-R pipeline recovery verified (PR #33 auto-merged, master 48b6fb1 deployed, smoke PASS)
-- [ ] Phase 2F.2: week/day/list calendar, drag-and-drop, scalable counts, per-user timezone prefs, queue slots, CSV bulk import
+- [x] Phase 2F.2 inc.1: accurate calendar counts (summary API, 20k explicit cap), on-demand day details, draft deletion, optimistic draft locking, per-user autosave
+- [ ] Phase 2F.2 inc.2: week/day/list views, drag-and-drop, per-user timezone prefs, queue slots, CSV bulk import, templates, per-platform media selection, first comment
 - [ ] Phase 2F.3: media library (upload progress, metadata, MIME/signature validation, lifecycle), X media, FB/LinkedIn multi-image+video, Threads OAuth, IG Reels verification
 - [ ] Phase 2F.4: TikTok Content Posting API, YouTube resumable upload + channel OAuth (BlogReel synergy)
 - [ ] Phase 2C live validation once Meta App Review grants pages/Instagram permissions

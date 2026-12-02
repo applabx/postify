@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
-import { APP_TZ, APP_TZ_LABEL, dayKeyInZone, formatInZone, zonedTimeToUtc } from '@/lib/time'
+import { APP_TZ_LABEL, dayKeyInZone, formatInZone, zonedTimeToUtc } from '@/lib/time'
 import { PLATFORMS } from '@/lib/platforms'
 
 interface CalendarPost {
@@ -51,7 +51,9 @@ export default function CalendarPage() {
     const [y, m] = todayKey.split('-').map(Number)
     return { year: y, month: m - 1 }
   })
-  const [posts, setPosts] = useState<CalendarPost[]>([])
+  const [summary, setSummary] = useState<{ byDay: Record<string, Record<string, number>>; byStatus: Record<string, number>; total: number; truncated: boolean }>({ byDay: {}, byStatus: {}, total: 0, truncated: false })
+  const [dayPosts, setDayPosts] = useState<CalendarPost[]>([])
+  const [dayLoading, setDayLoading] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
@@ -66,13 +68,12 @@ export default function CalendarPage() {
     try {
       const from = zonedTimeToUtc(days[0], '00:00').toISOString()
       const to = zonedTimeToUtc(days[days.length - 1], '23:59').toISOString()
-      const qs = new URLSearchParams({ from, to, limit: '200' })
+      const qs = new URLSearchParams({ from, to })
       if (statusFilter) qs.set('status', statusFilter)
       if (platformFilter) qs.set('platform', platformFilter)
-      const res = await fetch(`/api/posts?${qs.toString()}`)
+      const res = await fetch(`/api/posts/summary?${qs.toString()}`)
       if (!res.ok) throw new Error('Could not load the calendar')
-      const data = await res.json()
-      setPosts(data.posts || [])
+      setSummary(await res.json())
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load the calendar')
     } finally {
@@ -80,18 +81,26 @@ export default function CalendarPage() {
     }
   }, [days, statusFilter, platformFilter])
 
-  useEffect(() => { load() }, [load])
+  // Day details are loaded on demand so thousands of posts never ship to the browser.
+  useEffect(() => {
+    let cancelled = false
+    setDayLoading(true)
+    const qs = new URLSearchParams({
+      from: zonedTimeToUtc(selectedDay, '00:00').toISOString(),
+      to: zonedTimeToUtc(selectedDay, '23:59').toISOString(),
+      limit: '100',
+    })
+    if (statusFilter) qs.set('status', statusFilter)
+    if (platformFilter) qs.set('platform', platformFilter)
+    fetch(`/api/posts?${qs.toString()}`)
+      .then(r => (r.ok ? r.json() : { posts: [] }))
+      .then(d => { if (!cancelled) setDayPosts(d.posts || []) })
+      .catch(() => { if (!cancelled) setDayPosts([]) })
+      .finally(() => { if (!cancelled) setDayLoading(false) })
+    return () => { cancelled = true }
+  }, [selectedDay, statusFilter, platformFilter])
 
-  const byDay = useMemo(() => {
-    const map = new Map<string, CalendarPost[]>()
-    for (const p of posts) {
-      const key = dayKeyInZone(p.scheduledAt || p.publishedAt || p.createdAt, APP_TZ)
-      const list = map.get(key) || []
-      list.push(p)
-      map.set(key, list)
-    }
-    return map
-  }, [posts])
+  useEffect(() => { load() }, [load])
 
   const move = (delta: number) => {
     setCursor((c) => {
@@ -107,7 +116,6 @@ export default function CalendarPage() {
 
   const monthLabel = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
     .format(new Date(Date.UTC(cursor.year, cursor.month, 1)))
-  const dayPosts = byDay.get(selectedDay) || []
 
   return (
     <div style={s.wrap}>
@@ -140,7 +148,9 @@ export default function CalendarPage() {
             <option key={id} value={id}>{p.name}</option>
           ))}
         </select>
-        <span style={s.count}>{loading ? 'Loading…' : `${posts.length} post${posts.length === 1 ? '' : 's'} in view`}</span>
+        <span style={s.count}>
+          {loading ? 'Loading…' : `${summary.total} post${summary.total === 1 ? '' : 's'} in view${summary.truncated ? ' (showing the newest 20,000)' : ''}`}
+        </span>
       </div>
 
       {error && <div style={s.error}>{error}</div>}
@@ -150,7 +160,8 @@ export default function CalendarPage() {
           <div key={d} style={s.weekday}>{d}</div>
         ))}
         {days.map((day) => {
-          const list = byDay.get(day) || []
+          const counts = summary.byDay[day] || {}
+          const count = Object.values(counts).reduce((a, b) => a + b, 0)
           const inMonth = day.startsWith(monthKey(cursor.year, cursor.month))
           const isToday = day === todayKey
           const selected = day === selectedDay
@@ -164,15 +175,15 @@ export default function CalendarPage() {
                 borderColor: selected ? '#7c6eff' : '#ececf3',
                 background: isToday ? '#f3f1ff' : '#fff',
               }}
-              aria-label={`${day}, ${list.length} posts`}
+              aria-label={`${day}, ${count} posts`}
             >
               <div style={s.cellTop}>
                 <span style={{ fontWeight: isToday ? 700 : 500 }}>{Number(day.slice(-2))}</span>
-                {list.length > 0 && <span style={s.badge}>{list.length}</span>}
+                {count > 0 && <span style={s.badge}>{count}</span>}
               </div>
               <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap', marginTop: 4 }}>
-                {list.slice(0, 4).map((p) => (
-                  <span key={p.id} style={{ width: 8, height: 8, borderRadius: 4, background: STATUS_COLOR[p.status] || '#999' }} />
+                {Object.entries(counts).slice(0, 4).map(([st, n]) => (
+                  <span key={st} title={`${st}: ${n}`} style={{ width: 8, height: 8, borderRadius: 4, background: STATUS_COLOR[st] || '#999' }} />
                 ))}
               </div>
             </button>
@@ -181,8 +192,8 @@ export default function CalendarPage() {
       </div>
 
       <div style={s.dayPanel}>
-        <h2 style={s.dayTitle}>{selectedDay} · {dayPosts.length} post{dayPosts.length === 1 ? '' : 's'}</h2>
-        {dayPosts.length === 0 && !loading && (
+        <h2 style={s.dayTitle}>{selectedDay} · {dayLoading ? 'loading…' : `${dayPosts.length} post${dayPosts.length === 1 ? '' : 's'}`}</h2>
+        {dayPosts.length === 0 && !dayLoading && (
           <p style={s.empty}>Nothing on this day. <Link href={`/compose?date=${selectedDay}`} style={{ color: '#7c6eff' }}>Create a post →</Link></p>
         )}
         {dayPosts.map((p) => (

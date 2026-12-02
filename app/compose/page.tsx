@@ -83,6 +83,7 @@ export default function ComposePage() {
   const [uploading, setUploading] = useState(false)
   const [overrides, setOverrides] = useState<Record<string, string>>({})
   const [draftId, setDraftId] = useState<string | null>(null)
+  const [draftUpdatedAt, setDraftUpdatedAt] = useState<string | null>(null)
   const [autosave, setAutosave] = useState<'idle' | 'saving' | 'saved'>('idle')
   const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string> } | null>(null)
   const [draftBusy, setDraftBusy] = useState(false)
@@ -116,7 +117,7 @@ export default function ComposePage() {
             if (id && t.content) ov[id] = t.content
           }
           setOverrides(ov)
-          if (!isDuplicate) setDraftId(post.id)
+          if (!isDuplicate) { setDraftId(post.id); setDraftUpdatedAt(post.updatedAt) }
           if (post.scheduledAt) {
             setScheduledAt(dayKeyInZone(post.scheduledAt))
             setScheduledTime(new Intl.DateTimeFormat('en-GB', { timeZone: APP_TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(post.scheduledAt)))
@@ -127,7 +128,8 @@ export default function ComposePage() {
     }
     // Autosave restore prompt (only when not editing a specific draft)
     try {
-      const raw = localStorage.getItem('postify:composer-autosave')
+      const autosaveKey = `postify:composer-autosave:${session?.user?.id ?? 'anon'}`
+      const raw = localStorage.getItem(autosaveKey)
       if (raw) {
         const saved = JSON.parse(raw)
         if (saved?.text?.trim()) setRestorable({ text: saved.text, mediaUrls: saved.mediaUrls || [], overrides: saved.overrides || {} })
@@ -141,12 +143,12 @@ export default function ComposePage() {
     const timer = setTimeout(() => {
       try {
         setAutosave('saving')
-        localStorage.setItem('postify:composer-autosave', JSON.stringify({ text, mediaUrls, overrides, at: Date.now() }))
+        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, at: Date.now() }))
         setAutosave('saved')
       } catch { /* storage full/blocked */ }
     }, 700)
     return () => clearTimeout(timer)
-  }, [text, mediaUrls, overrides])
+  }, [text, mediaUrls, overrides, session?.user?.id])
 
   // Load connected accounts
   useEffect(() => {
@@ -203,10 +205,14 @@ export default function ComposePage() {
         isDraft: true,
       }
       const res = draftId
-        ? await fetch(`/api/posts/${draftId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, overrides }) })
+        ? await fetch(`/api/posts/${draftId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, overrides, ...(draftUpdatedAt && { expectedUpdatedAt: draftUpdatedAt }) }) })
         : await fetch('/api/posts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) { setResult({ type: 'error', msg: data.error || 'Could not save the draft.' }); return }
+      if (!res.ok) {
+        setResult({ type: 'error', msg: data.conflict ? 'This draft changed elsewhere — reload before saving.' : (data.error || 'Could not save the draft.') })
+        return
+      }
+      if (data.post?.updatedAt) setDraftUpdatedAt(data.post.updatedAt)
       if (!draftId && data.postId) setDraftId(data.postId)
       setResult({ type: 'success', msg: 'Draft saved. Find it in History → Drafts.' })
     } catch {
@@ -438,7 +444,7 @@ export default function ComposePage() {
               setRestorable(null)
             }}>Restore</button>
             <button style={{ ...s.btn, padding: '4px 10px', fontSize: 12 }} onClick={() => {
-              localStorage.removeItem('postify:composer-autosave')
+              localStorage.removeItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`)
               setRestorable(null)
             }}>Discard</button>
           </div>
