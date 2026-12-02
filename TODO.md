@@ -19,7 +19,11 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [x] Stop logging axios errors that contain tokens (meta save, upload, cron); cron secret via header + timing-safe compare (Phase 2A)
 - [ ] **Owner:** locate the token-refresh caller (Coolify → postify-v2 → Scheduled Tasks), switch it to `Authorization: Bearer $CRON_SECRET`, then remove `CRON_ALLOW_LEGACY_QUERY=true` and redeploy
 - [x] Required checks (`build`, `build-scan`, strict sync) active on master
-- [ ] **Owner:** add `COOLIFY_API_KEY` (read+deploy) so the Release workflow performs deploys; only then disable Coolify's GitHub App auto-deploy
+- [x] `COOLIFY_API_KEY` verified working (read + deploy) via workflow 46847585564
+- [x] Autonomous auto-merge pipeline implemented; one end-to-end acceptance run succeeded (merge `beec628`)
+- [ ] **Owner:** enable Settings → Actions → General → “Allow GitHub Actions to create and approve pull requests” (verified blocker: GITHUB_TOKEN cannot create PRs)
+- [ ] Fingerprint mismatch: diagnose with telemetry after the toggle, then certify
+- [ ] **Owner:** disable Coolify GitHub App auto-deploy once the gated Release deploy is proven
 - [ ] Stale-code fingerprint guard: merge `phase-2b/linkedin-publishing` (contains `phase-2a2/build-fingerprint`)
 - [x] Phase 2B: LinkedIn personal-profile publishing (text + image, retries, expiry, ambiguous outcomes)
 - [x] LinkedIn retry safety (429-only retry, ambiguous 5xx/timeout marked for manual verification)

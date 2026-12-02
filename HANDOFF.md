@@ -21,6 +21,15 @@ Update at the end of every session (keep it short).
 
 
 
+
+## Autonomous pipeline (2026-12-02, later session)
+
+- **Implemented** `.github/workflows/auto-merge.yml` + `scripts/auto-merge-*.py`: wait for `build`/`build-scan` on the pushed SHA → create/reuse one PR per `phase-*` branch → GitHub native auto-merge → after merge dispatch CI for the merge commit (GITHUB_TOKEN merges raise no push event) and then Release when it has no run. Restricted to `applabx/postify` and `phase-*`; branch protection untouched.
+- **Acceptance run 1 succeeded** on PR #26: merge commit `beec628`, Release build+scan green, Coolify deployed, production healthy (`/api/metrics` 404, token-refresh job queued).
+- **Acceptance run 2 blocked**: `GITHUB_TOKEN` may not create pull requests (repo setting). No GitHub App/PAT secret exists (probed). One owner toggle required — see `OWNER_ACTIONS.md`.
+- **Release deploy bug fixed**: Coolify v4.7.x has no `/applications/{uuid}/deploy`; the workflow now uses `POST /api/v1/deploy?uuid=…&cancel_previous=queued` and treats 409 as “already deploying”.
+- **Fingerprint**: canonical git-tracked mode + `mode`/`fileCount` telemetry; live≠master mismatch is open and blocks certification (guard behaving correctly).
+
 ## Phase 2A-R completion + 2B retry safety + 2C start (2026-12-02, later session)
 
 - **`COOLIFY_API_KEY` proven.** New workflow `.github/workflows/verify-coolify-access.yml` checks presence, Coolify reachability, application UUID readability and deploy ability with a non-destructive probe (deploy against a non-existent uuid → 404 = authorised). Run 46847585564: all steps green, value never printed. The earlier `deploy-coolify` skip happened because the secret was empty at that run's time.

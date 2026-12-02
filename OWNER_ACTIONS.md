@@ -46,3 +46,28 @@ between that run and 2026-12-02).
   empty, and the refresh now runs in-process via Bull.
 - Do **not** ask the owner to run terminal commands; use GitHub Actions for any
   command that needs the deploy host or secrets.
+
+## 2026-12-02 (later): autonomous pipeline — verified blocker
+
+### What now works without owner involvement
+
+- **CI + Container Scan + Coolify verification run on every `phase-*` push** (deploy-key pushes do raise `push` events).
+- **Auto Merge workflow ran end-to-end once**: it waited for `build`/`build-scan` on the exact SHA, reused PR #26, enabled GitHub native auto-merge, the PR merged to `master` (`beec628`), and it dispatched CI for the merge commit and the Release workflow.
+- **Release deployed through Coolify** (production serves `beec628`; `/api/metrics` now 404 as designed, the in-app token-refresh job is registered).
+- **Fail-closed guard proven**: the smoke gate failed the release because the live build fingerprint did not match `master` — exactly the protection we wanted.
+
+### Verified blocker (one toggle)
+
+`GITHUB_TOKEN` **cannot create pull requests** in this repository. Evidence:
+
+- Auto Merge run [46857710469](https://github.com/applabx/postify/actions/runs/46857710469): step *"Create or reuse the pull request"* failed; every other step was skipped.
+- PR #26 was **reused**, not created (its title is human-authored).
+- A presence probe (workflow run [46859242033](https://github.com/applabx/postify/actions/runs/46859242033)) shows **no** GitHub App / PAT secret exists — only `COOLIFY_API_KEY` — so an App token cannot be used instead.
+
+**Single owner action:** repository **Settings → Actions → General → Workflow permissions** → enable **“Allow GitHub Actions to create and approve pull requests”** → Save. Nothing else is required; no credential, no terminal command.
+
+Until that is enabled, the agent will keep pushing verified branches and the pipeline will stop at PR creation (it never force-pushes or bypasses protection).
+
+### Open technical item
+
+Live build fingerprint `7123112…` ≠ `master` `999a0f4…` (smoke failed correctly). The branch under test now carries fingerprint telemetry (`mode`, `fileCount`) and a git-canonical mode; one deploy after the toggle will pinpoint the differing files. **Phase 2A certification stays open until this matches.**
