@@ -34,3 +34,38 @@ export function isRetrySafe(target: { status: string; errorMessage?: string | nu
   if (target.status === 'SUCCESS') return false
   return !isUncertain(target.errorMessage)
 }
+
+export interface RetryCandidate {
+  id: string
+  status: string
+  errorMessage?: string | null
+  socialAccount?: { isActive?: boolean } | null
+}
+
+export interface RetryClassification {
+  retryable: string[]
+  uncertain: string[]
+  inactive: string[]
+}
+
+/**
+ * Decide which failed targets may be retried. Uncertain outcomes are excluded
+ * (the provider may already have the post) and so are accounts that need to be
+ * reconnected. This is the single gate used by every retry path.
+ */
+export function classifyRetryable(targets: RetryCandidate[]): RetryClassification {
+  const out: RetryClassification = { retryable: [], uncertain: [], inactive: [] }
+  for (const t of targets) {
+    if (t.status !== 'FAILED') continue
+    if (isUncertain(t.errorMessage)) {
+      out.uncertain.push(t.id)
+      continue
+    }
+    if (t.socialAccount && t.socialAccount.isActive === false) {
+      out.inactive.push(t.id)
+      continue
+    }
+    out.retryable.push(t.id)
+  }
+  return out
+}

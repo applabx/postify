@@ -64,6 +64,25 @@ export default function HistoryPage() {
     load(1, true)
   }, [filter])
 
+  const [retrying, setRetrying] = useState<string | null>(null)
+  const [retryMsg, setRetryMsg] = useState<string | null>(null)
+
+  const retryPost = async (postId: string) => {
+    setRetrying(postId)
+    setRetryMsg(null)
+    try {
+      const res = await fetch(`/api/posts/${postId}/retry`, { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) setRetryMsg(data.error || 'Retry failed')
+      else setRetryMsg(`Retried ${data.retried} destination${data.retried === 1 ? '' : 's'}`)
+      load(1, true)
+    } catch {
+      setRetryMsg('Retry failed')
+    } finally {
+      setRetrying(null)
+    }
+  }
+
   const loadMore = () => {
     const next = page + 1
     setPage(next)
@@ -146,6 +165,16 @@ export default function HistoryPage() {
                         </span>
                         {post.mediaUrls.length > 0 && ` · ${post.mediaUrls.length} media`}
                       </div>
+                      {post.targets.some(t => t.status === 'FAILED' && !isUncertain(t.errorMessage ?? '')) && (
+                        <button
+                          onClick={(e) => { e.stopPropagation(); retryPost(post.id) }}
+                          disabled={retrying === post.id}
+                          style={{ marginTop: 6, fontSize: 11, padding: '4px 10px', borderRadius: 6, border: '1px solid #dcdce6', background: '#fff', color: '#33334d', cursor: 'pointer' }}
+                        >
+                          {retrying === post.id ? 'Retrying…' : 'Retry failed destinations'}
+                        </button>
+                      )}
+                      {retryMsg && <div style={{ fontSize: 11, color: '#666680', marginTop: 4 }}>{retryMsg}</div>}
                     </div>
 
                     {/* Platform icons summary */}

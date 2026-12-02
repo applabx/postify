@@ -19,7 +19,13 @@ const CreatePostSchema = z.object({
 
 const ListPostsQuery = z.object({
   status: z.enum(POST_STATUSES).optional(),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
+  // Calendar range: ISO instants. Selected posts overlap [from, to] by
+  // scheduledAt (or publishedAt once they are live).
+  from: z.string().datetime().optional(),
+  to: z.string().datetime().optional(),
+  platform: z.string().max(32).optional(),
+  accountId: z.string().max(64).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(20),
   page: z.coerce.number().int().min(1).default(1),
 })
 
@@ -151,19 +157,47 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
   const query = ListPostsQuery.safeParse({
     status: searchParams.get('status') ?? undefined,
+    from: searchParams.get('from') ?? undefined,
+    to: searchParams.get('to') ?? undefined,
+    platform: searchParams.get('platform') ?? undefined,
+    accountId: searchParams.get('accountId') ?? undefined,
     limit: searchParams.get('limit') ?? undefined,
     page: searchParams.get('page') ?? undefined,
   })
   if (!query.success) {
     return NextResponse.json({ error: query.error.flatten() }, { status: 400 })
   }
-  const { status, limit, page } = query.data
+  const { status, from, to, platform, accountId, limit, page } = query.data
+
+  const windowFilter = from || to
+    ? {
+        OR: [
+          { scheduledAt: { ...(from && { gte: new Date(from) }), ...(to && { lte: new Date(to) }) } },
+          { publishedAt: { ...(from && { gte: new Date(from) }), ...(to && { lte: new Date(to) }) } },
+        ],
+      }
+    : {}
+
+  const targetFilter = platform || accountId
+    ? {
+        targets: {
+          some: {
+            ...(platform && { socialAccount: { platform: platform as never } }),
+            ...(accountId && { socialAccountId: accountId }),
+          },
+        },
+      }
+    : {}
+
+  const where = {
+    userId: session.user.id,
+    ...(status && { status }),
+    ...windowFilter,
+    ...targetFilter,
+  }
 
   const posts = await prisma.post.findMany({
-    where: {
-      userId: session.user.id,
-      ...(status && { status }),
-    },
+    where,
     include: {
       targets: {
         include: {
@@ -178,12 +212,7 @@ export async function GET(req: NextRequest) {
     skip: (page - 1) * limit,
   })
 
-  const total = await prisma.post.count({
-    where: {
-      userId: session.user.id,
-      ...(status && { status }),
-    },
-  })
+  const total = await prisma.post.count({ where })
 
   return NextResponse.json({ posts, total, page, pageSize: limit })
 }

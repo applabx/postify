@@ -32,7 +32,8 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [x] Phase 2C code+tests: FB page text/photo, IG container→publish, provider errors, scopes fixed
 - [x] Phase 2D: uncertain-outcome state, token-refresh lock + reconnect on invalid grants, capability matrix
 - [ ] Phase 2D gaps: X media upload, Threads OAuth flow, TikTok/YouTube, Instagram live validation
-- [ ] Next: Phase 2E composer/scheduling/content calendar
+- [x] Phase 2E: timezone-correct scheduling, calendar view + range API, guarded retry endpoint, Zernio benchmark
+- [ ] Phase 2F: composer overrides/drafts/templates, week/day calendar + drag-drop, CSV bulk import, queue slots, media/video (X, FB, LinkedIn), TikTok/YouTube
 - [ ] Phase 2C live validation once Meta App Review grants pages/Instagram permissions
 - [ ] Set `METRICS_TOKEN` (or `METRICS_ALLOW_IPS`) in Coolify before the metrics endpoint is scraped
 - [x] Pre-merge container build + Trivy scan workflow (Phase 2A.1)
