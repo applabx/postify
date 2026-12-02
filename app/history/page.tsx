@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { PLATFORMS } from '@/lib/platforms'
+import { isUncertain, uncertainDisplayMessage } from '@/lib/publishing-outcome'
 
 interface PostTarget {
   id: string
@@ -193,7 +194,13 @@ export default function HistoryPage() {
                                   {target.socialAccount.name}
                                 </div>
                                 {isFailed && target.errorMessage && (
-                                  <div style={{ fontSize: 11, color: '#d94040', marginTop: 2 }}>{target.errorMessage}</div>
+                                  isUncertain(target.errorMessage) ? (
+                                    <div style={{ fontSize: 11, color: '#b26a00', marginTop: 2 }}>
+                                      Needs verification — {uncertainDisplayMessage(target.errorMessage)}
+                                    </div>
+                                  ) : (
+                                    <div style={{ fontSize: 11, color: '#d94040', marginTop: 2 }}>{target.errorMessage}</div>
+                                  )
                                 )}
                                 {isSuccess && target.externalPostId && (
                                   <div style={{ fontSize: 11, color: '#888899', marginTop: 2 }}>ID: {target.externalPostId}</div>

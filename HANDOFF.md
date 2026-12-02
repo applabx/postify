@@ -23,6 +23,37 @@ Update at the end of every session (keep it short).
 
 
 
+
+## Phase 2D — platform matrix and publishing reliability (2026-12-03)
+
+### Capability matrix (code-verified; "real acceptance" = tested against the live provider)
+
+| Platform | Connect | Discover/select | Text | Link | Image | Multi-image | Video | Schedule | Token refresh | Dedupe | Mocked tests | Real acceptance | Blocker |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| LinkedIn personal | ✅ OAuth (openid/profile/email + `w_member_social`) | ✅ profile | ✅ `/rest/posts` | ✅ | ✅ (1) | ✖ | ✖ | ✅ | ✖ not refreshable (no `offline_access`) → reconnect prompt | ✅ claim + `externalPostId` | ✅ 7 tests | ⛔ no live credentials used | LinkedIn app: no refresh scope |
+| LinkedIn page | ⚠ OAuth ok, page list needs org scopes | ⚠ | ⚠ `/v2/ugcPosts` | ⚠ | ⚠ | ⚠ | ✖ | ✅ | n/a | ✅ | ⚠ code path tested (endpoint) | ⛔ | **Community Management API not approved** |
+| Facebook Page | ✅ | ✅ pages | ✅ `/feed` | ✅ | ✅ `/photos` | ✅ staged batch | ✖ publisher sends images only | ✅ | ✅ long-lived exchange | ✅ | ✅ 4 tests | ⛔ | Meta App Review (pages_*) |
+| Instagram | ✅ via FB page | ✅ linked IG account | ✅ | ✅ | ✅ container→publish | ✅ carousel | ✅ `VIDEO` (REELS not verified) | ✅ | ✅ | ✅ | ✅ 2 tests | ⛔ | `instagram_content_publish` review |
+| X | ✅ OAuth2 PKCE | ✅ | ✅ | ✅ | ✖ media dropped | ✖ | ✖ | ✅ | ✅ refresh | ✅ | ✅ existing test | ⛔ never exercised live | X paid tier; media needs v2 media scope |
+| Threads | ✖ no separate OAuth flow | ✖ | ⚠ code exists | ⚠ | ⚠ | ✖ | ✖ | ✅ | ⚠ | ✅ | ✖ | ⛔ | Threads OAuth not built; scopes removed from Meta dialog |
+| Bluesky | ✅ app password | ✅ | ✅ | ✅ | ✅ blob upload | ✅ | ✖ | ✅ | ✅ refresh session | ✅ | ✅ existing test | ⛔ | — |
+| Pinterest | ✅ OAuth | ✅ boards | ✅ pin title/desc | ✅ | ✅ (required) | ✖ | ✖ | ✅ | ✅ refresh | ✅ | ✅ existing test | ⛔ | Standard access review |
+| Tumblr | ✅ OAuth1 | ✅ blogs | ✅ | ✅ | ✅ (urls) | ✅ | ✖ | ✅ | ✖ (OAuth1 secret) | ✅ | ✅ existing test | ⛔ | keys/approval |
+| TikTok | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | — | — | — | ✖ | ✖ | not implemented |
+| YouTube | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | — | — | — | ✖ | ✖ | not implemented |
+
+Legend: ✅ implemented/verified · ⚠ partial or approval-blocked · ✖ unsupported · ⛔ not exercised against the live provider.
+
+### Publishing reliability added
+
+- `lib/publishing-outcome.ts`: explicit `[UNCERTAIN]` marker + `isRetrySafe()`; ambiguous provider outcomes (5xx, timeout, worker crash mid-publish) are **never** ordinary retryable failures. The reconciler marks interrupted targets uncertain instead of a plain failure, and the history UI renders “Needs verification”.
+- Duplicate prevention: Bull claim (`PENDING → PUBLISHING` updateMany) guarantees one provider call per target even with concurrent workers; `externalPostId` + `SUCCESS` short-circuit re-runs; `jobId` dedupe for repeatable jobs; `cancel_previous=queued` for deploys.
+- Token lifecycle: distributed Redis lock around rotation (one holder), auth errors (`invalid_grant`/401/403) **deactivate** the account for reconnection, transient errors (429/5xx/network) leave it active for the next run. Verified by tests including lock contention.
+
+### Remaining gaps (honest)
+
+X media upload, Threads OAuth flow, TikTok/YouTube, LinkedIn page publishing and Instagram live validation — all documented above with the external approval or implementation reason.
+
 ## Pipeline certified + fingerprint resolved (2026-12-02, final)
 
 - **Autonomous pipeline works end to end**: push to a `phase-*` branch → CI + Container Scan on that SHA → Auto Merge creates the PR, enables native auto-merge, merges, dispatches CI for the merge commit and then Release → Coolify deploy → smoke. Evidence: PRs #27/#28 auto-created and merged; `master` `79ad9b3`; production serves exactly that commit.

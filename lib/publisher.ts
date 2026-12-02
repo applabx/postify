@@ -18,6 +18,7 @@ import { postTweet, postToBluesky, postToPinterest, postToTumblr, uploadBlueskyB
 import { validateMediaUrlDns } from "@/lib/media-url"
 import { publishPosts, publishTargets } from '@/lib/metrics'
 import { safeCaptureException } from '@/lib/sentry'
+import { markUncertain } from '@/lib/publishing-outcome'
 
 type SocialAccount = {
   id: string; platform: string; accountType: string; externalId: string
@@ -99,9 +100,14 @@ export async function publishPost(postId: string): Promise<PublishResult> {
           platform: target.socialAccount.platform,
           postId,
         })
+        const ambiguous = (err as { ambiguous?: boolean })?.ambiguous === true
+        const message = reason?.message || 'Unknown error'
         await prisma.postTarget.update({
           where: { id: target.id },
-          data: { status: 'FAILED', errorMessage: reason?.message || 'Unknown error' },
+          data: {
+            status: 'FAILED',
+            errorMessage: ambiguous ? markUncertain(message) : message,
+          },
         })
         return { ok: false, targetId: target.id, error: err as Error }
       }

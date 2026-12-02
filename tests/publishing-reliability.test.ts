@@ -1,0 +1,118 @@
+import { test, after } from 'node:test'
+import assert from 'node:assert/strict'
+
+const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL
+if (dbUrl) process.env.DATABASE_URL = dbUrl
+process.env.PUBLISH_DRY_RUN = 'false'
+process.env.TOKEN_ENCRYPTION_KEY ||= 'test-only-encryption-key'
+
+const skip = !dbUrl ? 'no DATABASE_URL/TEST_DATABASE_URL' : false
+
+after(async () => {
+  const { prisma } = await import('../lib/prisma')
+  await prisma.$disconnect().catch(() => {})
+  const { closeSharedRedis } = await import('../lib/redis')
+  await closeSharedRedis().catch(() => {})
+})
+
+test('uncertain-outcome markers are machine-readable and not retry-safe', async () => {
+  const { markUncertain, isUncertain, uncertainDisplayMessage, isRetrySafe } =
+    await import('../lib/publishing-outcome')
+
+  const message = markUncertain('LinkedIn publish outcome unknown')
+  assert.ok(message.startsWith('[UNCERTAIN]'))
+  assert.equal(isUncertain(message), true)
+  assert.equal(isUncertain('ordinary failure'), false)
+  assert.equal(uncertainDisplayMessage(message), 'LinkedIn publish outcome unknown')
+  assert.equal(isRetrySafe({ status: 'FAILED', errorMessage: message }), false)
+  assert.equal(isRetrySafe({ status: 'FAILED', errorMessage: 'plain error' }), true)
+  assert.equal(isRetrySafe({ status: 'SUCCESS' }), false)
+})
+
+test('ambiguous provider failures are stored as UNCERTAIN, not as retryable failures', { skip }, async () => {
+  const { prisma } = await import('../lib/prisma')
+  const { encryptSecret } = await import('../lib/secrets')
+  const { http } = await import('../lib/oauth/http')
+  const { publishPost } = await import('../lib/publisher')
+
+  const original = http.defaults.adapter
+  http.defaults.adapter = (async () => {
+    const err = new Error('timeout of 30000ms exceeded') as Error & { code?: string }
+    err.code = 'ECONNABORTED'
+    throw err
+  }) as any
+
+  const user = await prisma.user.create({ data: { email: `uncertain-${Date.now()}@test.invalid` } })
+  try {
+    const acc = await prisma.socialAccount.create({
+      data: {
+        userId: user.id, platform: 'LINKEDIN', accountType: 'PERSONAL', externalId: 'member-unc',
+        name: 'unc', accessToken: encryptSecret('t'),
+        tokenExpiry: new Date(Date.now() + 86_400_000),
+      },
+    })
+    const post = await prisma.post.create({
+      data: {
+        userId: user.id, text: 'uncertain', mediaUrls: [], mediaTypes: [], status: 'PUBLISHING',
+        targets: { create: [{ socialAccountId: acc.id }] },
+      },
+    })
+    await publishPost(post.id)
+    const t = await prisma.postTarget.findFirst({ where: { postId: post.id } })
+    assert.equal(t?.status, 'FAILED')
+    assert.ok(String(t?.errorMessage).startsWith('[UNCERTAIN]'), String(t?.errorMessage))
+  } finally {
+    http.defaults.adapter = original
+    await prisma.post.deleteMany({ where: { userId: user.id } })
+    await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
+  }
+})
+
+test('token refresh lock allows one holder at a time', async () => {
+  const { acquireRefreshLock } = await import('../lib/token-refresh')
+
+  const first = await acquireRefreshLock()
+  assert.ok(first, 'first acquisition succeeds')
+  const second = await acquireRefreshLock()
+  assert.equal(second, null, 'second acquisition is refused while held')
+  await first!()
+  const third = await acquireRefreshLock()
+  assert.ok(third, 'lock is reusable after release')
+  await third!()
+})
+
+test('invalid refresh grants deactivate the account for reconnection', { skip }, async () => {
+  const { prisma } = await import('../lib/prisma')
+  const { encryptSecret } = await import('../lib/secrets')
+  const { http } = await import('../lib/oauth/http')
+  const { refreshExpiringTokens } = await import('../lib/token-refresh')
+
+  const original = http.defaults.adapter
+  http.defaults.adapter = (async (config: any) => {
+    const err = new Error('Request failed with status code 400') as Error & {
+      response?: unknown
+      isAxiosError?: boolean
+    }
+    err.response = { status: 400, data: { error: 'invalid_grant' }, headers: {}, config }
+    err.isAxiosError = true
+    throw err
+  }) as any
+
+  const user = await prisma.user.create({ data: { email: `reauth-${Date.now()}@test.invalid` } })
+  try {
+    const acc = await prisma.socialAccount.create({
+      data: {
+        userId: user.id, platform: 'TWITTER', accountType: 'PERSONAL', externalId: 'x-reauth',
+        name: 'x', accessToken: encryptSecret('at'), refreshToken: encryptSecret('rt'),
+        tokenExpiry: new Date(Date.now() + 60_000),
+      },
+    })
+    await refreshExpiringTokens()
+    const after = await prisma.socialAccount.findUnique({ where: { id: acc.id } })
+    assert.equal(after?.isActive, false, 'account is deactivated and flagged for reconnection')
+  } finally {
+    http.defaults.adapter = original
+    await prisma.socialAccount.deleteMany({ where: { userId: user.id } })
+    await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
+  }
+})

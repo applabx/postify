@@ -4,9 +4,66 @@ import { decryptSecret, encryptSecret } from './secrets'
 import { refreshBlueskySession } from './oauth/platforms'
 import { safeCaptureException } from './sentry'
 import { safeError } from './safe-error'
+import { getSharedRedis } from './redis'
+import { randomUUID } from 'crypto'
+
+const REFRESH_LOCK_KEY = 'postify:token-refresh:lock'
+const REFRESH_LOCK_TTL_SEC = 900
+
+/**
+ * Distributed lock: only one web/worker instance may rotate tokens at a time,
+ * otherwise two rotations can invalidate each other's refresh tokens.
+ * Returns a release function, or null when another instance holds the lock.
+ */
+export async function acquireRefreshLock(): Promise<null | (() => Promise<void>)> {
+  const redis = await getSharedRedis()
+  if (!redis) return async () => {} // single-process deployments still refresh
+  const token = randomUUID()
+  try {
+    const ok = await redis.set(REFRESH_LOCK_KEY, token, 'EX', REFRESH_LOCK_TTL_SEC, 'NX')
+    if (ok !== 'OK') return null
+  } catch {
+    return async () => {}
+  }
+  return async () => {
+    try {
+      // Compare-and-delete so a slow holder cannot release another's lock.
+      await redis.eval(
+        'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end',
+        1,
+        REFRESH_LOCK_KEY,
+        token
+      )
+    } catch {
+      /* lock expires on its own */
+    }
+  }
+}
+
+/** True for errors that mean the grant is gone and the user must reconnect. */
+export function isAuthRefreshError(err: unknown): boolean {
+  const e = err as { response?: { status?: number; data?: { error?: string } } }
+  const status = e?.response?.status
+  const code = e?.response?.data?.error
+  if (code === 'invalid_grant' || code === 'invalid_token' || code === 'invalid_request') return true
+  return status === 401 || status === 403
+}
 
 // Run this on a cron job daily: refreshes tokens expiring within 7 days
 export async function refreshExpiringTokens() {
+  const release = await acquireRefreshLock()
+  if (!release) {
+    console.log('[TokenRefresh] Another instance holds the refresh lock — skipping this run')
+    return { skipped: true as const }
+  }
+  try {
+    return await refreshExpiringTokensLocked()
+  } finally {
+    await release()
+  }
+}
+
+async function refreshExpiringTokensLocked() {
   const sevenDaysFromNow = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
 
   const expiringAccounts = await prisma.socialAccount.findMany({
@@ -35,11 +92,17 @@ export async function refreshExpiringTokens() {
     } catch (err: any) {
       console.error(`[TokenRefresh] Failed for account ${account.id} (${account.platform}):`, safeError(err))
       safeCaptureException(err, { phase: 'token-refresh', platform: account.platform })
-      // Mark as expired so user sees the reconnect prompt
-      await prisma.socialAccount.update({
-        where: { id: account.id },
-        data: { tokenExpiry: new Date(0) },
-      })
+
+      if (isAuthRefreshError(err)) {
+        // Grant revoked / refresh token invalid: only a reconnect fixes it.
+        await prisma.socialAccount.update({
+          where: { id: account.id },
+          data: { isActive: false, tokenExpiry: new Date(0) },
+        })
+        console.warn(`[TokenRefresh] ${account.platform} account ${account.id} needs reconnecting`)
+      }
+      // Transient failures (429, 5xx, network) are left untouched so the next
+      // scheduled run retries them; the account keeps working until expiry.
     }
   }
 }
