@@ -105,3 +105,14 @@ No new owner action is required for the reliability work. External approvals sti
 - **Meta App Review** — `pages_manage_posts`, `pages_show_list`, `instagram_basic`, `instagram_content_publish` (code no longer requests retired scopes, so the dialog can succeed once granted).
 - **LinkedIn Community Management API** — needed for organization-page publishing; personal-profile publishing works with `w_member_social`.
 - **X paid tier / media scope**, **Pinterest Standard**, **Tumblr keys** — as previously reported.
+
+## 2026-12-03 — Actions interruption: no owner action required
+
+Investigated as requested: workflows active, GitHub operational, repo healthy. The
+`actions/runs` **list** endpoint under-reported new pushes while check-runs for the
+same SHAs existed; two `pull_request` runs were `action_required` because the PR
+was opened by `github-actions[bot]` (expected GitHub policy; the mandatory
+contexts were satisfied by push-triggered runs). Recovery was achieved with the
+existing mechanisms (workflow re-registration + normal push). PR #33 merged,
+Release deployed `48b6fb1`, smoke passed. No credential, setting or manual merge
+was needed.
