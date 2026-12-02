@@ -5,6 +5,7 @@ import { safeCaptureException, safeCaptureMessage } from './sentry'
 import './env'  // startup env validation (runs on import)
 import { safeError } from './safe-error'
 import { refreshExpiringTokens } from './token-refresh'
+import { markUncertain } from './publishing-outcome'
 
 // ─── Queue setup ─────────────────────────────────────────────────────────────
 let publishQueue: Bull.Queue | null = null
@@ -210,7 +211,9 @@ export async function reconcileScheduledJobs(): Promise<void> {
             data: {
               status: 'FAILED',
               errorMessage: interrupted
-                ? 'Publish interrupted — the platform may have received this post. Verify manually before retrying.'
+                ? markUncertain(
+                    'Publish interrupted — the platform may have received this post. Verify on the platform before retrying.'
+                  )
                 : 'Publish timed out — container may have restarted',
             },
           })

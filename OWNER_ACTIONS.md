@@ -97,3 +97,11 @@ Live build fingerprint `7123112…` ≠ `master` `999a0f4…` (smoke failed corr
 | Set `METRICS_TOKEN` (or `METRICS_ALLOW_IPS`) | `/api/metrics` returns 404 until a scrape credential exists |
 | Disable Coolify GitHub App auto-deploy | Only after the gated Release deploy is observed green end-to-end; the Release path now works, so this can be a one-time UI toggle |
 | Remove the inert `CRON_ALLOW_LEGACY_QUERY` variable | The application no longer reads it; no owner edit is required |
+
+## 2026-12-03 — Phase 2D notes for the owner
+
+No new owner action is required for the reliability work. External approvals still outstanding (unchanged, no repeat needed):
+
+- **Meta App Review** — `pages_manage_posts`, `pages_show_list`, `instagram_basic`, `instagram_content_publish` (code no longer requests retired scopes, so the dialog can succeed once granted).
+- **LinkedIn Community Management API** — needed for organization-page publishing; personal-profile publishing works with `w_member_social`.
+- **X paid tier / media scope**, **Pinterest Standard**, **Tumblr keys** — as previously reported.
