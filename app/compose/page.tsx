@@ -81,6 +81,11 @@ export default function ComposePage() {
   const [result, setResult] = useState<{ type: 'success' | 'error' | 'partial'; msg: string } | null>(null)
   const [activePreview, setActivePreview] = useState<string>('TWITTER')
   const [uploading, setUploading] = useState(false)
+  const [overrides, setOverrides] = useState<Record<string, string>>({})
+  const [draftId, setDraftId] = useState<string | null>(null)
+  const [autosave, setAutosave] = useState<'idle' | 'saving' | 'saved'>('idle')
+  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string> } | null>(null)
+  const [draftBusy, setDraftBusy] = useState(false)
 
   const readinessIssues = getReadinessIssues({ accounts, selectedAccountIds, mediaUrls, text })
   const publishBlocked = readinessIssues.length > 0
@@ -89,6 +94,59 @@ export default function ComposePage() {
   useEffect(() => {
     if (status === 'unauthenticated') router.push('/login')
   }, [status, router])
+
+  // Load a draft (?draft=) or duplicate an existing post (?duplicate=)
+  useEffect(() => {
+    if (status !== 'authenticated') return
+    const params = new URLSearchParams(window.location.search)
+    const sourceId = params.get('draft') || params.get('duplicate')
+    const isDuplicate = !params.get('draft') && !!params.get('duplicate')
+    if (sourceId) {
+      fetch(`/api/posts/${sourceId}`)
+        .then(r => (r.ok ? r.json() : null))
+        .then(data => {
+          const post = data?.post
+          if (!post) return
+          setText(post.text || '')
+          setMediaUrls(post.mediaUrls || [])
+          setSelectedAccountIds(new Set(post.targets.map((t: any) => t.socialAccountId ?? t.socialAccount?.id)))
+          const ov: Record<string, string> = {}
+          for (const t of post.targets) {
+            const id = t.socialAccountId ?? t.socialAccount?.id
+            if (id && t.content) ov[id] = t.content
+          }
+          setOverrides(ov)
+          if (!isDuplicate) setDraftId(post.id)
+          if (post.scheduledAt) {
+            setScheduledAt(dayKeyInZone(post.scheduledAt))
+            setScheduledTime(new Intl.DateTimeFormat('en-GB', { timeZone: APP_TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(post.scheduledAt)))
+          }
+        })
+        .catch(() => {})
+      return
+    }
+    // Autosave restore prompt (only when not editing a specific draft)
+    try {
+      const raw = localStorage.getItem('postify:composer-autosave')
+      if (raw) {
+        const saved = JSON.parse(raw)
+        if (saved?.text?.trim()) setRestorable({ text: saved.text, mediaUrls: saved.mediaUrls || [], overrides: saved.overrides || {} })
+      }
+    } catch { /* ignore corrupt autosave */ }
+  }, [status])
+
+  // Autosave to localStorage (debounced); survives refresh/crash.
+  useEffect(() => {
+    if (!text.trim()) return
+    const timer = setTimeout(() => {
+      try {
+        setAutosave('saving')
+        localStorage.setItem('postify:composer-autosave', JSON.stringify({ text, mediaUrls, overrides, at: Date.now() }))
+        setAutosave('saved')
+      } catch { /* storage full/blocked */ }
+    }, 700)
+    return () => clearTimeout(timer)
+  }, [text, mediaUrls, overrides])
 
   // Load connected accounts
   useEffect(() => {
@@ -133,17 +191,59 @@ export default function ComposePage() {
 
   const totalSelected = selectedAccountIds.size
 
+  const handleSaveDraft = async () => {
+    if (!text.trim()) { setResult({ type: 'error', msg: 'Write something before saving a draft.' }); return }
+    setDraftBusy(true)
+    try {
+      const body = {
+        text,
+        mediaUrls,
+        targetAccountIds: [...selectedAccountIds],
+        overrides,
+        isDraft: true,
+      }
+      const res = draftId
+        ? await fetch(`/api/posts/${draftId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, overrides }) })
+        : await fetch('/api/posts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) { setResult({ type: 'error', msg: data.error || 'Could not save the draft.' }); return }
+      if (!draftId && data.postId) setDraftId(data.postId)
+      setResult({ type: 'success', msg: 'Draft saved. Find it in History → Drafts.' })
+    } catch {
+      setResult({ type: 'error', msg: 'Could not save the draft.' })
+    } finally {
+      setDraftBusy(false)
+    }
+  }
+
   const handlePublish = async (schedule = false) => {
     if (!text.trim()) { setResult({ type: 'error', msg: 'Please write something first.' }); return }
     if (totalSelected === 0) { setResult({ type: 'error', msg: 'Select at least one account.' }); return }
 
+    for (const accountId of selectedAccountIds) {
+      const value = overrides[accountId]
+      if (!value || !value.trim()) continue
+      const platform = Object.keys(accounts).find(p => (accounts[p] || []).some((a: any) => a.id === accountId))
+      const limit = platform ? PLATFORMS[platform as keyof typeof PLATFORMS]?.charLimit : undefined
+      if (limit && value.length > limit) {
+        setResult({ type: 'error', msg: `${PLATFORMS[platform as keyof typeof PLATFORMS]?.name || platform} customization is ${value.length} characters (limit ${limit}).` })
+        return
+      }
+    }
+
     setPublishing(true)
     setResult(null)
 
+    const cleanedOverrides: Record<string, string> = {}
+    for (const id of selectedAccountIds) {
+      const value = overrides[id]
+      if (value && value.trim()) cleanedOverrides[id] = value.trim()
+    }
     const body: any = {
       text,
       mediaUrls,
       targetAccountIds: [...selectedAccountIds],
+      ...(Object.keys(cleanedOverrides).length > 0 && { overrides: cleanedOverrides }),
     }
 
     if (schedule) {
@@ -260,6 +360,43 @@ export default function ComposePage() {
           )}
         </div>
 
+        {/* Per-destination overrides */}
+        {totalSelected > 0 && (
+          <div style={s.card}>
+            <div style={s.cardLabel}>Per-destination customization (optional)</div>
+            <div style={{ fontSize: 11, color: '#8888a0', marginBottom: 8 }}>
+              Shared text is used unless you write something here for a specific account.
+            </div>
+            {[...selectedAccountIds].map(accountId => {
+              const platform = Object.keys(accounts).find(p => (accounts[p] || []).some((a: any) => a.id === accountId))
+              const account = platform ? (accounts[platform] || []).find((a: any) => a.id === accountId) : null
+              const limit = platform ? PLATFORMS[platform as keyof typeof PLATFORMS]?.charLimit : undefined
+              const value = overrides[accountId] || ''
+              const over = limit ? value.length > limit : false
+              return (
+                <details key={accountId} style={{ marginBottom: 6 }} open={Boolean(value)}>
+                  <summary style={{ cursor: 'pointer', fontSize: 12, color: '#33334d', padding: '4px 0' }}>
+                    {PLATFORMS[platform as keyof typeof PLATFORMS]?.icon || '•'} {account?.name || accountId}
+                    {value ? ' · custom' : ''}
+                  </summary>
+                  <textarea
+                    style={{ ...s.input, minHeight: 64, marginTop: 6, borderColor: over ? '#d94040' : undefined }}
+                    placeholder="Leave empty to use the shared text"
+                    value={value}
+                    onChange={e => setOverrides(prev => ({ ...prev, [accountId]: e.target.value }))}
+                    maxLength={limit ? limit + 500 : undefined}
+                  />
+                  {limit && (
+                    <div style={{ fontSize: 11, color: over ? '#d94040' : '#8888a0' }}>
+                      {value.length}/{limit}
+                    </div>
+                  )}
+                </details>
+              )
+            })}
+          </div>
+        )}
+
         {/* Schedule */}
         <div style={s.card}>
           <div style={s.cardLabel}>Schedule (optional)</div>
@@ -290,6 +427,28 @@ export default function ComposePage() {
           </div>
         )}
 
+        {/* Autosave recovery */}
+        {restorable && (
+          <div style={{ padding: '10px 14px', borderRadius: 10, background: 'rgba(124,110,255,0.08)', border: '1px solid rgba(124,110,255,0.25)', fontSize: 12, color: '#4a3fbf', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span>Recovered an autosaved draft from your last session.</span>
+            <button style={{ ...s.btn, padding: '4px 10px', fontSize: 12 }} onClick={() => {
+              setText(restorable.text)
+              setMediaUrls(restorable.mediaUrls)
+              setOverrides(restorable.overrides)
+              setRestorable(null)
+            }}>Restore</button>
+            <button style={{ ...s.btn, padding: '4px 10px', fontSize: 12 }} onClick={() => {
+              localStorage.removeItem('postify:composer-autosave')
+              setRestorable(null)
+            }}>Discard</button>
+          </div>
+        )}
+        {autosave !== 'idle' && (
+          <div style={{ fontSize: 11, color: '#8888a0' }}>
+            {autosave === 'saving' ? 'Autosaving…' : 'Autosaved locally'}
+          </div>
+        )}
+
         {/* Result banner */}
         {result && (
           <div style={{
@@ -303,7 +462,14 @@ export default function ComposePage() {
         )}
 
         {/* Action buttons */}
-        <div style={{ display: 'flex', gap: 10 }}>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <button
+            style={{ ...s.btn, flex: '0 0 130px', justifyContent: 'center' }}
+            onClick={handleSaveDraft}
+            disabled={draftBusy || publishing}
+          >
+            {draftBusy ? 'Saving…' : '💾 Save draft'}
+          </button>
           <button
             style={{ ...s.btn, flex: 1, justifyContent: 'center', opacity: publishing || publishBlocked ? 0.5 : 1, cursor: publishBlocked ? 'not-allowed' : 'pointer' }}
             onClick={() => handlePublish(true)}

@@ -44,3 +44,5 @@ jobs:
       - run: npx tsx --test --test-force-exit tests/*.test.ts
       - run: npm audit --omit=dev --audit-level=high
       - run: npm run build
+
+# pipeline trigger probe 1796239001

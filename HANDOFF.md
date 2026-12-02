@@ -25,6 +25,19 @@ Update at the end of every session (keep it short).
 
 
 
+
+## Phase 2F.1 — composer completion + mobile UX (2026-12-03)
+
+Delivered:
+- **Per-destination overrides**: `PostTarget.content` (additive migration `20261203000000_target_content_override`), composer editor per selected account, publisher uses override ?? shared text, per-platform limit validation in the UI.
+- **Drafts**: create/edit/reschedule via API (`isDraft`, `PATCH /api/posts/{id}`), DRAFT filter in history, worker refuses to publish drafts (tested).
+- **Autosave**: debounced localStorage snapshot + “Recovered an autosaved draft” restore/discard banner.
+- **Duplicate**: history action → `/compose?duplicate=<id>` pre-fills text, media, accounts and overrides.
+- **Mobile navigation**: sidebar hidden <768 px with a 44 px top bar + drawer; 768–1023 px collapses to an icon rail; main padding reduced on phones.
+- Tests: 80/80 (override publishing, draft guard, time/DST, retry guards, Meta/LinkedIn publishing).
+
+**Not accepted yet (explicit, not silently carried):** templates, first-comment scheduling, per-platform *media* selection, week/day/list calendar, drag-and-drop, CSV bulk import, queue slots, media library, X/LinkedIn/FB video, Threads OAuth, TikTok, YouTube. These are the remaining Phase 2F packages (2F.2–2F.4) and require their own implementation + acceptance runs.
+
 ## Phase 2E — composer, scheduling, calendar, recovery (2026-12-03)
 
 - **Timezone-correct scheduling**: `lib/time.ts` (no dependency) converts workspace wall time → UTC with a two-pass offset that survives DST (verified for HCMC, New York and Berlin). The composer no longer hardcodes `+07:00`; it uses `NEXT_PUBLIC_APP_TZ` (default `Asia/Ho_Chi_Minh`), validates future dates and shows the zone label. `?date=` deep links from the calendar prefill the schedule date.

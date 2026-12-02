@@ -270,3 +270,74 @@ test('concurrent workers publish a target exactly once (claim protection)', { sk
     await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
   }
 })
+
+test('per-destination content override is published instead of the shared text', { skip }, async () => {
+  const { prisma } = await import('../lib/prisma')
+  const { encryptSecret } = await import('../lib/secrets')
+  const { http } = await import('../lib/oauth/http')
+  const { publishPost } = await import('../lib/publisher')
+
+  const sent: any[] = []
+  const original = http.defaults.adapter
+  http.defaults.adapter = (async (config: any) => {
+    sent.push({ url: String(config.url), data: typeof config.data === 'string' ? JSON.parse(config.data) : config.data })
+    return { data: { id: 'fb-override' }, status: 200, headers: {}, config }
+  }) as any
+
+  const user = await prisma.user.create({ data: { email: `override-${Date.now()}@test.invalid` } })
+  try {
+    const acc = await prisma.socialAccount.create({
+      data: {
+        userId: user.id, platform: 'FACEBOOK', accountType: 'PAGE', externalId: 'page-ov',
+        name: 'Page', accessToken: encryptSecret('t'), pageToken: encryptSecret('p'), pageId: 'page-ov',
+      },
+    })
+    const post = await prisma.post.create({
+      data: {
+        userId: user.id, text: 'shared text', mediaUrls: [], mediaTypes: [], status: 'PUBLISHING',
+        targets: { create: [{ socialAccountId: acc.id, content: 'custom for this page' }] },
+      },
+    })
+    await publishPost(post.id)
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].data.message, 'custom for this page')
+  } finally {
+    http.defaults.adapter = original
+    await prisma.post.deleteMany({ where: { userId: user.id } })
+    await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
+  }
+})
+
+test('drafts are storage-only: publishing a draft never calls a provider', { skip }, async () => {
+  const { prisma } = await import('../lib/prisma')
+  const { encryptSecret } = await import('../lib/secrets')
+  const { http } = await import('../lib/oauth/http')
+  const { publishPost } = await import('../lib/publisher')
+
+  let calls = 0
+  const original = http.defaults.adapter
+  http.defaults.adapter = (async () => { calls++; throw new Error('must not publish a draft') }) as any
+
+  const user = await prisma.user.create({ data: { email: `draft-${Date.now()}@test.invalid` } })
+  try {
+    const acc = await prisma.socialAccount.create({
+      data: {
+        userId: user.id, platform: 'TWITTER', accountType: 'PERSONAL', externalId: 'x-draft',
+        name: 'x', accessToken: encryptSecret('ok'),
+      },
+    })
+    const post = await prisma.post.create({
+      data: {
+        userId: user.id, text: 'draft text', mediaUrls: [], mediaTypes: [], status: 'DRAFT',
+        targets: { create: [{ socialAccountId: acc.id }] },
+      },
+    })
+    const result = await publishPost(post.id)
+    assert.equal(calls, 0)
+    assert.equal(result.successCount, 0)
+  } finally {
+    http.defaults.adapter = original
+    await prisma.post.deleteMany({ where: { userId: user.id } })
+    await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
+  }
+})

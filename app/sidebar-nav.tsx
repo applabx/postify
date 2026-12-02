@@ -1,5 +1,6 @@
 'use client'
 
+import { useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { signOut, useSession } from 'next-auth/react'
@@ -22,9 +23,43 @@ export default function SidebarNav() {
   ]
 
   const isReviewer = session?.user?.role === 'REVIEWER'
+  const [drawerOpen, setDrawerOpen] = useState(false)
 
   return (
-    <aside style={{
+    <>
+    {/* Mobile: compact top bar + drawer (desktop layout unchanged) */}
+    <div className="mobile-topbar">
+      <button aria-label="Open navigation" onClick={() => setDrawerOpen(true)}>☰</button>
+      <strong style={{ fontSize: 14, color: '#1c1c2e' }}>Postify</strong>
+    </div>
+    {drawerOpen && (
+      <>
+        <div className="mobile-drawer-backdrop" onClick={() => setDrawerOpen(false)} />
+        <nav className="mobile-drawer" aria-label="Mobile navigation">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 6px 12px' }}>
+            <strong style={{ fontSize: 15 }}>Postify</strong>
+            <button aria-label="Close navigation" onClick={() => setDrawerOpen(false)} style={{ minWidth: 44, minHeight: 44, border: '1px solid #e2e2ec', borderRadius: 10, background: '#fff' }}>✕</button>
+          </div>
+          {navItems.map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              onClick={() => setDrawerOpen(false)}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 10, minHeight: 44,
+                padding: '10px 12px', borderRadius: 8, textDecoration: 'none',
+                color: pathname.startsWith(item.href) ? '#5a4fd8' : '#33334d',
+                background: pathname.startsWith(item.href) ? '#f3f1ff' : 'transparent',
+                fontSize: 14,
+              }}
+            >
+              <span>{item.icon}</span><span>{item.label}</span>
+            </Link>
+          ))}
+        </nav>
+      </>
+    )}
+    <aside className="app-sidebar" style={{
       width: 200, minWidth: 200, background: '#ffffff',
       borderRight: '1px solid rgba(0,0,0,0.08)',
       display: 'flex', flexDirection: 'column',
@@ -108,5 +143,6 @@ export default function SidebarNav() {
         </button>
       </div>
     </aside>
+    </>
   )
 }

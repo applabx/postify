@@ -132,6 +132,8 @@ model PostTarget {
   socialAccount   SocialAccount @relation(fields: [socialAccountId], references: [id])
 
   status          TargetStatus  @default(PENDING)
+  // Per-destination content override; falls back to Post.text when null.
+  content         String?
   externalPostId  String?       // ID returned by the platform after posting
   errorMessage    String?
   publishedAt     DateTime?

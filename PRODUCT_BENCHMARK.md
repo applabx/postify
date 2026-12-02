@@ -14,7 +14,7 @@ Legend: ✅ implemented · 🟡 partial · ❌ missing · 🧪 covered by mocked
 | Multi-account per platform | ✅ (profiles hold many accounts) | ✅ accounts page groups by platform | ✅ |
 | Multi-platform selection in composer | ✅ | ✅ per-account checkboxes + select-all | ✅ 🚀 |
 | Shared content across targets | ✅ | ✅ | ✅ 🚀 |
-| Per-platform content override | ✅ `customContent` | ❌ | Phase 2F |
+| Per-platform content override | ✅ `customContent` | ✅ per-account override editor + publisher uses it | ✅ 🧪 |
 | Character limits per platform | ✅ | ✅ live counters | ✅ 🚀 |
 | Text / link publishing | ✅ | ✅ all connected platforms | ✅ 🚀 |
 | Image publishing | ✅ | ✅ FB, IG, LinkedIn, Bluesky, Pinterest, Tumblr | ✅ 🚀 (mocked provider acceptance for LinkedIn/Meta) |
@@ -22,12 +22,13 @@ Legend: ✅ implemented · 🟡 partial · ❌ missing · 🧪 covered by mocked
 | Video publishing | ✅ | 🟡 IG video path only | Phase 2F |
 | Media upload progress | ✅ presigned uploads | 🟡 Cloudinary proxy, no progress bar | Phase 2F |
 | Platform previews | ✅ | ✅ live preview per platform | ✅ |
-| Drafts | ✅ `isDraft` | 🟡 enum exists, no UI/API flow | Phase 2F |
-| Autosave / templates / duplicate | ❌ (API) / ✅? / ✅ | ❌ | Phase 2F |
+| Drafts | ✅ `isDraft` | ✅ create/edit/delete (API + UI), never published by the worker | ✅ 🧪 |
+| Autosave / templates / duplicate | ❌ / ✅ / ✅ | 🟡 local autosave + recovery + duplicate ✅; templates ❌ | 🟡 |
 | Publish now | ✅ | ✅ | ✅ 🚀 |
 | Schedule for later | ✅ (`scheduledFor`, timezone) | ✅ UTC instants + workspace-timezone UI (DST tested) | ✅ 🚀 |
 | Queue / next slot | ✅ | 🟡 scheduled list, no slot engine | Phase 2F |
 | Calendar (month/week/day/list) | ✅ (hosted UI) | 🟡 month view + filters + day panel; no week/day | 🟡 |
+| Mobile navigation | ✅ | ✅ top bar + drawer <768px, icon rail 768–1023px, 44px targets | ✅ 🧪 |
 | Calendar filters (status/platform) | ✅ | ✅ now (status + platform) | ✅ |
 | Drag-and-drop rescheduling | ✅ | ❌ (safe alternative: edit + reschedule) | Phase 2F |
 | Bulk CSV import | ✅ `POST /v1/posts/bulk-upload` | ❌ | Phase 2F |
