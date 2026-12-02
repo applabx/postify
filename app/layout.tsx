@@ -13,7 +13,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en">
       <body style={{ margin: 0, background: '#f5f5f8' }}>
         <AppProviders>
-          <div style={{ display: 'flex', minHeight: '100vh' }}>
+          <div className="app-shell" style={{ display: 'flex', minHeight: '100vh' }}>
             <SidebarNav />
             <main style={{ flex: 1, overflow: 'auto' }}>{children}</main>
           </div>

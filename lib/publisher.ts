@@ -44,6 +44,11 @@ export async function publishPost(postId: string): Promise<PublishResult> {
   })
 
   if (!post) throw new Error(`Post ${postId} not found`)
+  if (post.status === 'DRAFT') {
+    // Drafts are storage-only; publishing must be an explicit user action that
+    // first transitions them to SCHEDULED/PUBLISHING.
+    return { postId, successCount: 0, failCount: 0, totalTargets: post.targets.length }
+  }
 
   // Mark post as publishing
   await prisma.post.update({
@@ -80,7 +85,9 @@ export async function publishPost(postId: string): Promise<PublishResult> {
         return { skipped: true, targetId: target.id }
       }
       try {
-        const externalId = await publishToTarget(post.text, post.mediaUrls, post.mediaTypes, target)
+        // Per-destination override wins; shared text otherwise.
+        const targetText = (target.content && target.content.trim()) || post.text
+        const externalId = await publishToTarget(targetText, post.mediaUrls, post.mediaTypes, target)
         await prisma.postTarget.update({
           where: { id: target.id },
           data: { status: 'SUCCESS', externalPostId: externalId, publishedAt: new Date() },

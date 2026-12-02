@@ -33,7 +33,11 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [x] Phase 2D: uncertain-outcome state, token-refresh lock + reconnect on invalid grants, capability matrix
 - [ ] Phase 2D gaps: X media upload, Threads OAuth flow, TikTok/YouTube, Instagram live validation
 - [x] Phase 2E: timezone-correct scheduling, calendar view + range API, guarded retry endpoint, Zernio benchmark
-- [ ] Phase 2F: composer overrides/drafts/templates, week/day calendar + drag-drop, CSV bulk import, queue slots, media/video (X, FB, LinkedIn), TikTok/YouTube
+- [x] Phase 2F.1: per-destination overrides, drafts (create/edit/delete), autosave+recovery, duplicate, mobile drawer navigation
+- [ ] Phase 2F.1 remainder: templates, first-comment scheduling, per-platform media selection
+- [ ] Phase 2F.2: week/day/list calendar, drag-and-drop, scalable counts, per-user timezone prefs, queue slots, CSV bulk import
+- [ ] Phase 2F.3: media library (upload progress, metadata, MIME/signature validation, lifecycle), X media, FB/LinkedIn multi-image+video, Threads OAuth, IG Reels verification
+- [ ] Phase 2F.4: TikTok Content Posting API, YouTube resumable upload + channel OAuth (BlogReel synergy)
 - [ ] Phase 2C live validation once Meta App Review grants pages/Instagram permissions
 - [ ] Set `METRICS_TOKEN` (or `METRICS_ALLOW_IPS`) in Coolify before the metrics endpoint is scraped
 - [x] Pre-merge container build + Trivy scan workflow (Phase 2A.1)

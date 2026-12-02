@@ -96,7 +96,7 @@ export default function HistoryPage() {
       timeZone: 'Asia/Ho_Chi_Minh',
     })
 
-  const filters = ['ALL', 'PUBLISHED', 'PARTIAL', 'FAILED', 'SCHEDULED']
+  const filters = ['ALL', 'DRAFT', 'SCHEDULED', 'PUBLISHED', 'PARTIAL', 'FAILED']
 
   return (
     <div style={s.page}>
@@ -174,6 +174,13 @@ export default function HistoryPage() {
                           {retrying === post.id ? 'Retrying…' : 'Retry failed destinations'}
                         </button>
                       )}
+                      <a
+                        href={`/compose?duplicate=${post.id}`}
+                        onClick={(e) => e.stopPropagation()}
+                        style={{ display: 'inline-block', marginTop: 6, marginLeft: 6, fontSize: 11, padding: '4px 10px', borderRadius: 6, border: '1px solid #dcdce6', background: '#fff', color: '#33334d', textDecoration: 'none' }}
+                      >
+                        Duplicate
+                      </a>
                       {retryMsg && <div style={{ fontSize: 11, color: '#666680', marginTop: 4 }}>{retryMsg}</div>}
                     </div>
 

@@ -15,6 +15,10 @@ const CreatePostSchema = z.object({
   mediaUrls: z.array(z.string().url()).max(10).default([]),
   targetAccountIds: z.array(z.string()).min(1),
   scheduledAt: z.string().datetime().optional(), // ISO string if scheduling
+  // Per-destination overrides: accountId -> text
+  overrides: z.record(z.string(), z.string().max(63206)).optional(),
+  // Drafts are stored but never published or scheduled.
+  isDraft: z.boolean().optional(),
 })
 
 const ListPostsQuery = z.object({
@@ -62,7 +66,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: formatValidationError(details), details }, { status: 400 })
   }
 
-  const { text, mediaUrls, targetAccountIds, scheduledAt } = parsed.data
+  const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, isDraft } = parsed.data
 
   // SSRF guard: media URLs are fetched server-side at publish time
   // (Bluesky), so only public HTTPS URLs may be accepted. Layer 1: syntax.
@@ -109,16 +113,22 @@ export async function POST(req: NextRequest) {
       text,
       mediaUrls,
       mediaTypes: mediaUrls.map(detectMediaType),
-      status: scheduledAt ? 'SCHEDULED' : 'PUBLISHING',
+      status: isDraft ? 'DRAFT' : scheduledAt ? 'SCHEDULED' : 'PUBLISHING',
       scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
       targets: {
         create: targetAccountIds.map(accountId => ({
           socialAccountId: accountId,
           status: 'PENDING',
+          content: overrides?.[accountId]?.trim() ? overrides[accountId] : null,
         })),
       },
     },
   })
+
+  // ─── Draft ────────────────────────────────────────────────────────────────
+  if (isDraft) {
+    return NextResponse.json({ postId: post.id, status: 'draft' })
+  }
 
   // ─── Scheduled post ───────────────────────────────────────────────────────
   if (scheduledAt) {
