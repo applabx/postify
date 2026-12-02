@@ -26,7 +26,10 @@ export const SOURCE_FILES = [
   'middleware.ts',
   'proxy.ts',
   'instrumentation.ts',
-  'Dockerfile',
+  // NOTE: the Dockerfile is intentionally excluded. Coolify rewrites/injects
+  // directives into the build recipe it feeds to Docker, so its content inside
+  // the image legitimately differs from the repository copy. Build-recipe
+  // changes are covered by the release container scan and the OCI labels.
   'docker-entrypoint.sh',
   'start.sh',
   'eslint.config.mjs',
