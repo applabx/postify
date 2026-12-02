@@ -34,7 +34,8 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [ ] Phase 2D gaps: X media upload, Threads OAuth flow, TikTok/YouTube, Instagram live validation
 - [x] Phase 2E: timezone-correct scheduling, calendar view + range API, guarded retry endpoint, Zernio benchmark
 - [x] Phase 2F.1: per-destination overrides, drafts (create/edit/delete), autosave+recovery, duplicate, mobile drawer navigation
-- [ ] Phase 2F.1 remainder: templates, first-comment scheduling, per-platform media selection
+- [ ] Phase 2F.1 remainder: templates, first-comment scheduling, per-platform media selection, draft deletion
+- [x] 2F.1-R pipeline recovery verified (PR #33 auto-merged, master 48b6fb1 deployed, smoke PASS)
 - [ ] Phase 2F.2: week/day/list calendar, drag-and-drop, scalable counts, per-user timezone prefs, queue slots, CSV bulk import
 - [ ] Phase 2F.3: media library (upload progress, metadata, MIME/signature validation, lifecycle), X media, FB/LinkedIn multi-image+video, Threads OAuth, IG Reels verification
 - [ ] Phase 2F.4: TikTok Content Posting API, YouTube resumable upload + channel OAuth (BlogReel synergy)

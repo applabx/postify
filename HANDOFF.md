@@ -26,6 +26,22 @@ Update at the end of every session (keep it short).
 
 
 
+
+## Phase 2F.1-R — pipeline recovery and composer acceptance (2026-12-03)
+
+**Pipeline recovery (evidence):**
+- All workflows `active`; GitHub status operational; repo public, not archived/disabled; `actions/permissions` endpoints return 401 (not readable without a token).
+- The **actions-runs list API under-reported** new pushes (`total_count=0` for the branch and SHAs) while `/commits/{sha}/check-runs` for the same head showed CI, Container Scan, Verify Coolify Access and Auto Merge executing — so "no runs" was a listing artefact, not suppressed execution.
+- Two `pull_request` runs on the bot-created PR were `action_required` (GitHub requires approval for runs triggered by `github-actions[bot]` PR events). Harmless: the required contexts (`build`, `build-scan`) were satisfied by the push-triggered runs.
+- Recovery action: re-registering the workflow files (touch `ci.yml`) plus a fresh push produced a full green run set. **PR #33 was created and merged automatically → `master` `48b6fb1`; Release → Coolify deployed it; smoke gate PASS (fingerprint `6561b168…`).**
+- Cleanup: diagnostic branches `phase-2fr-diag` / `phase-2fr/with-slash` deleted; their PRs #34/#35 auto-closed; no duplicate merges or deployments.
+
+**2F.1 acceptance evidence:**
+- Authenticated multi-width E2E (local production build, isolated DB): 320/375/390/430 px show the mobile top bar, hide the sidebar, open a 6-link drawer, no horizontal overflow and no page errors; 768/1024/1440 px show the sidebar and no top bar. `/calendar` 200 at every width.
+- 80/80 tests, build OK, migration applied on dev+test DBs; production `48b6fb1`, db/redis/queue/worker healthy.
+
+**Still outstanding for 2F.1 (explicit):** saved content templates, per-platform media selection, first-comment scheduling (FB/LinkedIn where supported), draft deletion UI/API, and per-platform preview polish beyond shared-text previews.
+
 ## Phase 2F.1 — composer completion + mobile UX (2026-12-03)
 
 Delivered:
