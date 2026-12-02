@@ -236,6 +236,66 @@ test('LinkedIn publish: 201 without a post id is treated as a failed, ambiguous 
   }
 })
 
+test('LinkedIn publish: 5xx and timeouts are ambiguous — no retry, clear failure', { skip }, async () => {
+  const { prisma } = await import('../lib/prisma')
+  const { encryptSecret } = await import('../lib/secrets')
+  const { http } = await import('../lib/oauth/http')
+  const { publishPost } = await import('../lib/publisher')
+
+  const user = await prisma.user.create({ data: { email: `li-ambiguous5xx-${Date.now()}@test.invalid` } })
+  const originalAdapter = http.defaults.adapter
+  try {
+    const mk = (ext: string) =>
+      prisma.socialAccount.create({
+        data: {
+          userId: user.id, platform: 'LINKEDIN', accountType: 'PERSONAL', externalId: ext,
+          name: ext, accessToken: encryptSecret('t-' + ext),
+          tokenExpiry: new Date(Date.now() + 86_400_000),
+        },
+      })
+
+    // 5xx: the post may have been created — must NOT be retried
+    let attempts5xx = 0
+    http.defaults.adapter = (async () => { attempts5xx++; throw axiosErr(503, {}) }) as any
+    const acc5xx = await mk('server-error')
+    const post5xx = await prisma.post.create({
+      data: {
+        userId: user.id, text: '503', mediaUrls: [], mediaTypes: [], status: 'PUBLISHING',
+        targets: { create: [{ socialAccountId: acc5xx.id }] },
+      },
+    })
+    const r = await publishPost(post5xx.id)
+    assert.equal(r.failCount, 1)
+    assert.equal(attempts5xx, 1, '5xx on create must not be retried')
+    const t = await prisma.postTarget.findFirst({ where: { postId: post5xx.id } })
+    assert.equal(t?.status, 'FAILED')
+    assert.match(String(t?.errorMessage), /outcome unknown/i)
+
+    // Timeout / no response: same ambiguity
+    let attemptsTimeout = 0
+    http.defaults.adapter = (async () => {
+      attemptsTimeout++
+      const err = new Error('timeout of 30000ms exceeded') as Error & { code?: string }
+      err.code = 'ECONNABORTED'
+      throw err
+    }) as any
+    const accTimeout = await mk('timeout')
+    const postTimeout = await prisma.post.create({
+      data: {
+        userId: user.id, text: 'timeout', mediaUrls: [], mediaTypes: [], status: 'PUBLISHING',
+        targets: { create: [{ socialAccountId: accTimeout.id }] },
+      },
+    })
+    const r2 = await publishPost(postTimeout.id)
+    assert.equal(r2.failCount, 1)
+    assert.equal(attemptsTimeout, 1, 'timeout on create must not be retried')
+  } finally {
+    http.defaults.adapter = originalAdapter
+    await prisma.post.deleteMany({ where: { userId: user.id } })
+    await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
+  }
+})
+
 test('LinkedIn publish: expired token fails fast without calling the API', { skip }, async () => {
   const { prisma } = await import('../lib/prisma')
   const { encryptSecret } = await import('../lib/secrets')

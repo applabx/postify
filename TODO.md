@@ -22,7 +22,10 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [ ] **Owner:** add `COOLIFY_API_KEY` (read+deploy) so the Release workflow performs deploys; only then disable Coolify's GitHub App auto-deploy
 - [ ] Stale-code fingerprint guard: merge `phase-2b/linkedin-publishing` (contains `phase-2a2/build-fingerprint`)
 - [x] Phase 2B: LinkedIn personal-profile publishing (text + image, retries, expiry, ambiguous outcomes)
+- [x] LinkedIn retry safety (429-only retry, ambiguous 5xx/timeout marked for manual verification)
+- [x] In-app daily token refresh via Bull (no external cron needed)
 - [ ] Phase 2B follow-up: organization-page publishing once LinkedIn Community Management API is approved
+- [ ] Phase 2C: Facebook/Instagram end-to-end validation against a reviewed Meta app (scopes fixed, Graph version configurable)
 - [ ] Set `METRICS_TOKEN` (or `METRICS_ALLOW_IPS`) in Coolify before the metrics endpoint is scraped
 - [x] Pre-merge container build + Trivy scan workflow (Phase 2A.1)
 - [x] Digest gate: `DEPLOY_MODE=source|digest` + build-time SHA stale guard (Phase 2A.1)

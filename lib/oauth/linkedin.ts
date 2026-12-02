@@ -229,7 +229,15 @@ export function isLinkedInRetryable(err: unknown): boolean {
 
 export async function withLinkedInRetry<T>(
   fn: () => Promise<T>,
-  { attempts = 3, baseDelayMs = 400 }: { attempts?: number; baseDelayMs?: number } = {}
+  {
+    attempts = 3,
+    baseDelayMs = 400,
+    retryIf = isLinkedInRetryable,
+  }: {
+    attempts?: number
+    baseDelayMs?: number
+    retryIf?: (err: unknown) => boolean
+  } = {}
 ): Promise<T> {
   let lastError: unknown
   for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -237,7 +245,7 @@ export async function withLinkedInRetry<T>(
       return await fn()
     } catch (err) {
       lastError = err
-      if (attempt === attempts || !isLinkedInRetryable(err)) throw err
+      if (attempt === attempts || !retryIf(err)) throw err
       const retryAfter = Number(
         (err as { response?: { headers?: Record<string, string> } })?.response?.headers?.['retry-after']
       )
@@ -248,6 +256,27 @@ export async function withLinkedInRetry<T>(
     }
   }
   throw lastError
+}
+
+/**
+ * The request may or may not have created a post (5xx or no response at all).
+ * Retrying it can double-publish, so the publisher marks the target FAILED and
+ * asks a human to verify on LinkedIn before re-queueing.
+ */
+export class LinkedInAmbiguousError extends Error {
+  readonly ambiguous = true
+  constructor(message: string) {
+    super(message)
+    this.name = 'LinkedInAmbiguousError'
+  }
+}
+
+function isAmbiguousPublishFailure(err: unknown): boolean {
+  const e = err as { response?: { status?: number }; code?: string }
+  const status = e?.response?.status
+  if (typeof status === 'number') return status >= 500
+  // No response: timeout, connection reset, DNS — the server may have accepted it.
+  return !!e && !e.response
 }
 
 export interface LinkedInImageUpload {
@@ -323,11 +352,26 @@ export async function postToLinkedInMember(params: {
     body.content = { media: { id: params.imageUrn } }
   }
 
-  const res = await withLinkedInRetry(() =>
-    http.post(`${LINKEDIN_REST}/posts`, body, {
-      headers: linkedInRestHeaders(params.accessToken, { 'Content-Type': 'application/json' }),
-    })
-  )
+  let res
+  try {
+    // Only 429 is safe to retry: it means the request was rejected before any
+    // post existed. 5xx / timeouts are ambiguous (the post may already exist).
+    res = await withLinkedInRetry(
+      () =>
+        http.post(`${LINKEDIN_REST}/posts`, body, {
+          headers: linkedInRestHeaders(params.accessToken, { 'Content-Type': 'application/json' }),
+        }),
+      { retryIf: (err) => (err as { response?: { status?: number } })?.response?.status === 429 }
+    )
+  } catch (err) {
+    if (isAmbiguousPublishFailure(err)) {
+      const detail = (err as { message?: string })?.message || 'no response'
+      throw new LinkedInAmbiguousError(
+        `LinkedIn publish outcome unknown (${detail}) — verify on LinkedIn before retrying to avoid a duplicate`
+      )
+    }
+    throw err
+  }
 
   const id =
     (res.headers?.['x-restli-id'] as string | undefined) ||

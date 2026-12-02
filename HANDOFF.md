@@ -20,6 +20,16 @@ Update at the end of every session (keep it short).
 
 
 
+
+## Phase 2A-R completion + 2B retry safety + 2C start (2026-12-02, later session)
+
+- **`COOLIFY_API_KEY` proven.** New workflow `.github/workflows/verify-coolify-access.yml` checks presence, Coolify reachability, application UUID readability and deploy ability with a non-destructive probe (deploy against a non-existent uuid → 404 = authorised). Run 46847585564: all steps green, value never printed. The earlier `deploy-coolify` skip happened because the secret was empty at that run's time.
+- **Token refresh now in-app.** Coolify Scheduled Tasks are empty and no host cron exists, so tokens were never refreshed. `lib/scheduler.ts` registers a Bull repeatable job `token-refresh` (`0 3 * * *`) processed in-process via `refreshExpiringTokens()`; verified locally (registered and cleaned up). `CRON_ALLOW_LEGACY_QUERY` is therefore unnecessary and can be removed.
+- **LinkedIn retry safety.** Post creation retries only on 429 (request rejected before a post exists). 5xx/timeouts are ambiguous: no retry, target marked FAILED with "outcome unknown — verify on LinkedIn before retrying". Image init/upload keep full retries (idempotent). Tests: 7 LinkedIn cases incl. 5xx, timeout, 429, 401, expired token, ambiguous 201.
+- **Phase 2C started — Meta:** OAuth no longer requests retired Groups scopes or Threads scopes (both made the whole dialog fail), the callback no longer calls the removed `/me/groups` API, and the Graph version is configurable (`META_GRAPH_VERSION`, default `v23.0` instead of the sunset v19.0).
+- **Metrics** protected (token / ADMIN / IP allowlist; 404 when unconfigured).
+- Branch `phase-2b/linkedin-publishing` (head includes `phase-2a2/build-fingerprint`) is ready to merge; see `OWNER_ACTIONS.md`.
+
 ## Phase 2A-R + Phase 2B (2026-12-02)
 
 ### 2A-R
