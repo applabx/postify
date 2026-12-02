@@ -22,6 +22,15 @@ Update at the end of every session (keep it short).
 
 
 
+
+## Pipeline certified + fingerprint resolved (2026-12-02, final)
+
+- **Autonomous pipeline works end to end**: push to a `phase-*` branch → CI + Container Scan on that SHA → Auto Merge creates the PR, enables native auto-merge, merges, dispatches CI for the merge commit and then Release → Coolify deploy → smoke. Evidence: PRs #27/#28 auto-created and merged; `master` `79ad9b3`; production serves exactly that commit.
+- **Fingerprint root cause**: per-file digests showed every source/config/dependency file identical between checkout and image **except `Dockerfile`** — Coolify injects directives into the build recipe it hands to Docker. The fingerprint now excludes the Dockerfile (128 files; recipe changes are covered by the release container scan + OCI labels). Live == expected, smoke gate PASSES; the gate was never weakened for anything else.
+- **Cron**: legacy `?secret=` support deleted from the application; `CRON_ALLOW_LEGACY_QUERY` is inert (no owner edit needed). Daily refresh runs in-process via a Bull repeatable job (`0 3 * * *`, container TZ = UTC); verified *execution* (handler ran, `refreshExpiringTokens()` called, `jobId` dedupe collapses duplicates).
+- **Publishing safety**: LinkedIn retries only on 429; 5xx/timeouts are ambiguous → FAILED with an explicit “verify before retrying” message. Concurrent `publishPost` calls call the provider exactly once (claim protection test).
+- **Phase 2C**: Facebook page text + single-image publishing and Instagram container→publish are covered by mocked integration tests; provider 403s surface as FAILED with status; Meta scopes no longer include the retired Groups/Threads permissions and the Graph version is configurable (`v23.0`).
+
 ## Autonomous pipeline (2026-12-02, later session)
 
 - **Implemented** `.github/workflows/auto-merge.yml` + `scripts/auto-merge-*.py`: wait for `build`/`build-scan` on the pushed SHA → create/reuse one PR per `phase-*` branch → GitHub native auto-merge → after merge dispatch CI for the merge commit (GITHUB_TOKEN merges raise no push event) and then Release when it has no run. Restricted to `applabx/postify` and `phase-*`; branch protection untouched.
