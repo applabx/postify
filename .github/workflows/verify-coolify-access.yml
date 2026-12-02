@@ -1,0 +1,79 @@
+name: Verify Coolify Access
+
+# Non-destructive verification of the COOLIFY_API_KEY secret: proves presence,
+# reachability, application UUID and token abilities WITHOUT printing the secret.
+# Never echoes the token, headers or response bodies that could contain it.
+
+on:
+  push:
+    branches: ['phase-**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      COOLIFY_URL: ${{ vars.COOLIFY_URL || 'https://coolify.applabx.com' }}
+      COOLIFY_APP_UUID: ${{ vars.COOLIFY_APP_UUID || 'eehzi4dz98bay175wko3wqut' }}
+      COOLIFY_API_KEY: ${{ secrets.COOLIFY_API_KEY }}
+    steps:
+      - name: Secret presence (no value)
+        run: |
+          if [ -z "${COOLIFY_API_KEY}" ]; then
+            echo "::error::COOLIFY_API_KEY is empty at workflow scope (push event)"
+            exit 1
+          fi
+          echo "COOLIFY_API_KEY present: yes (length ${#COOLIFY_API_KEY}, value never printed)"
+
+      - name: Coolify reachability
+        run: |
+          set -o pipefail
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$COOLIFY_URL/api/v1/health")
+          echo "GET /api/v1/health -> $code"
+          [ "$code" = "200" ] || { echo "::error::Coolify is not reachable"; exit 1; }
+
+      - name: Application UUID resolves with this token (read ability)
+        run: |
+          set -o pipefail
+          code=$(curl -s -o /tmp/app.json -w '%{http_code}' --max-time 20 \
+            -H "Authorization: Bearer $COOLIFY_API_KEY" \
+            -H 'Accept: application/json' \
+            "$COOLIFY_URL/api/v1/applications/$COOLIFY_APP_UUID")
+          echo "GET /api/v1/applications/$COOLIFY_APP_UUID -> $code"
+          if [ "$code" = "200" ]; then
+            python3 -c "import json; a=json.load(open('/tmp/app.json')); print('application name:', a.get('name')); print('build pack:', a.get('build_pack')); print('fqdn:', a.get('fqdn')); print('git branch:', a.get('git_branch'))"
+          elif [ "$code" = "401" ] || [ "$code" = "403" ]; then
+            echo "::error::token rejected (401/403) — wrong token or missing read ability"; exit 1
+          elif [ "$code" = "404" ]; then
+            echo "::error::application UUID not found — check COOLIFY_APP_UUID"; exit 1
+          else
+            echo "::error::unexpected status $code"; exit 1
+          fi
+
+      - name: Token has deploy ability (non-destructive probe)
+        run: |
+          # Deploying to a non-existent UUID: 404 means the request passed the
+          # ability check, 401/403 means the token cannot deploy. Nothing is deployed.
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST \
+            -H "Authorization: Bearer $COOLIFY_API_KEY" \
+            -H 'Content-Type: application/json' \
+            -d '{}' \
+            "$COOLIFY_URL/api/v1/deploy?uuid=does-not-exist-verification-probe")
+          echo "POST /api/v1/deploy?uuid=<probe> -> $code"
+          case "$code" in
+            404) echo "deploy ability: present (request passed authorization)";;
+            401|403) echo "::error::token lacks deploy ability ($code)"; exit 1;;
+            *) echo "::warning::unexpected status $code — inspect manually";;
+          esac
+
+      - name: Summary
+        run: |
+          echo "### Coolify access verified" >> "$GITHUB_STEP_SUMMARY"
+          echo "- secret present (value not shown)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- endpoint reachable" >> "$GITHUB_STEP_SUMMARY"
+          echo "- application UUID readable" >> "$GITHUB_STEP_SUMMARY"
+          echo "- deploy ability probed non-destructively" >> "$GITHUB_STEP_SUMMARY"
