@@ -1,0 +1,113 @@
+name: Auto Merge
+
+# Autonomous merge pipeline for authorised coding-agent branches.
+#
+# A push to a `phase-*` branch (made with the repo deploy key) raises a normal
+# push event, so CI and Container Scan run on that exact SHA. This workflow:
+#   1. waits for the mandatory checks (`build`, `build-scan`) on that SHA;
+#   2. creates — or reuses — exactly one pull request for the branch;
+#   3. enables GitHub native auto-merge (merge commit);
+#   4. falls back to the merge API only when native auto-merge is unavailable;
+#   5. guarantees a Release workflow run for the merge commit (merges made with
+#      GITHUB_TOKEN raise no push event, so it is dispatched when absent).
+#
+# Safety: only applabx/postify, only `phase-*` branches, required checks must be
+# green on the exact head SHA, branch protection is never bypassed, nothing is
+# force-pushed, one PR per branch, one run per branch (concurrency group).
+on:
+  push:
+    branches: ['phase-**']
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Existing phase-* branch to merge'
+        required: false
+
+concurrency:
+  group: auto-merge-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+  actions: write
+
+jobs:
+  auto-merge:
+    if: github.repository == 'applabx/postify' && startsWith(github.ref_name, 'phase-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      GITHUB_API_URL: ${{ github.api_url }}
+      REPO: ${{ github.repository }}
+      BRANCH: ${{ github.ref_name }}
+      SHA: ${{ github.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Wait for mandatory checks on the pushed SHA
+        run: python3 scripts/auto-merge-wait-checks.py
+
+      - name: Create or reuse the pull request
+        run: python3 scripts/auto-merge-open-pr.py
+
+      - name: Enable GitHub native auto-merge
+        id: automerge
+        run: |
+          if [ "$HEAD_SHA" != "$SHA" ]; then
+            echo "::error::PR head ($HEAD_SHA) is not the checked SHA ($SHA) — a newer push must run this workflow"
+            exit 1
+          fi
+          payload=$(python3 -c "import json,os;print(json.dumps({'query':'mutation{enablePullRequestAutoMerge(input:{pullRequestId:\\\"%s\\\",mergeMethod:MERGE}){pullRequest{number}}}' % os.environ['PR_NODE']}))")
+          status=$(curl -s -o /tmp/am.json -w '%{http_code}' --max-time 25 \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H 'Content-Type: application/json' \
+            -X POST "$GITHUB_API_URL/graphql" -d "$payload")
+          echo "auto-merge mutation -> $status"
+          if [ "$status" = "200" ] && ! grep -q '"errors"' /tmp/am.json; then
+            echo "native auto-merge enabled on PR #$PR_NUMBER"
+            echo "native=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::native auto-merge unavailable (repository setting) — using the merge API after checks"
+            head -c 300 /tmp/am.json || true
+            echo "native=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Wait for native auto-merge to complete
+        if: steps.automerge.outputs.native == 'true'
+        run: |
+          deadline=$((SECONDS + 1800))
+          while [ $SECONDS -lt $deadline ]; do
+            state=$(curl -s --max-time 20 -H "Authorization: Bearer $GITHUB_TOKEN" \
+              "$GITHUB_API_URL/repos/$REPO/pulls/$PR_NUMBER")
+            merged=$(printf '%s' "$state" | python3 -c "import json,sys;print(json.load(sys.stdin).get('merged'))")
+            if [ "$merged" = "True" ]; then echo "PR #$PR_NUMBER merged by auto-merge"; exit 0; fi
+            echo "waiting for auto-merge…"
+            sleep 20
+          done
+          echo "::error::auto-merge did not complete within 30 minutes"
+          exit 1
+
+      - name: Fallback merge (only when native auto-merge is unavailable)
+        if: steps.automerge.outputs.native != 'true'
+        run: |
+          code=$(curl -s -o /tmp/merge.json -w '%{http_code}' --max-time 30 \
+            -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Content-Type: application/json' \
+            -X PUT "$GITHUB_API_URL/repos/$REPO/pulls/$PR_NUMBER/merge" \
+            -d "{\"merge_method\":\"merge\",\"sha\":\"$SHA\"}")
+          echo "merge -> $code"
+          if [ "$code" != "200" ]; then head -c 400 /tmp/merge.json; exit 1; fi
+
+      - name: Ensure CI and Release run for the merge commit
+        run: python3 scripts/auto-merge-post-merge.py
+
+      - name: Summary
+        run: |
+          echo "### Automated release" >> "$GITHUB_STEP_SUMMARY"
+          echo "- branch: $BRANCH" >> "$GITHUB_STEP_SUMMARY"
+          echo "- PR: #$PR_NUMBER" >> "$GITHUB_STEP_SUMMARY"
+          echo "- head SHA: $SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "- native auto-merge: ${{ steps.automerge.outputs.native }}" >> "$GITHUB_STEP_SUMMARY"
