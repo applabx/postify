@@ -65,12 +65,14 @@ export async function GET() {
             fileCount?: number
             mode?: string
             groups?: Record<string, string>
+            rootFiles?: Record<string, string>
           }
           return {
             buildFingerprint: parsed.fingerprint ?? null,
             buildFingerprintFiles: parsed.fileCount ?? null,
             buildFingerprintMode: parsed.mode ?? null,
             buildFingerprintGroups: parsed.groups ?? null,
+            buildFingerprintRootFiles: parsed.rootFiles ?? null,
           }
         } catch {
           return { buildFingerprint: raw || null }
