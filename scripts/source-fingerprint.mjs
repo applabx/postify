@@ -1,19 +1,20 @@
 #!/usr/bin/env node
 /**
- * Deterministic fingerprint of the source tree, baked into the image at build
- * time and re-computed by the release workflow from the checkout it expects to
- * be running.
+ * Deterministic fingerprint of the build-relevant sources.
  *
- * Why: Coolify injects SOURCE_COMMIT at runtime from the deploy event, so a
- * stale build (clone behind the labelled commit) can still report the new SHA.
- * A build-time fingerprint of the actual files cannot lie: if the deployed
- * image was built from different sources, the release smoke gate fails.
+ * Two modes:
+ *   git  — when the build context contains a `.git` directory (Coolify clones
+ *          the repository), hash exactly the tracked files under the allowlist.
+ *          This is canonical: it cannot pick up stray ignored files.
+ *   walk — fallback for contexts without git metadata (e.g. a source tarball):
+ *          walk the allowlisted directories, skipping ignored build output.
  *
- * The same allowlist is used in the Docker builder and in CI, so unrelated
- * files (node_modules, .next, QA notes, .env) never influence the value.
+ * The release smoke recomputes the same value from its checkout, so a deployed
+ * image built from different sources fails the gate.
  */
 import { createHash } from 'node:crypto'
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 
 export const SOURCE_DIRS = ['app', 'lib', 'prisma', 'public', 'scripts', 'types', 'worker']
@@ -33,6 +34,29 @@ export const SOURCE_FILES = [
 ]
 const SKIP_DIRS = new Set(['node_modules', '.next', '.git', '__pycache__', 'dist', 'coverage', '.turbo'])
 const SKIP_EXT = /\.(pyc|log|tsbuildinfo)$/
+
+function inAllowlist(rel) {
+  if (SOURCE_FILES.includes(rel)) return true
+  return SOURCE_DIRS.some((dir) => rel.startsWith(dir + '/'))
+}
+
+function trackedFiles(root) {
+  try {
+    const out = execFileSync('git', ['-C', root, 'ls-files', '-z'], {
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    const files = out
+      .toString('utf8')
+      .split('\0')
+      .filter(Boolean)
+      .filter(inAllowlist)
+      .filter((rel) => !SKIP_EXT.test(rel))
+    return files.length ? files : null
+  } catch {
+    return null
+  }
+}
 
 function walk(root, dir, out) {
   let entries
@@ -54,21 +78,26 @@ function walk(root, dir, out) {
 }
 
 export function computeSourceFingerprint(root = process.cwd()) {
-  const files = []
-  for (const dir of SOURCE_DIRS) {
-    const full = join(root, dir)
-    try {
-      if (!statSync(full).isDirectory()) continue
-    } catch {
-      continue
+  let files = existsSync(join(root, '.git')) ? trackedFiles(root) : null
+  let mode = 'git'
+  if (!files) {
+    mode = 'walk'
+    files = []
+    for (const dir of SOURCE_DIRS) {
+      const full = join(root, dir)
+      try {
+        if (!statSync(full).isDirectory()) continue
+      } catch {
+        continue
+      }
+      walk(root, full, files)
     }
-    walk(root, full, files)
-  }
-  for (const file of SOURCE_FILES) {
-    try {
-      if (statSync(join(root, file)).isFile()) files.push(file)
-    } catch {
-      /* optional file */
+    for (const file of SOURCE_FILES) {
+      try {
+        if (statSync(join(root, file)).isFile()) files.push(file)
+      } catch {
+        /* optional */
+      }
     }
   }
 
@@ -78,14 +107,17 @@ export function computeSourceFingerprint(root = process.cwd()) {
     const inner = createHash('sha256').update(readFileSync(join(root, rel))).digest('hex')
     outer.update(`${rel}\0${inner}\n`)
   }
-  return { fingerprint: outer.digest('hex'), fileCount: files.length }
+  return { fingerprint: outer.digest('hex'), fileCount: files.length, mode }
 }
 
-// CLI: print the fingerprint (used by the Dockerfile and the release smoke job)
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const { fingerprint, fileCount } = computeSourceFingerprint()
-  if (process.argv.includes('--verbose')) {
-    console.error(`[fingerprint] ${fileCount} files -> ${fingerprint}`)
+  const result = computeSourceFingerprint()
+  if (process.argv.includes('--json')) {
+    process.stdout.write(JSON.stringify(result) + '\n')
+  } else {
+    if (process.argv.includes('--verbose')) {
+      console.error(`[fingerprint] mode=${result.mode} files=${result.fileCount} -> ${result.fingerprint}`)
+    }
+    process.stdout.write(result.fingerprint + '\n')
   }
-  process.stdout.write(fingerprint + '\n')
 }
