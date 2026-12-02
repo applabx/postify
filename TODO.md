@@ -20,7 +20,10 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [ ] **Owner:** locate the token-refresh caller (Coolify → postify-v2 → Scheduled Tasks), switch it to `Authorization: Bearer $CRON_SECRET`, then remove `CRON_ALLOW_LEGACY_QUERY=true` and redeploy
 - [x] Required checks (`build`, `build-scan`, strict sync) active on master
 - [ ] **Owner:** add `COOLIFY_API_KEY` (read+deploy) so the Release workflow performs deploys; only then disable Coolify's GitHub App auto-deploy
-- [ ] Stale-code fingerprint guard: merge `phase-2a2/build-fingerprint`
+- [ ] Stale-code fingerprint guard: merge `phase-2b/linkedin-publishing` (contains `phase-2a2/build-fingerprint`)
+- [x] Phase 2B: LinkedIn personal-profile publishing (text + image, retries, expiry, ambiguous outcomes)
+- [ ] Phase 2B follow-up: organization-page publishing once LinkedIn Community Management API is approved
+- [ ] Set `METRICS_TOKEN` (or `METRICS_ALLOW_IPS`) in Coolify before the metrics endpoint is scraped
 - [x] Pre-merge container build + Trivy scan workflow (Phase 2A.1)
 - [x] Digest gate: `DEPLOY_MODE=source|digest` + build-time SHA stale guard (Phase 2A.1)
 

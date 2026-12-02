@@ -29,6 +29,7 @@ function LinkedInConnectContent() {
   const router = useRouter()
   const [data, setData] = useState<PendingData | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [connectPersonal, setConnectPersonal] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
@@ -54,7 +55,7 @@ function LinkedInConnectContent() {
   }
 
   const handleSave = async () => {
-    if (!data || selected.size === 0) return
+    if (!data || (selected.size === 0 && !connectPersonal)) return
     setSaving(true)
     try {
       const key = searchParams.get('key')
@@ -64,6 +65,7 @@ function LinkedInConnectContent() {
         body: JSON.stringify({
           key,
           selectedPageIds: [...selected],
+          connectPersonal,
         }),
       })
       if (!res.ok) throw new Error('Failed to save')
@@ -112,6 +114,29 @@ function LinkedInConnectContent() {
         </div>
 
         <div style={styles.divider} />
+
+        {/* Personal profile: the capability the approved app has today */}
+        <label
+          style={{
+            display: 'flex', alignItems: 'flex-start', gap: 10, padding: '10px 12px',
+            border: '1px solid #e6e6f0', borderRadius: 10, marginBottom: 14, cursor: 'pointer',
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={connectPersonal}
+            onChange={(e) => setConnectPersonal(e.target.checked)}
+            style={{ marginTop: 3 }}
+          />
+          <span style={{ fontSize: 13, color: '#33334d', lineHeight: 1.45 }}>
+            <strong>Connect my personal profile</strong> — publish as {data.profile.name}
+            <br />
+            <span style={{ color: '#77778c', fontSize: 12 }}>
+              Works with the approved “Share on LinkedIn” permission. Page publishing needs
+              LinkedIn&apos;s Community Management API approval.
+            </span>
+          </span>
+        </label>
 
         {/* Page count summary */}
         <div style={styles.summary}>

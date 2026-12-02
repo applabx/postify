@@ -19,6 +19,26 @@ Update at the end of every session (keep it short).
 - **Not measured here**: Vietnam-network latency (no vantage point), mobile pixel layout (Playwright's bundled Chromium lacks system libs on this VPS and there is no root; the in-app browser has no viewport emulation). Mobile defects stay queued for Phase 2F.
 
 
+
+## Phase 2A-R + Phase 2B (2026-12-02)
+
+### 2A-R
+- **Production certified on `eda6720`** (deployed 07:37Z): commit matches `master`, `uptimeSec` reset, db/redis/queue/worker healthy, `workers: []`, queue 0/0/0, `publish.published24h=0`. Domain 200 via Cloudflare and origin.
+- **Container removal is expected, not data loss.** The switch from Compose → Dockerfile made Coolify retire the three containers the *dev compose* created (`db`, `redis`, `app`). They were never the production data store: production uses the managed `postify-db` / `postify-redis` resources reached through the injected `DATABASE_URL`/`REDIS_URL`, which are separate containers with their own persistent volumes and were not removed. Corroborated by: app healthy against the managed DB, host ports **5432/6379/3000 closed**, queue empty-but-reachable (Bull keys live in managed Redis). Historical rows cannot be counted without DB credentials; nothing in the deploy path drops tables (`prisma migrate deploy` only).
+- **Stale-code protection:** `scripts/source-fingerprint.mjs` (deterministic allowlist: app/lib/prisma/public/scripts/types/worker + package.json, package-lock.json, next.config.ts, tsconfig.json, middleware.ts, instrumentation.ts, Dockerfile, entrypoint/start scripts, eslint/postcss config) is baked into the image and compared by `check-health.py` + the release smoke. Committed on this branch — not yet deployed, so the live build still reports `buildFingerprint: null`.
+- **Metrics endpoint protected:** `/api/metrics` now requires `METRICS_TOKEN` (Bearer), an ADMIN session, or an IP listed in `METRICS_ALLOW_IPS`; unset both ⇒ 404 (no public exposure). Tests cover 404/401/200 and header-spoof rejection with proxy trust off.
+- **Scans:** `npm audit --omit=dev` = 0 vulnerabilities; container scan workflow runs on every PR (HIGH/CRITICAL, ignore-unfixed).
+
+### 2B — LinkedIn publishing
+- **Verified capability, not assumed:** the production app is approved for *Sign In with LinkedIn using OpenID Connect* (`openid profile email`) plus **Share on LinkedIn** (`w_member_social`). Organization scopes (`r_organization_admin`, `w_organization_social`) and `offline_access` are **not** approved — requesting them makes LinkedIn reject the whole flow (probed 2026-08-05). Personal-profile publishing is therefore the supported path; page publishing stays implemented but requires Community Management API approval.
+- **Implemented:** versioned REST member publishing (`POST /rest/posts` with `urn:li:person:{sub}`, `LinkedIn-Version` configurable via `LINKEDIN_API_VERSION`), image flow (`/rest/images?action=initializeUpload` → PUT bytes → post with `content.media.id`), SSRF re-validation of media at publish time, retry with `Retry-After` for 429/5xx/network, fail-fast on 401 and on expired tokens, ambiguous-outcome handling (201 without post id ⇒ FAILED), and `externalPostId` persisted for audit/dedupe.
+- **OAuth/account handling:** personal-only org-denial no longer dead-ends the user (personal account is saved), and the connect page offers “Connect my personal profile” alongside pages so member publishing is available even when LinkedIn org scopes are refused.
+- **Scheduling:** unchanged path — scheduled posts enqueue through Bull and call the same `publishPost`; no new infrastructure.
+- **Tests:** 6 new LinkedIn tests (member text, image upload contract, 401 no-retry, 429 retry, expired token, ambiguous 201, page endpoint) + 4 metrics tests; suite is **59/59 green**, builds (app + worker) pass.
+
+### Next
+- Merge this branch to ship the fingerprint guard, metrics protection and LinkedIn member publishing, then deploy and verify.
+
 ## Phase 2A.2 — deployed and certified (2026-12-02, DeepSeek/OC-Dev agent)
 
 - **Production live on `eda6720f2236290292a08b3abfdaa9ec0c3957c6`** (merge of PR #25): `/api/health` reports that commit with `uptimeSec` reset (real redeploy), db/redis/queue/worker healthy, queue 0 waiting/active/failed, `workers: []` (queue runs in the web process), `publish.published24h=0`.

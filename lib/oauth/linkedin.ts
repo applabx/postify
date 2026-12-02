@@ -189,3 +189,150 @@ export interface LinkedInPage {
   vanityName?: string
   logoUrl?: string
 }
+
+// ─── Member (personal profile) publishing ───────────────────────────────────
+// The production LinkedIn app is approved for "Share on LinkedIn"
+// (w_member_social) only. Personal publishing uses the versioned REST API:
+//   POST /rest/posts            (create a post as urn:li:person:{sub})
+//   POST /rest/images           (initialize an image upload)
+//   PUT  <uploadUrl>            (binary upload)
+// Organization scopes are NOT approved; page publishing stays behind that gate.
+
+const LINKEDIN_REST = 'https://api.linkedin.com/rest'
+
+export function linkedInApiVersion(): string {
+  // LinkedIn-Version is YYYYMM and must be a recent, supported version.
+  return process.env.LINKEDIN_API_VERSION || '202506'
+}
+
+export function getLinkedInMemberUrn(memberId: string): string {
+  return `urn:li:person:${memberId}`
+}
+
+function linkedInRestHeaders(accessToken: string, extra: Record<string, string> = {}) {
+  return {
+    Authorization: `Bearer ${accessToken}`,
+    'LinkedIn-Version': linkedInApiVersion(),
+    'X-Restli-Protocol-Version': '2.0.0',
+    ...extra,
+  }
+}
+
+/** True for failures worth retrying (rate limit, 5xx, network). */
+export function isLinkedInRetryable(err: unknown): boolean {
+  const e = err as { response?: { status?: number }; code?: string }
+  const status = e?.response?.status
+  if (typeof status === 'number') return status === 429 || status >= 500
+  // No response at all: timeout / connection reset / DNS
+  return !!e && !e.response
+}
+
+export async function withLinkedInRetry<T>(
+  fn: () => Promise<T>,
+  { attempts = 3, baseDelayMs = 400 }: { attempts?: number; baseDelayMs?: number } = {}
+): Promise<T> {
+  let lastError: unknown
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      return await fn()
+    } catch (err) {
+      lastError = err
+      if (attempt === attempts || !isLinkedInRetryable(err)) throw err
+      const retryAfter = Number(
+        (err as { response?: { headers?: Record<string, string> } })?.response?.headers?.['retry-after']
+      )
+      const delay = Number.isFinite(retryAfter) && retryAfter > 0
+        ? Math.min(retryAfter * 1000, 10_000)
+        : baseDelayMs * 2 ** (attempt - 1)
+      await new Promise((r) => setTimeout(r, delay))
+    }
+  }
+  throw lastError
+}
+
+export interface LinkedInImageUpload {
+  uploadUrl: string
+  imageUrn: string
+}
+
+/** Step 1 of image publishing: ask LinkedIn where to PUT the bytes. */
+export async function initializeLinkedInImageUpload(
+  accessToken: string,
+  ownerUrn: string
+): Promise<LinkedInImageUpload> {
+  const res = await withLinkedInRetry(() =>
+    http.post(
+      `${LINKEDIN_REST}/images?action=initializeUpload`,
+      { initializeUploadRequest: { owner: ownerUrn } },
+      { headers: linkedInRestHeaders(accessToken, { 'Content-Type': 'application/json' }) }
+    )
+  )
+  const value = res.data?.value as { uploadUrl?: string; image?: string } | undefined
+  if (!value?.uploadUrl || !value?.image) {
+    throw new Error('LinkedIn did not return an image upload URL')
+  }
+  return { uploadUrl: value.uploadUrl, imageUrn: value.image }
+}
+
+/** Step 2: PUT the bytes to the pre-signed URL. */
+export async function uploadLinkedInImage(
+  accessToken: string,
+  uploadUrl: string,
+  bytes: Uint8Array,
+  contentType: string
+): Promise<void> {
+  await withLinkedInRetry(() =>
+    http.put(uploadUrl, bytes, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': contentType || 'application/octet-stream',
+      },
+      maxBodyLength: Infinity,
+      maxContentLength: Infinity,
+    })
+  )
+}
+
+/**
+ * Publish as a member (personal profile). Returns the created post URN.
+ * Text is required by LinkedIn; images are optional (one image supported here).
+ */
+export async function postToLinkedInMember(params: {
+  accessToken: string
+  authorUrn: string
+  text: string
+  imageUrn?: string
+}): Promise<string> {
+  if (!params.text?.trim() && !params.imageUrn) {
+    throw new Error('LinkedIn requires text or an image')
+  }
+
+  const body: Record<string, unknown> = {
+    author: params.authorUrn,
+    commentary: params.text ?? '',
+    visibility: 'PUBLIC',
+    distribution: {
+      feedDistribution: 'MAIN_FEED',
+      targetEntities: [],
+      thirdPartyDistributionChannels: [],
+    },
+    lifecycleState: 'PUBLISHED',
+    isReshareDisabledByAuthor: false,
+  }
+  if (params.imageUrn) {
+    body.content = { media: { id: params.imageUrn } }
+  }
+
+  const res = await withLinkedInRetry(() =>
+    http.post(`${LINKEDIN_REST}/posts`, body, {
+      headers: linkedInRestHeaders(params.accessToken, { 'Content-Type': 'application/json' }),
+    })
+  )
+
+  const id =
+    (res.headers?.['x-restli-id'] as string | undefined) ||
+    (res.headers?.['X-RestLi-Id'] as string | undefined) ||
+    (res.data?.id as string | undefined)
+  if (!id) throw new Error('LinkedIn accepted the post but returned no post id')
+  return id
+}

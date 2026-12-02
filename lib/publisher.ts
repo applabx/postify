@@ -1,6 +1,13 @@
 import { prisma } from '@/lib/prisma'
 import { decryptSecret } from '@/lib/secrets'
-import { postToLinkedIn } from '@/lib/oauth/linkedin'
+import {
+  postToLinkedIn,
+  postToLinkedInMember,
+  getLinkedInMemberUrn,
+  initializeLinkedInImageUpload,
+  uploadLinkedInImage,
+} from '@/lib/oauth/linkedin'
+import { http } from '@/lib/oauth/http'
 import {
   postToFacebookPage,
   postToFacebookGroup,
@@ -16,6 +23,7 @@ type SocialAccount = {
   id: string; platform: string; accountType: string; externalId: string
   name: string; handle?: string | null; accessToken: string
   refreshToken?: string | null; pageId?: string | null; pageToken?: string | null
+  tokenExpiry?: Date | null
 }
 type PostTarget = { id: string; socialAccount: SocialAccount }
 
@@ -157,15 +165,48 @@ async function publishToTarget(
   const pageToken = acc.pageToken ? decryptSecret(acc.pageToken) : null
 
   switch (acc.platform) {
-    case 'LINKEDIN':
-      if (!acc.pageId) {
-        throw new Error('LinkedIn personal accounts cannot publish via UGC API. Use a LinkedIn Page instead.')
+    case 'LINKEDIN': {
+      if (acc.tokenExpiry && acc.tokenExpiry.getTime() <= Date.now()) {
+        // LinkedIn refresh tokens require offline_access, which the approved
+        // app does not have — the only fix is reconnecting.
+        throw new Error('LinkedIn access token expired — reconnect the LinkedIn account')
       }
+
+      // Personal profile (approved scope: w_member_social)
+      if (!acc.pageId) {
+        const authorUrn = getLinkedInMemberUrn(acc.externalId)
+        let imageUrn: string | undefined
+        if (mediaUrls.length > 0) {
+          const dnsErr = await validateMediaUrlDns(mediaUrls[0])
+          if (dnsErr) throw new Error(`Media URL rejected at publish time: ${dnsErr}`)
+          const res = await http.get(mediaUrls[0], {
+            responseType: 'arraybuffer',
+            timeout: 20_000,
+            maxContentLength: 10 * 1024 * 1024,
+          })
+          const contentType = String(res.headers?.['content-type'] || 'image/jpeg').split(';')[0]
+          if (!contentType.startsWith('image/')) {
+            throw new Error('LinkedIn supports image attachments only (not video)')
+          }
+          const upload = await initializeLinkedInImageUpload(accessToken, authorUrn)
+          await uploadLinkedInImage(
+            accessToken,
+            upload.uploadUrl,
+            new Uint8Array(res.data as ArrayBuffer),
+            contentType
+          )
+          imageUrn = upload.imageUrn
+        }
+        return postToLinkedInMember({ accessToken, authorUrn, text, imageUrn })
+      }
+
+      // Organization page (requires LinkedIn Community Management API approval)
       return postToLinkedIn({
         accessToken,
         organizationUrn: acc.pageId,
         text,
       })
+    }
 
     case 'FACEBOOK':
       if (acc.accountType === 'GROUP') {

@@ -63,19 +63,16 @@ export async function GET(req: NextRequest) {
 
     const tokenExpiry = new Date(Date.now() + expiresIn * 1000)
 
-    // 4a. No pages
+    // 4a. No pages (or Community Management API not approved): connect the
+    // personal profile, which is the only capability the approved app has
+    // (w_member_social). Never dead-end the user on an org-scope error.
     if (pages.length === 0) {
-      // If org scope is denied, fail clearly for page-only mode.
       if (orgAccessDenied) {
-        oauthEvent('linkedin', 'callback', 'pages_permissions_required')
-        const res = NextResponse.redirect(
-          redirectTo('/accounts?error=linkedin_pages_permissions_required')
-        )
-        clearOAuthStateCookie(res, 'linkedin')
-        return res
+        oauthEvent('linkedin', 'callback', 'personal_only')
+        console.warn('[LinkedIn] organization scopes not approved — connecting personal profile only')
       }
 
-      // Otherwise save personal account directly and finish.
+      // Save personal account directly and finish.
       await prisma.socialAccount.upsert({
         where: {
           userId_platform_externalId: {
