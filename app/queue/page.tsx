@@ -48,7 +48,13 @@ export default function QueuePage() {
       if (res.ok) {
         setPosts(prev => prev.filter(p => p.id !== postId))
         showToast('Scheduled post cancelled')
+      } else {
+        const data = await res.json().catch(() => ({}))
+        showToast(data.error || 'Could not cancel this scheduled post.')
+        if (res.status === 409) await load()
       }
+    } catch {
+      showToast('Could not cancel this scheduled post.')
     } finally {
       setCancelling(null)
     }

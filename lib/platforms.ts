@@ -44,7 +44,7 @@ export const PLATFORMS = {
     supportsMultiAccount: false,
     accountTypes: ['PERSONAL'],
     mediaSupport: { image: false, video: false, maxImages: 0, imageFormats: [], maxImageSizeBytes: 0 },
-    note: 'Requires X Basic plan ($100/mo) for write access',
+    note: 'Text publishing requires write access for the connected X app.',
     docsUrl: 'https://developer.twitter.com/en/docs/twitter-api/tweets/manage-tweets/api-reference/post-tweets',
   },
   THREADS: {
@@ -122,13 +122,16 @@ export function detectMediaType(url: string): 'image' | 'video' {
 
 const blueskySegmenter = new Intl.Segmenter('en', { granularity: 'grapheme' })
 
-export function countDestinationCharacters(platform: string, text: string): number {
+export type XTextParser = (text: string) => { weightedLength: number; valid: boolean }
+
+export function countDestinationCharacters(platform: string, text: string, parseXText?: XTextParser): number {
+  if (platform === 'TWITTER' && parseXText) return parseXText(text).weightedLength
   if (platform === 'BLUESKY') return Array.from(blueskySegmenter.segment(text)).length
   return text.length
 }
 
 /** Validate effective content for a single connected destination. */
-export function validateDestinationContent(content: DestinationContent): string | null {
+export function validateDestinationContent(content: DestinationContent, parseXText?: XTextParser): string | null {
   const { platform, accountType, text, mediaUrls, mediaTypes, mediaSizesBytes } = content
   if (!Object.hasOwn(PLATFORMS, platform)) return 'Publishing to this platform is unavailable.'
   const capability = PLATFORMS[platform as PlatformId]
@@ -141,8 +144,14 @@ export function validateDestinationContent(content: DestinationContent): string 
   }
   if (!text.trim() && mediaUrls.length === 0) return `${name} requires text or an image.`
 
-  const characters = countDestinationCharacters(platform, text)
-  if (characters > charLimit) return `${name} allows ${charLimit} characters. This post has ${characters}.`
+  if (platform === 'TWITTER' && !parseXText) return 'X text validation is loading.'
+  const parsedXText = platform === 'TWITTER' ? parseXText?.(text) : null
+  const characters = parsedXText?.weightedLength ?? countDestinationCharacters(platform, text)
+  if (characters > charLimit) {
+    const unit = parsedXText ? 'weighted characters' : 'characters'
+    return `${name} allows ${charLimit} ${unit}. This post has ${characters}.`
+  }
+  if (parsedXText && text.trim() && !parsedXText.valid) return `${name} does not accept some characters in this post.`
   if (platform === 'BLUESKY' && new TextEncoder().encode(text).byteLength > 3000) {
     return 'Bluesky allows up to 3,000 bytes of text.'
   }

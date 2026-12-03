@@ -6,7 +6,8 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 
 - [x] Integrate the media, publishing, scheduling, capability, account and composer remediation on top of dispatch-gate release `98f8381`.
 - [x] Rehearse existing migrations and legacy delayed jobs on isolated PostgreSQL and Redis.
-- [ ] Verify the integrated release SHA, source fingerprint, manifest, migration state and completed worker recovery on production.
+- [x] Verify PR #51 production SHA, source fingerprint, manifest and actual worker recovery.
+- [ ] Verify the follow-up SHA, logical schema version, source fingerprint, manifest and worker recovery on production.
 - [ ] Verify production provider permissions with an authorized account session, then obtain explicit authorization for each real publishing canary.
 
 ## Owner actions (blocking)

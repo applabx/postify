@@ -6,7 +6,8 @@ Update at the end of every session (keep it short).
 
 - Baseline production and GitHub master matched `98f8381976ce52c44e1b96abc4222115f39db12d` with fingerprint `72c6b9dd1ca5fa5754f438964bbc0c83098b0d56be03e28b10f919413a4f8aa9`. PR #50 deployed dispatch gate `fb17712`. Release run `47168987641` succeeded, but its manifest failed JSON parsing.
 - Integrated media ownership, dispatch fencing and recovery, capabilities, token refresh, Meta picker, draft editing, and manifest serialization. Existing migration upgrade rehearsal verified on local PostgreSQL and Redis. No application schema change in this release.
-- Local gates on implementation `a00efe8` passed TypeScript, lint, dependency audit, 127 tests with zero skips, application build, and worker build. Browser and production acceptance evidence follows in the release report. Real provider checks and canaries require an authorized production account session.
+- Production PR #51 merged as `26e18884bf1ecb9ae12f3611cffd5e9178fd3a62` and Release `47184439245` passed. Live fingerprint `5dd11f8a078cd0bc5a6f2c9a59b0246d7030dd32dbd9691324d508f7ea6e5523` matched. The worker wrote a successful recovery receipt for this SHA and the downloaded release manifest parsed with the same SHA.
+- Follow-up adds Instagram publication links, X weighted text, draft navigation and queue feedback. Local standalone Chromium passed at 1280 and 375 px. Full local suite passed 130 tests with zero skips. Live provider permission checks and real canaries still require an authorized account session.
 
 ## State (2026-12-01, Phase 0 + 1 complete)
 

@@ -4,7 +4,7 @@ import type { SocialAccount } from '@prisma/client'
 import { http } from '../lib/oauth/http'
 import { encryptSecret } from '../lib/secrets'
 import { getFacebookPages, getMetaEffectiveExpiry, getMetaTokenInfo } from '../lib/oauth/meta'
-import { inspectProviderAccount } from '../lib/provider-readiness'
+import { inspectProviderAccount, verifiedMetaPublishingScopes } from '../lib/provider-readiness'
 import { sanitizeForLog } from '../lib/safe-error'
 import { classifyRetryable } from '../lib/publishing-outcome'
 
@@ -68,4 +68,19 @@ test('retry waits for reconnect after an observed invalid grant', () => {
   const lastOutcomeAt = new Date('2026-12-03T10:00:00Z')
   assert.deepEqual(classifyRetryable([{ ...failure, socialAccount: { isActive: true, updatedAt: '2026-12-03T09:00:00Z' } }], lastOutcomeAt).inactive, ['target'])
   assert.deepEqual(classifyRetryable([{ ...failure, socialAccount: { isActive: true, updatedAt: '2026-12-03T11:00:00Z' } }], lastOutcomeAt).retryable, ['target'])
+})
+
+test('Meta granular permissions can name the linked Instagram account or its Page', () => {
+  const grants = {
+    is_valid: true,
+    scopes: ['instagram_content_publish', 'pages_manage_posts', 'pages_show_list'],
+    granular_scopes: [
+      { scope: 'instagram_content_publish', target_ids: ['unrelated'] },
+      { scope: 'instagram_content_publish', target_ids: ['instagram-account'] },
+      { scope: 'pages_manage_posts', target_ids: ['unrelated'] },
+    ],
+  }
+  assert.deepEqual(verifiedMetaPublishingScopes(grants, ['page', 'instagram-account']), [
+    'pages_show_list', 'instagram_content_publish',
+  ])
 })

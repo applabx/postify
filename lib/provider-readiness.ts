@@ -2,7 +2,7 @@ import type { SocialAccount } from '@prisma/client'
 import { decryptSecret } from './secrets'
 import { http } from './oauth/http'
 import { getLinkedInMemberUrn, linkedInApiVersion } from './oauth/linkedin'
-import { getFacebookPages, getInstagramAccount, getMetaEffectiveExpiry, getMetaTokenInfo, META_GRAPH_VERSION } from './oauth/meta'
+import { getFacebookPages, getInstagramAccount, getMetaEffectiveExpiry, getMetaTokenInfo, META_GRAPH_VERSION, type MetaTokenInfo } from './oauth/meta'
 
 const META_PUBLISH_SCOPES = ['pages_manage_posts', 'pages_show_list', 'instagram_content_publish'] as const
 const bearer = (token: string) => ({
@@ -10,6 +10,17 @@ const bearer = (token: string) => ({
   timeout: 8_000,
   maxRedirects: 0,
 })
+
+export function verifiedMetaPublishingScopes(info: MetaTokenInfo, targetIds: Array<string | null>) {
+  const relevant = new Set(targetIds.filter(Boolean))
+  return META_PUBLISH_SCOPES.filter(scope => {
+    if (!info.scopes?.includes(scope)) return false
+    const grants = info.granular_scopes?.filter(grant => grant.scope === scope) ?? []
+    return grants.length === 0 || grants.some(grant =>
+      grant.target_ids.length === 0 || grant.target_ids.some(id => relevant.has(id)),
+    )
+  })
+}
 
 export async function inspectProviderAccount(account: SocialAccount) {
   const token = decryptSecret(account.accessToken)
@@ -36,12 +47,7 @@ export async function inspectProviderAccount(account: SocialAccount) {
       const pageToken = account.pageToken ? decryptSecret(account.pageToken) : token
       const info = await getMetaTokenInfo(pageToken)
       const pageId = account.pageId || info.profile_id || (account.platform === 'FACEBOOK' ? account.externalId : null)
-      const scoped = info.granular_scopes ?? []
-      const scopes = META_PUBLISH_SCOPES.filter(scope =>
-        info.scopes?.includes(scope) && !scoped.some(grant =>
-          grant.scope === scope && grant.target_ids.length > 0 && (!pageId || !grant.target_ids.includes(pageId)),
-        ),
-      )
+      const scopes = verifiedMetaPublishingScopes(info, [pageId, account.externalId])
       if (!info.is_valid || !pageId || !/^[0-9]+$/.test(pageId)) {
         return { version: META_GRAPH_VERSION, tokenAccepted: info.is_valid, identityMatches: null, scopes }
       }
