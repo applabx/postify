@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
+import styles from './compose.module.css'
 import { countDestinationCharacters, effectiveDestinationText, PLATFORMS, validateDestinationContent } from '@/lib/platforms'
 import { APP_TZ, APP_TZ_LABEL, dayKeyInZone, formatInZone, validateSchedule, zonedTimeToUtc } from '@/lib/time'
 
@@ -56,7 +57,7 @@ export default function ComposePage() {
   const [scheduledTime, setScheduledTime] = useState('')
   const [publishing, setPublishing] = useState(false)
   const [result, setResult] = useState<{ type: 'success' | 'error' | 'partial'; msg: string } | null>(null)
-  const [activePreview, setActivePreview] = useState<string>('TWITTER')
+  const [previewAccountId, setPreviewAccountId] = useState<string | null>(null)
   const uploadPending = useRef(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const uploading = uploadProgress !== null
@@ -317,15 +318,18 @@ export default function ComposePage() {
   }
 
   const platformList = Object.keys(PLATFORMS)
-  const activePlatforms = platformList.filter(p => (accounts[p] || []).some(a => selectedAccountIds.has(a.id)))
+  const selectedAccounts = Object.values(accounts).flat().filter(account => selectedAccountIds.has(account.id))
+  const activePlatforms = new Set(selectedAccounts.map(account => account.platform))
+  const previewAccount = selectedAccounts.find(account => account.id === previewAccountId) ?? selectedAccounts[0]
+  const previewText = effectiveDestinationText(text, previewAccount && overrides[previewAccount.id])
 
   if (status === 'loading') return <div style={s.loading}>Loading...</div>
 
   return (
-    <div style={s.page}>
+    <div className={styles.columns}>
 
       {/* Left: Composer */}
-      <div style={s.left}>
+      <div className={styles.column}>
 
         {/* Text area */}
         <div style={s.card}>
@@ -338,8 +342,8 @@ export default function ComposePage() {
           />
           <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8 }}>
             <span style={{ fontSize: 11, color: '#777790' }}>
-              {activePlatforms.length > 0
-                ? `Posting to ${totalSelected} account${totalSelected !== 1 ? 's' : ''} across ${activePlatforms.length} platform${activePlatforms.length !== 1 ? 's' : ''}`
+              {activePlatforms.size > 0
+                ? `Posting to ${totalSelected} account${totalSelected !== 1 ? 's' : ''} across ${activePlatforms.size} platform${activePlatforms.size !== 1 ? 's' : ''}`
                 : 'No platforms selected'}
             </span>
             <span style={{ fontSize: 11, fontFamily: 'monospace', color: text.length > 280 ? '#c47d00' : '#777790' }}>
@@ -416,7 +420,7 @@ export default function ComposePage() {
         {/* Schedule */}
         <div style={s.card}>
           <div style={s.cardLabel}>Schedule (optional)</div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          <div className={styles.scheduleFields}>
             <div>
               <div style={s.inputLabel}>Date</div>
               <input type="date" style={s.input} value={scheduledAt} onChange={e => setScheduledAt(e.target.value)} />
@@ -506,7 +510,7 @@ export default function ComposePage() {
       </div>
 
       {/* Right: Platform selector + preview */}
-      <div style={s.right}>
+      <div className={styles.column}>
 
         {/* Platform + account selector */}
         <div style={s.card}>
@@ -619,44 +623,46 @@ export default function ComposePage() {
           )}
         </div>
 
-        {/* Character limit checker */}
-        {text.length > 0 && activePlatforms.length > 0 && (
+        {selectedAccounts.length > 0 && (
           <div style={s.card}>
-            <div style={s.cardLabel}>Character limits</div>
+            <div style={s.cardLabel}>Destination character limits</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              {activePlatforms.map(platformId => {
-                const p = PLATFORMS[platformId as keyof typeof PLATFORMS]
-                const over = text.length > p.charLimit
-                const warn = text.length > p.charLimit * 0.85
+              {selectedAccounts.map(account => {
+                const platform = PLATFORMS[account.platform as keyof typeof PLATFORMS]
+                const count = countDestinationCharacters(account.platform, effectiveDestinationText(text, overrides[account.id]))
+                const over = count > platform.charLimit
+                const warn = count > platform.charLimit * 0.85
+                const selected = previewAccount?.id === account.id
                 return (
-                  <div
-                    key={platformId}
-                    style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 7, background: '#f0f0f5', cursor: 'pointer', border: `1px solid ${activePreview === platformId ? 'rgba(124,110,255,0.3)' : 'transparent'}` }}
-                    onClick={() => setActivePreview(platformId)}
+                  <button
+                    key={account.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setPreviewAccountId(account.id)}
+                    style={{ display: 'flex', alignItems: 'center', textAlign: 'left', gap: 8, padding: '6px 10px', borderRadius: 7, background: '#f0f0f5', cursor: 'pointer', border: `1px solid ${selected ? 'rgba(124,110,255,0.3)' : 'transparent'}` }}
                   >
-                    <div style={{ width: 20, height: 20, borderRadius: 5, background: p.color + '22', color: p.color, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 9, fontWeight: 700 }}>{p.icon}</div>
-                    <span style={{ flex: 1, fontSize: 12, color: '#555570' }}>{p.name}</span>
+                    <span aria-hidden="true" style={{ width: 20, height: 20, flexShrink: 0, borderRadius: 5, background: platform.color + '22', color: platform.color, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 9, fontWeight: 700 }}>{platform.icon}</span>
+                    <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere', fontSize: 12, color: '#555570' }}>{account.name}</span>
                     <span style={{ fontSize: 11, fontFamily: 'monospace', color: over ? '#d94040' : warn ? '#c47d00' : '#1a9e65', background: over ? 'rgba(217,64,64,0.08)' : warn ? 'rgba(196,125,0,0.08)' : 'rgba(26,158,101,0.08)', padding: '2px 6px', borderRadius: 4 }}>
-                      {text.length}/{p.charLimit}
+                      {count}/{platform.charLimit}
                     </span>
-                  </div>
+                  </button>
                 )
               })}
             </div>
           </div>
         )}
 
-        {/* Post preview */}
         <div style={s.card}>
           <div style={s.cardLabel}>
-            Preview · {PLATFORMS[activePreview as keyof typeof PLATFORMS]?.name || 'Platform'}
+            {previewAccount ? `Preview · ${previewAccount.name}` : 'Preview'}
           </div>
           <div style={s.preview}>
-            {text || <span style={{ color: '#aaaabc', fontStyle: 'italic' }}>Start typing to preview...</span>}
+            {previewText || <span style={{ color: '#aaaabc', fontStyle: 'italic' }}>Start typing to preview...</span>}
           </div>
           {mediaUrls.length > 0 && (
-            <div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6 }}>
-              {mediaUrls.slice(0, 4).map((url, i) => (
+            <div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
+              {mediaUrls.map((url, i) => (
                 <img key={i} src={url} alt="" style={{ width: '100%', aspectRatio: '16/9', objectFit: 'cover', borderRadius: 6 }} />
               ))}
             </div>
@@ -669,9 +675,6 @@ export default function ComposePage() {
 }
 
 const s: Record<string, React.CSSProperties> = {
-  page: { display: 'grid', gridTemplateColumns: '1fr 320px', gap: 20, padding: 24, minHeight: '100vh', background: '#f5f5f8', alignItems: 'start' },
-  left: { display: 'flex', flexDirection: 'column', gap: 16 },
-  right: { display: 'flex', flexDirection: 'column', gap: 16 },
   card: { background: '#ffffff', border: '1px solid rgba(0,0,0,0.08)', borderRadius: 12, padding: 18 },
   cardLabel: { fontSize: 11, fontWeight: 600, letterSpacing: '0.07em', color: '#888899', textTransform: 'uppercase', marginBottom: 12 },
   textarea: { width: '100%', background: '#f0f0f5', border: '1px solid rgba(0,0,0,0.09)', borderRadius: 8, color: '#1a1a2e', fontFamily: 'inherit', fontSize: 14, padding: '12px 14px', resize: 'none', outline: 'none', minHeight: 140, lineHeight: 1.6, boxSizing: 'border-box' },
@@ -687,6 +690,6 @@ const s: Record<string, React.CSSProperties> = {
   expandBtn: { width: 18, height: 18, background: '#ededf2', border: 'none', borderRadius: 4, color: '#777790', cursor: 'pointer', fontSize: 9, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   addMoreBtn: { padding: '5px 8px', background: 'none', border: '1px dashed rgba(0,0,0,0.10)', borderRadius: 6, color: '#888899', fontSize: 11, cursor: 'pointer', fontFamily: 'inherit', textAlign: 'left' },
   emptyAccounts: { padding: 20, background: '#f0f0f5', borderRadius: 8, border: '1px dashed rgba(0,0,0,0.09)' },
-  preview: { fontSize: 13, color: '#3a3a50', lineHeight: 1.7, minHeight: 70, whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
+  preview: { fontSize: 13, color: '#3a3a50', lineHeight: 1.7, minHeight: 70, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
   loading: { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh', color: '#777790', fontSize: 14, background: '#f5f5f8' },
 }
