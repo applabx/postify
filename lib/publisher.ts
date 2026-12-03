@@ -45,6 +45,13 @@ export async function publishPost(postId: string): Promise<PublishResult> {
   })
 
   if (!post) throw new Error(`Post ${postId} not found`)
+  // A duplicate/obsolete job must never reopen a finished post.
+  if (post.status === 'PUBLISHED' || post.status === 'PARTIAL' || post.status === 'FAILED') {
+    const open = post.targets.filter((t: { status: string }) => t.status === 'PENDING' || t.status === 'PUBLISHING')
+    if (open.length === 0) {
+      return { postId, successCount: post.targets.filter((t: { status: string }) => t.status === 'SUCCESS').length, failCount: 0, totalTargets: post.targets.length }
+    }
+  }
   if (post.status === 'DRAFT') {
     // Drafts are storage-only; publishing must be an explicit user action that
     // first transitions them to SCHEDULED/PUBLISHING.

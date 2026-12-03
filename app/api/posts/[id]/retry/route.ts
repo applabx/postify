@@ -53,15 +53,21 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     )
   }
 
-  await prisma.postTarget.updateMany({
-    where: { id: { in: retryable } },
+  // Atomic conditional retry: only targets still FAILED can be reopened, so a
+  // concurrent publish/retry that already claimed or finalized them is never
+  // overwritten and successes are never re-published.
+  const reopened = await prisma.postTarget.updateMany({
+    where: { id: { in: retryable }, status: 'FAILED' },
     data: { status: 'PENDING', errorMessage: null, publishedAt: null },
   })
+  if (reopened.count === 0) {
+    return NextResponse.json({ error: 'Those destinations are no longer retryable', retried: 0 }, { status: 409 })
+  }
   await prisma.post.update({ where: { id: post.id }, data: { status: 'PUBLISHING' } })
 
   const result = await publishPost(post.id)
   return NextResponse.json({
-    retried: retryable.length,
+    retried: reopened.count,
     skippedInactive: inactive.length,
     ...result,
   })
