@@ -22,7 +22,7 @@ test('P0-3: an existing schedule and its delayed Bull job survive the revision m
   process.env.PUBLISH_DRY_RUN = 'false'
   process.env.TOKEN_ENCRYPTION_KEY ||= 'test-only-encryption-key'
   const { prisma } = await import('../lib/prisma')
-  const { createPublishQueue, dispatchScheduledJob } = await import('../lib/scheduler')
+  const { createPublishQueue, registerPublishProcessor } = await import('../lib/scheduler')
   const { encryptSecret } = await import('../lib/secrets')
   const { http } = await import('../lib/oauth/http')
   const adapter = http.defaults.adapter
@@ -107,7 +107,7 @@ test('P0-3: an existing schedule and its delayed Bull job survive the revision m
   const migratedJob = await queue.getJob('post:p')
   assert.ok(migratedJob)
   assert.equal(await migratedJob.getState(), 'delayed')
-  void queue.process((job) => dispatchScheduledJob(queue, job))
+  registerPublishProcessor(queue)
   await migratedJob.promote()
   await migratedJob.finished()
   assert.equal(providerCalls, 1)

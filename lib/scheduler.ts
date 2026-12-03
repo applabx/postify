@@ -55,13 +55,20 @@ export function registerPublishProcessor(queue: Bull.Queue): void {
   queue.process((job) => dispatchScheduledJob(queue, job))
 
   queue.process('schedule-recovery', () => reconcileScheduledJobs(queue))
-  void queue.add('schedule-recovery', {}, {
-    repeat: { cron: '*/5 * * * *' },
-    jobId: 'postify-schedule-recovery',
-    attempts: 1,
-    removeOnComplete: true,
-    removeOnFail: 10,
-  }).catch((err) => console.error('[Scheduler] Could not register recovery:', safeError(err)))
+  const requestRecovery = () => {
+    void queue.add('schedule-recovery', {}, {
+      jobId: 'postify-schedule-recovery',
+      attempts: 1,
+      removeOnComplete: true,
+      removeOnFail: true,
+    }).catch((err) => console.error('[Scheduler] Could not queue recovery:', safeError(err)))
+  }
+  // An owner-side timer restores the recovery job after Redis data loss.
+  // Recovery itself stays on Bull so shutdown drains it like any other job.
+  requestRecovery()
+  const recoveryTimer = setInterval(requestRecovery, 5 * 60 * 1000)
+  recoveryTimer.unref()
+  queue.once('close', () => clearInterval(recoveryTimer))
 
   // ─── Daily token refresh (replaces the external cron) ──────────────────
   // Coolify has no scheduled task for this deployment and no host cron exists,
