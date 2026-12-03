@@ -49,7 +49,28 @@ export function queueShouldProcessLocally(): boolean {
 export function registerPublishProcessor(queue: Bull.Queue): void {
   // ─── Process jobs ─────────────────────────────────────────────────────
   queue.process(async (job) => {
-    const { postId } = job.data
+    const { postId, revision } = job.data as { postId: string; revision?: number }
+    if (!TOKEN_REFRESH_JOB || job.name === 'publish') {
+      // fine
+    }
+    if (revision !== undefined) {
+      // Atomic gate: only the current revision of a still-SCHEDULED, due post
+      // may dispatch. A cancelled/rescheduled/duplicate job is rejected here,
+      // before any provider call.
+      const claimed = await prisma.post.updateMany({
+        where: {
+          id: postId,
+          status: 'SCHEDULED',
+          scheduleRevision: revision,
+          scheduledAt: { lte: new Date(Date.now() + 60_000) },
+        },
+        data: { status: 'PUBLISHING' },
+      })
+      if (claimed.count === 0) {
+        console.log(`[Scheduler] Obsolete job ignored for post ${postId} (revision ${revision})`)
+        return { skipped: true }
+      }
+    }
     console.log(`[Scheduler] Publishing post ${postId}`)
     const result = await publishPost(postId)
     console.log(`[Scheduler] Done: ${result.successCount}/${result.totalTargets} succeeded`)
@@ -128,6 +149,13 @@ export function getPublishQueue(): Bull.Queue {
 const STUCK_PUBLISH_TIMEOUT_MS = 30 * 60 * 1000
 
 export async function reconcileScheduledJobs(): Promise<void> {
+  // Re-enqueue scheduled posts whose Redis job vanished (restart, Redis loss).
+  try {
+    const recovered = await (await import('./schedule-recovery')).recoverMissingScheduledJobs()
+    if (recovered.enqueued > 0) console.log(`[Scheduler] Re-enqueued ${recovered.enqueued} scheduled posts with missing jobs`)
+  } catch (err) {
+    console.error('[Scheduler] schedule recovery failed:', safeError(err))
+  }
   const queue = getPublishQueue()
   const now = new Date()
 
@@ -249,13 +277,15 @@ export async function reconcileScheduledJobs(): Promise<void> {
 // effect here — it races with the dynamic import in the route handlers.
 
 // ─── Schedule a post ─────────────────────────────────────────────────────────
-export async function schedulePost(postId: string, runAt: Date): Promise<string> {
+export async function schedulePost(postId: string, runAt: Date, revision = 0): Promise<string> {
   const queue = getPublishQueue()
   const delay = Math.max(0, runAt.getTime() - Date.now())
 
+  // Revision-aware job identity: a cancelled/rescheduled post gets a new
+  // revision, so the old job can never be mistaken for the current one.
   const job = await queue.add(
-    { postId },
-    { delay, jobId: `post:${postId}` }
+    { postId, revision },
+    { delay, jobId: `post:${postId}:${revision}` }
   )
 
   return String(job.id)

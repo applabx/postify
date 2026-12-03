@@ -163,7 +163,8 @@ export async function POST(req: NextRequest) {
   // ─── Scheduled post ───────────────────────────────────────────────────────
   if (scheduledAt) {
     const { schedulePost } = await import('@/lib/scheduler')
-    const bullJobId = await schedulePost(post.id, new Date(scheduledAt))
+    const current = await prisma.post.findUniqueOrThrow({ where: { id: post.id }, select: { scheduleRevision: true } })
+    const bullJobId = await schedulePost(post.id, new Date(scheduledAt), current.scheduleRevision)
     await prisma.scheduledJob.create({
       data: {
         postId: post.id,
