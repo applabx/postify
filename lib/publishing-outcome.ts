@@ -36,7 +36,7 @@ export function isTargetUncertain(target: RetryState): boolean {
 
 export interface RetryCandidate extends RetryState {
   id: string
-  socialAccount?: { isActive?: boolean; tokenExpiry?: Date | string | null } | null
+  socialAccount?: { isActive?: boolean; updatedAt?: Date | string | null } | null
 }
 
 export interface RetryClassification {
@@ -45,13 +45,16 @@ export interface RetryClassification {
   inactive: string[]
 }
 
-export function classifyRetryable(targets: RetryCandidate[]): RetryClassification {
+export function classifyRetryable(targets: RetryCandidate[], lastOutcomeAt?: Date | string): RetryClassification {
   const out: RetryClassification = { retryable: [], uncertain: [], inactive: [] }
   for (const target of targets) {
     if (target.status !== 'FAILED') continue
     if (isTargetUncertain(target)) {
       out.uncertain.push(target.id)
-    } else if (target.socialAccount?.isActive === false) {
+    } else if (target.socialAccount?.isActive === false || (
+      target.errorMessage?.startsWith(REAUTH_PREFIX) &&
+      !(lastOutcomeAt && target.socialAccount?.updatedAt && new Date(target.socialAccount.updatedAt) > new Date(lastOutcomeAt))
+    )) {
       out.inactive.push(target.id)
     } else {
       out.retryable.push(target.id)

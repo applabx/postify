@@ -54,7 +54,13 @@ export function queueShouldProcessLocally(): boolean {
 export function registerPublishProcessor(queue: Bull.Queue): void {
   queue.process((job) => dispatchScheduledJob(queue, job))
 
-  queue.process('schedule-recovery', () => reconcileScheduledJobs(queue))
+  queue.process('schedule-recovery', async () => {
+    await reconcileScheduledJobs(queue)
+    await queue.client.set(queue.toKey('schedule-recovery:last'), JSON.stringify({
+      completedAt: new Date().toISOString(),
+      commit: process.env.SOURCE_COMMIT ?? null,
+    }), 'EX', 900)
+  })
   const requestRecovery = () => {
     void queue.add('schedule-recovery', {}, {
       jobId: 'postify-schedule-recovery',

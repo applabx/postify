@@ -15,8 +15,8 @@ const JIT_WINDOW_MS = 5 * 60_000
 const REFRESHABLE = ['TWITTER', 'BLUESKY', 'PINTEREST'] as const
 
 export class ReauthRequiredError extends Error {
-  constructor() {
-    super('[REAUTH_REQUIRED] Reconnect this account before publishing.')
+  constructor(message = 'Reconnect this account before publishing.') {
+    super(`[REAUTH_REQUIRED] ${message}`)
   }
 }
 
@@ -144,7 +144,10 @@ export async function getPublishAccount(id: string, userId: string, allowRefresh
   const active = await readAccount(id, userId)
   if (!active) throw new ReauthRequiredError()
   const account = allowRefresh ? await refreshGrant(active, Date.now() + JIT_WINDOW_MS, true) : active
-  if (!account.accessToken || (account.tokenExpiry && account.tokenExpiry <= new Date())) throw new ReauthRequiredError()
+  if (!account.accessToken) throw new ReauthRequiredError()
+  if (account.tokenExpiry && account.tokenExpiry <= new Date()) {
+    throw new ReauthRequiredError('The access token expired. Reconnect this account before publishing.')
+  }
   return account
 }
 

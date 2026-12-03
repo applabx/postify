@@ -13,12 +13,13 @@ export async function reopenFailedTargets(postId: string, userId: string, expect
 
     const targets = await tx.postTarget.findMany({
       where: { postId, status: 'FAILED' },
-      include: { socialAccount: { select: { isActive: true, userId: true } } },
+      include: { socialAccount: { select: { isActive: true, userId: true, updatedAt: true } } },
     })
     const { retryable, uncertain, inactive } = classifyRetryable(
       targets.map((target) => target.socialAccount.userId === userId ? target : {
         ...target, socialAccount: { isActive: false },
       }),
+      post.updatedAt,
     )
 
     const reopened = await tx.postTarget.updateMany({

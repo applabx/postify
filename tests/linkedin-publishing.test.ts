@@ -455,6 +455,7 @@ test('LinkedIn validates member URNs and version configuration', async () => {
   assert.throws(() => getLinkedInMemberUrn('urn:li:organization:123'), /member identity/)
   assert.equal(linkedInApiVersion(''), '202611')
   assert.equal(linkedInApiVersion('202603'), '202603')
+  assert.equal(linkedInApiVersion('202506'), '202611')
   assert.throws(() => linkedInApiVersion('202613'), /version configuration/)
   await assert.rejects(postToLinkedInMember({
     accessToken: 'unused', authorUrn: 'urn:li:organization:123', text: 'blocked',

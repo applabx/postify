@@ -1,0 +1,72 @@
+import type { SocialAccount } from '@prisma/client'
+import { decryptSecret } from './secrets'
+import { http } from './oauth/http'
+import { getLinkedInMemberUrn, linkedInApiVersion } from './oauth/linkedin'
+import { getFacebookPages, getInstagramAccount, getMetaEffectiveExpiry, getMetaTokenInfo, META_GRAPH_VERSION } from './oauth/meta'
+
+const META_PUBLISH_SCOPES = ['pages_manage_posts', 'pages_show_list', 'instagram_content_publish'] as const
+const bearer = (token: string) => ({
+  headers: { Authorization: `Bearer ${token}` },
+  timeout: 8_000,
+  maxRedirects: 0,
+})
+
+export async function inspectProviderAccount(account: SocialAccount) {
+  const token = decryptSecret(account.accessToken)
+  switch (account.platform) {
+    case 'LINKEDIN': {
+      const me = await http.get<{ sub: string }>('https://api.linkedin.com/v2/userinfo', bearer(token))
+      return {
+        version: linkedInApiVersion(),
+        tokenAccepted: true,
+        identityMatches: getLinkedInMemberUrn(me.data.sub) === getLinkedInMemberUrn(account.externalId),
+        publishAccess: 'unverified',
+      }
+    }
+    case 'BLUESKY': {
+      const session = await http.get<{ did: string }>('https://bsky.social/xrpc/com.atproto.server.getSession', bearer(token))
+      return { tokenAccepted: true, identityMatches: session.data.did === account.externalId, publishAccess: 'unverified' }
+    }
+    case 'TWITTER': {
+      const me = await http.get<{ data?: { id: string } }>('https://api.twitter.com/2/users/me', bearer(token))
+      return { version: '2', tokenAccepted: true, identityMatches: me.data.data?.id === account.externalId, publishAccess: 'unverified' }
+    }
+    case 'FACEBOOK':
+    case 'INSTAGRAM': {
+      const pageToken = account.pageToken ? decryptSecret(account.pageToken) : token
+      const info = await getMetaTokenInfo(pageToken)
+      const pageId = account.pageId || info.profile_id || (account.platform === 'FACEBOOK' ? account.externalId : null)
+      const scoped = info.granular_scopes ?? []
+      const scopes = META_PUBLISH_SCOPES.filter(scope =>
+        info.scopes?.includes(scope) && !scoped.some(grant =>
+          grant.scope === scope && grant.target_ids.length > 0 && (!pageId || !grant.target_ids.includes(pageId)),
+        ),
+      )
+      if (!info.is_valid || !pageId || !/^[0-9]+$/.test(pageId)) {
+        return { version: META_GRAPH_VERSION, tokenAccepted: info.is_valid, identityMatches: null, scopes }
+      }
+      const [pages, instagram] = await Promise.allSettled([
+        getFacebookPages(token, pageId),
+        account.platform === 'INSTAGRAM' ? getInstagramAccount(pageId, pageToken) : Promise.resolve(null),
+      ])
+      const page = pages.status === 'fulfilled' ? pages.value.find(candidate => candidate.id === pageId) : undefined
+      const linked = account.platform === 'INSTAGRAM' && instagram.status === 'fulfilled'
+        ? instagram.value?.id === account.externalId
+        : null
+      return {
+        version: META_GRAPH_VERSION,
+        tokenAccepted: info.is_valid,
+        identityMatches: account.platform === 'FACEBOOK'
+          ? (info.profile_id ? info.profile_id === account.externalId : (page ? page.id === account.externalId : null))
+          : linked,
+        expiry: getMetaEffectiveExpiry(info),
+        scopes,
+        pageTasks: page?.tasks?.filter((task: unknown) => typeof task === 'string') ?? null,
+        instagramLinked: linked,
+        publishAccess: 'unverified',
+      }
+    }
+    default:
+      return { publishAccess: 'unsupported by this diagnostic' }
+  }
+}

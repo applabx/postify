@@ -147,7 +147,7 @@ export function validateDestinationContent(content: DestinationContent): string 
     return 'Bluesky allows up to 3,000 bytes of text.'
   }
 
-  if ('requiresImage' in capability && mediaUrls.length === 0) return `${name} requires an image.`
+  if ('requiresImage' in capability && mediaUrls.length === 0) return `${name} requires at least one image.`
   if (mediaUrls.length === 0) return null
   if (!mediaSupport.image) return `${name} media publishing is not available. Remove the attachments or post text only.`
   if (mediaUrls.length > mediaSupport.maxImages) {

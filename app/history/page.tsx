@@ -18,6 +18,7 @@ interface PostTarget {
     platform: string
     name: string
     isActive?: boolean
+    updatedAt?: string
     handle?: string
     avatarUrl?: string
   }
@@ -178,7 +179,7 @@ export default function HistoryPage() {
                         </span>
                         {post.mediaUrls.length > 0 && ` · ${post.mediaUrls.length} media`}
                       </div>
-                      {(post.status === 'FAILED' || post.status === 'PARTIAL') && classifyRetryable(post.targets).retryable.length > 0 && (
+                      {(post.status === 'FAILED' || post.status === 'PARTIAL') && classifyRetryable(post.targets, post.updatedAt).retryable.length > 0 && (
                         <button
                           onClick={(e) => { e.stopPropagation(); retryPost(post) }}
                           disabled={retrying === post.id}

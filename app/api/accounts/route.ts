@@ -10,8 +10,12 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const accounts = await prisma.socialAccount.findMany({
-    where: { userId: session.user.id, isActive: true },
+  const showReconnect = req.nextUrl.searchParams.get('includeReconnect') === 'true'
+  const records = await prisma.socialAccount.findMany({
+    where: {
+      userId: session.user.id,
+      OR: showReconnect ? [{ isActive: true }, { isActive: false, tokenExpiry: new Date(0) }] : [{ isActive: true }],
+    },
     select: {
       id: true,
       platform: true,
@@ -21,21 +25,20 @@ export async function GET(req: NextRequest) {
       handle: true,
       avatarUrl: true,
       tokenExpiry: true,
+      isActive: true,
+      refreshToken: true,
       createdAt: true,
       // Never expose accessToken to client
     },
     orderBy: [{ platform: 'asc' }, { name: 'asc' }],
   })
 
-  // Group by platform for the frontend
-  const grouped = accounts.reduce((acc: Record<string, any[]>, account: any) => {
-    if (!acc[account.platform]) acc[account.platform] = []
-    acc[account.platform].push({
-      ...account,
-      isExpired: account.tokenExpiry ? account.tokenExpiry < new Date() : false,
-    })
-    return acc
-  }, {} as Record<string, any[]>)  // eslint-disable-line
-
+  const accounts = records.map(({ refreshToken, isActive, ...account }) => ({
+    ...account,
+    isExpired: !isActive || Boolean(account.tokenExpiry && account.tokenExpiry < new Date() &&
+      !(refreshToken && ['TWITTER', 'BLUESKY', 'PINTEREST'].includes(account.platform))),
+  }))
+  const grouped: Record<string, typeof accounts> = {}
+  for (const account of accounts) (grouped[account.platform] ??= []).push(account)
   return NextResponse.json({ accounts, grouped })
 }

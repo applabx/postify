@@ -37,7 +37,7 @@ test('attachment limits enforce count, image formats and verified sizes', () => 
   assert.match(validateDestinationContent({ ...destination, mediaUrls: [mp4], mediaTypes: ['image'] }) ?? '', /image formats/)
   assert.match(validateDestinationContent({ ...destination, mediaUrls: [jpeg], mediaTypes: ['video'] }) ?? '', /video publishing/)
   assert.match(validateDestinationContent({ ...destination, platform: 'TWITTER', mediaUrls: [jpeg] }) ?? '', /media publishing is not available/)
-  assert.match(validateDestinationContent({ ...destination, platform: 'INSTAGRAM' }) ?? '', /requires an image/)
+  assert.match(validateDestinationContent({ ...destination, platform: 'INSTAGRAM' }) ?? '', /requires at least one image/)
   assert.match(validateDestinationContent({ ...destination, platform: 'INSTAGRAM', mediaUrls: [png] }) ?? '', /JPEG/)
   assert.equal(validateDestinationContent({ ...destination, platform: 'INSTAGRAM', mediaUrls: [jpeg] }), null)
   const blueskyLimit = PLATFORMS.BLUESKY.mediaSupport.maxImageSizeBytes

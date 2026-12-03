@@ -12,15 +12,15 @@ const MAX_LEN = 500
 function redactString(input: string): string {
   return input
     // Authorization headers
-    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, '$1 [REDACTED]')
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=|:-]{6,}/gi, '$1 [REDACTED]')
     // Secrets in query strings (?secret=…, ?access_token=…, ?code=…, ?state=…)
     .replace(
-      /([?&](?:code|access_token|refresh_token|id_token|secret|token|state|code_verifier)=)[^&\s"']+/gi,
+      /([?&](?:code|input_token|access_token|refresh_token|id_token|secret|token|state|code_verifier)=)[^&\s"']+/gi,
       '$1[REDACTED]'
     )
     // JSON / form encoded bodies
     .replace(
-      /("?(?:access_token|refresh_token|id_token|client_secret|code_verifier|secret|token|password|authorization|cookie)"?\s*[:=]\s*"?)([^",}&\s]{4,})/gi,
+      /("?(?:input_token|access_token|refresh_token|id_token|client_secret|code_verifier|secret|token|password|authorization|cookie)"?\s*[:=]\s*"?)([^",}&\s]{4,})/gi,
       '$1[REDACTED]'
     )
     // credentials embedded in URLs (https://user:pass@host)

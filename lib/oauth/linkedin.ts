@@ -212,7 +212,8 @@ export const DEFAULT_LINKEDIN_API_VERSION = '202611'
 export function linkedInApiVersion(configured = process.env.LINKEDIN_API_VERSION): string {
   const version = configured?.trim() || DEFAULT_LINKEDIN_API_VERSION
   if (!/^20\d{2}(0[1-9]|1[0-2])$/.test(version)) throw new Error('Invalid LinkedIn API version configuration')
-  return version
+  // The releases before January 2026 have been sunset by LinkedIn.
+  return version < '202601' ? DEFAULT_LINKEDIN_API_VERSION : version
 }
 
 export function getLinkedInMemberUrn(memberId: string): string {

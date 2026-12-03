@@ -107,9 +107,20 @@ test('P0-3: an existing schedule and its delayed Bull job survive the revision m
   const migratedJob = await queue.getJob('post:p')
   assert.ok(migratedJob)
   assert.equal(await migratedJob.getState(), 'delayed')
+  const recoveryCompleted = new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Bull schedule recovery did not complete')), 10_000)
+    queue.on('completed', job => {
+      if (job.name !== 'schedule-recovery') return
+      clearTimeout(timeout)
+      resolve()
+    })
+  })
   registerPublishProcessor(queue)
   await migratedJob.promote()
   await migratedJob.finished()
+  await recoveryCompleted
+  const recovery = JSON.parse((await queue.client.get(queue.toKey('schedule-recovery:last'))) ?? '{}')
+  assert.ok(Number.isFinite(Date.parse(recovery.completedAt)))
   assert.equal(providerCalls, 1)
   assert.equal((await prisma.post.findUniqueOrThrow({ where: { id: 'p' } })).status, 'PUBLISHED')
 })

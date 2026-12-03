@@ -14,7 +14,7 @@ import {
 import { postTweet, postToBluesky, postToPinterest, postToTumblr, uploadBlueskyBlob } from "@/lib/oauth/platforms"
 import { getManagedImageSize, validateManagedImages } from '@/lib/managed-media'
 import { downloadManagedImage } from '@/lib/media-download'
-import { getPublishAccount } from '@/lib/token-refresh'
+import { getPublishAccount, ReauthRequiredError } from '@/lib/token-refresh'
 import { effectiveDestinationText, PLATFORMS, validateDestinationContent } from '@/lib/platforms'
 import { publishPosts, publishTargets } from '@/lib/metrics'
 import { safeCaptureException } from '@/lib/sentry'
@@ -89,7 +89,10 @@ export async function publishPost(
         )
       } catch (error) {
         const uncertain = error instanceof UnknownProviderOutcome
-        const message = sanitizeForLog(error instanceof Error ? error.message : 'Unknown publishing error')
+        const graphCode = (error as { response?: { data?: { error?: { code?: number } } } })?.response?.data?.error?.code
+        const invalidMetaGrant = graphCode === 190 && (platform === 'FACEBOOK' || platform === 'INSTAGRAM')
+        const failure = invalidMetaGrant ? new ReauthRequiredError() : error
+        const message = sanitizeForLog(failure instanceof Error ? failure.message : 'Unknown publishing error')
         console.error(`Failed to post to ${platform}: ${message}`)
         publishTargets.inc({ platform, result: 'failure' })
         safeCaptureException(error, { phase: 'publish-target', platform, postId })
