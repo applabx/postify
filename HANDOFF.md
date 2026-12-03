@@ -38,6 +38,13 @@ Update at the end of every session (keep it short).
 
 
 
+
+## Phase 3A takeover (2026-12-04)
+
+- **Certified baseline verified**: `master` = production = `1993d835ba91b7cdf30e99162d58d4b659c3db22`, fingerprint `0bd7ec809c2e2e03…`, db/redis/queue/worker healthy. Codex's remediation (PRs #51/#52) is preserved; no safety protection was weakened.
+- **Local suite discrepancy**: this workspace runs 127 tests with 32 failures, while CI certified 131/131. Root causes found locally: `CLOUDINARY_CLOUD_NAME` is not set in the dev `.env` (managed-media policy rejects the test fixtures) and the dev Redis requires AUTH for ad-hoc probes. Migrations are already applied. **Do not treat the local result as a code regression until the dev env is aligned with the CI env.**
+- Real-publishing canaries are specified in `PHASE-3A-CANARY-APPROVAL.md` and require explicit owner approval per canary.
+
 # HANDOFF — Phase 2F coding handoff to Claude Code (2026-12-03)
 
 ## Read this first
