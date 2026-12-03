@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import styles from './compose.module.css'
-import { countDestinationCharacters, effectiveDestinationText, PLATFORMS, validateDestinationContent } from '@/lib/platforms'
+import { countDestinationCharacters, effectiveDestinationText, PLATFORMS, validateDestinationContent, type XTextParser } from '@/lib/platforms'
 import { APP_TZ, APP_TZ_LABEL, dayKeyInZone, formatInZone, validateSchedule, zonedTimeToUtc } from '@/lib/time'
 
 interface SocialAccount {
@@ -27,18 +27,24 @@ function getReadinessIssues(params: {
   mediaUrls: string[]
   text: string
   overrides: Record<string, string>
+  parseXText?: XTextParser
+  xValidationFailed: boolean
 }): string[] {
-  const { accounts, selectedAccountIds, mediaUrls, text, overrides } = params
+  const { accounts, selectedAccountIds, mediaUrls, text, overrides, parseXText, xValidationFailed } = params
   const issues: string[] = []
   for (const account of Object.values(accounts).flat()) {
     if (!selectedAccountIds.has(account.id)) continue
+    if (account.platform === 'TWITTER' && xValidationFailed) {
+      issues.push('Could not load X text validation. Reload the page to try again.')
+      continue
+    }
     if (account.isExpired) issues.push(`Reconnect ${account.name} before posting.`)
     const error = validateDestinationContent({
       platform: account.platform,
       accountType: account.accountType,
       text: effectiveDestinationText(text, overrides[account.id]),
       mediaUrls,
-    })
+    }, parseXText)
     if (error) issues.push(`${account.name}: ${error}`)
   }
   return issues
@@ -70,7 +76,20 @@ export default function ComposePage() {
   // One stable key per submit intent: repeat clicks cannot create duplicates.
   const [submissionKey, setSubmissionKey] = useState(() => (globalThis.crypto?.randomUUID?.() ?? String(Date.now())))
 
-  const readinessIssues = getReadinessIssues({ accounts, selectedAccountIds, mediaUrls, text, overrides })
+  const [parseXText, setParseXText] = useState<XTextParser>()
+  const [xValidationFailed, setXValidationFailed] = useState(false)
+  const xSelected = accounts.TWITTER?.some(account => selectedAccountIds.has(account.id)) ?? false
+  useEffect(() => {
+    if (!xSelected || parseXText) return
+    let cancelled = false
+    void import('twitter-text/dist/parseTweet').then(
+      module => { if (!cancelled) setParseXText(() => module.default) },
+      () => { if (!cancelled) setXValidationFailed(true) },
+    )
+    return () => { cancelled = true }
+  }, [xSelected, parseXText])
+
+  const readinessIssues = getReadinessIssues({ accounts, selectedAccountIds, mediaUrls, text, overrides, parseXText, xValidationFailed: !parseXText && xValidationFailed })
   const publishBlocked = readinessIssues.length > 0
 
   // Redirect if not logged in
@@ -394,7 +413,7 @@ export default function ComposePage() {
               const account = platform ? (accounts[platform] || []).find((a: any) => a.id === accountId) : null
               const limit = platform ? PLATFORMS[platform as keyof typeof PLATFORMS]?.charLimit : undefined
               const value = overrides[accountId] || ''
-              const length = countDestinationCharacters(platform ?? '', value)
+              const length = countDestinationCharacters(platform ?? '', value, parseXText)
               const over = limit ? length > limit : false
               return (
                 <details key={accountId} style={{ marginBottom: 6 }} open={Boolean(value)}>
@@ -407,11 +426,11 @@ export default function ComposePage() {
                     placeholder="Leave empty to use the shared text"
                     value={value}
                     onChange={e => setOverrides(prev => ({ ...prev, [accountId]: e.target.value }))}
-                    maxLength={limit ? limit + 500 : undefined}
+                    maxLength={platform === 'TWITTER' ? 63206 : limit ? limit + 500 : undefined}
                   />
                   {limit && (
                     <div style={{ fontSize: 11, color: over ? '#d94040' : '#8888a0' }}>
-                      {length}/{limit}
+                      {platform === 'TWITTER' && !parseXText ? '…' : length}/{limit}
                     </div>
                   )}
                 </details>
@@ -632,7 +651,7 @@ export default function ComposePage() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
               {selectedAccounts.map(account => {
                 const platform = PLATFORMS[account.platform as keyof typeof PLATFORMS]
-                const count = countDestinationCharacters(account.platform, effectiveDestinationText(text, overrides[account.id]))
+                const count = countDestinationCharacters(account.platform, effectiveDestinationText(text, overrides[account.id]), parseXText)
                 const over = count > platform.charLimit
                 const warn = count > platform.charLimit * 0.85
                 const selected = previewAccount?.id === account.id
@@ -647,7 +666,7 @@ export default function ComposePage() {
                     <span aria-hidden="true" style={{ width: 20, height: 20, flexShrink: 0, borderRadius: 5, background: platform.color + '22', color: platform.color, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 9, fontWeight: 700 }}>{platform.icon}</span>
                     <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere', fontSize: 12, color: '#555570' }}>{account.name}</span>
                     <span style={{ fontSize: 11, fontFamily: 'monospace', color: over ? '#d94040' : warn ? '#c47d00' : '#1a9e65', background: over ? 'rgba(217,64,64,0.08)' : warn ? 'rgba(196,125,0,0.08)' : 'rgba(26,158,101,0.08)', padding: '2px 6px', borderRadius: 4 }}>
-                      {count}/{platform.charLimit}
+                      {account.platform === 'TWITTER' && !parseXText ? '…' : count}/{platform.charLimit}
                     </span>
                   </button>
                 )

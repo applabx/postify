@@ -8,7 +8,8 @@ import { rateLimitAsync, rateLimitKey, RATE_LIMITS } from '@/lib/rate-limit'
 import { getManagedImageSize, validateManagedImages } from '@/lib/managed-media'
 import { formatValidationError } from '@/lib/validation-error'
 import { safeError } from '@/lib/safe-error'
-import { detectMediaType, effectiveDestinationText, validateDestinationContent } from '@/lib/platforms'
+import { detectMediaType, effectiveDestinationText } from '@/lib/platforms'
+import { validateServerDestinationContent } from '@/lib/platform-validation'
 
 const POST_STATUSES = ['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED', 'CANCELLED'] as const
 
@@ -135,7 +136,7 @@ export async function POST(req: NextRequest) {
   const mediaTypes = mediaUrls.map(detectMediaType)
   if (!isDraft) {
     for (const account of accounts) {
-      const error = validateDestinationContent({
+      const error = validateServerDestinationContent({
         platform: account.platform,
         accountType: account.accountType,
         text: effectiveDestinationText(text, overrides?.[account.id]),

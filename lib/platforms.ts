@@ -1,5 +1,3 @@
-import parseTweet from 'twitter-text/dist/parseTweet'
-
 export const MANAGED_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 
 export const PLATFORMS = {
@@ -124,14 +122,16 @@ export function detectMediaType(url: string): 'image' | 'video' {
 
 const blueskySegmenter = new Intl.Segmenter('en', { granularity: 'grapheme' })
 
-export function countDestinationCharacters(platform: string, text: string): number {
-  if (platform === 'TWITTER') return parseTweet(text).weightedLength
+export type XTextParser = (text: string) => { weightedLength: number; valid: boolean }
+
+export function countDestinationCharacters(platform: string, text: string, parseXText?: XTextParser): number {
+  if (platform === 'TWITTER' && parseXText) return parseXText(text).weightedLength
   if (platform === 'BLUESKY') return Array.from(blueskySegmenter.segment(text)).length
   return text.length
 }
 
 /** Validate effective content for a single connected destination. */
-export function validateDestinationContent(content: DestinationContent): string | null {
+export function validateDestinationContent(content: DestinationContent, parseXText?: XTextParser): string | null {
   const { platform, accountType, text, mediaUrls, mediaTypes, mediaSizesBytes } = content
   if (!Object.hasOwn(PLATFORMS, platform)) return 'Publishing to this platform is unavailable.'
   const capability = PLATFORMS[platform as PlatformId]
@@ -144,7 +144,8 @@ export function validateDestinationContent(content: DestinationContent): string 
   }
   if (!text.trim() && mediaUrls.length === 0) return `${name} requires text or an image.`
 
-  const parsedXText = platform === 'TWITTER' ? parseTweet(text) : null
+  if (platform === 'TWITTER' && !parseXText) return 'X text validation is loading.'
+  const parsedXText = platform === 'TWITTER' ? parseXText?.(text) : null
   const characters = parsedXText?.weightedLength ?? countDestinationCharacters(platform, text)
   if (characters > charLimit) {
     const unit = parsedXText ? 'weighted characters' : 'characters'

@@ -15,7 +15,8 @@ import { postTweet, postToBluesky, postToPinterest, postToTumblr, uploadBlueskyB
 import { getManagedImageSize, validateManagedImages } from '@/lib/managed-media'
 import { downloadManagedImage } from '@/lib/media-download'
 import { getPublishAccount, ReauthRequiredError } from '@/lib/token-refresh'
-import { effectiveDestinationText, PLATFORMS, validateDestinationContent } from '@/lib/platforms'
+import { effectiveDestinationText, PLATFORMS } from '@/lib/platforms'
+import { validateServerDestinationContent } from '@/lib/platform-validation'
 import { publishPosts, publishTargets } from '@/lib/metrics'
 import { safeCaptureException } from '@/lib/sentry'
 import { markUncertain } from '@/lib/publishing-outcome'
@@ -143,7 +144,7 @@ async function publishToTarget(
   const mediaError = validateManagedImages(mediaUrls, mediaScope)
   if (mediaError) throw new Error(mediaError)
 
-  const capabilityError = validateDestinationContent({
+  const capabilityError = validateServerDestinationContent({
     platform: acc.platform,
     accountType: acc.accountType,
     text,

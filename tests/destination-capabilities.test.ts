@@ -1,3 +1,5 @@
+import parseTweet from 'twitter-text/dist/parseTweet'
+import { validateServerDestinationContent as validateDestinationContent } from '../lib/platform-validation'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -5,7 +7,7 @@ import {
   effectiveDestinationText,
   MANAGED_IMAGE_MAX_BYTES,
   PLATFORMS,
-  validateDestinationContent,
+  validateDestinationContent as validateClientDestinationContent,
 } from '../lib/platforms'
 
 const jpeg = 'https://res.cloudinary.com/test/image/upload/v1/postify/owner/photo.jpg'
@@ -49,14 +51,20 @@ test('X applies provider weights to CJK, joined emoji, and t.co links', () => {
   const joinedEmoji = '👩‍🚀'
   const link = `https://example.com/${'a'.repeat(360)}`
 
-  assert.equal(countDestinationCharacters('TWITTER', '漢'.repeat(140)), 280)
+  assert.equal(countDestinationCharacters('TWITTER', '漢'.repeat(140), parseTweet), 280)
   assert.equal(validateDestinationContent({ ...x, text: '漢'.repeat(140) }), null)
   assert.match(validateDestinationContent({ ...x, text: '漢'.repeat(141) }) ?? '', /280 weighted characters.*282/)
-  assert.equal(countDestinationCharacters('TWITTER', joinedEmoji.repeat(140)), 280)
+  assert.equal(countDestinationCharacters('TWITTER', joinedEmoji.repeat(140), parseTweet), 280)
   assert.equal(validateDestinationContent({ ...x, text: joinedEmoji.repeat(140) }), null)
   assert.match(validateDestinationContent({ ...x, text: joinedEmoji.repeat(141) }) ?? '', /280 weighted characters.*282/)
-  assert.equal(countDestinationCharacters('TWITTER', link), 23)
+  assert.equal(countDestinationCharacters('TWITTER', link, parseTweet), 23)
   assert.equal(validateDestinationContent({ ...x, text: `${'a'.repeat(256)} ${link}` }), null)
   assert.match(validateDestinationContent({ ...x, text: `${'a'.repeat(257)} ${link}` }) ?? '', /280 weighted characters.*281/)
   assert.match(validateDestinationContent({ ...x, text: 'Hello\uffff' }) ?? '', /does not accept some characters/)
+})
+
+test('X composer blocks submission until weighted validation has loaded', () => {
+  const x = { ...destination, platform: 'TWITTER', text: '漢'.repeat(141) }
+  assert.match(validateClientDestinationContent(x) ?? '', /text validation is loading/)
+  assert.match(validateClientDestinationContent(x, parseTweet) ?? '', /280 weighted characters.*282/)
 })

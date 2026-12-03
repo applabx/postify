@@ -6,7 +6,8 @@ import { updatePostBeforeDispatch } from '@/lib/schedule-fence'
 import { safeError } from '@/lib/safe-error'
 import { getManagedImageSize, validateManagedImages } from '@/lib/managed-media'
 import { z } from 'zod'
-import { detectMediaType, effectiveDestinationText, validateDestinationContent } from '@/lib/platforms'
+import { detectMediaType, effectiveDestinationText } from '@/lib/platforms'
+import { validateServerDestinationContent } from '@/lib/platform-validation'
 
 // GET /api/posts/[id]
 export async function GET(
@@ -208,7 +209,7 @@ export async function PATCH(
       if (!account?.isActive || account.userId !== session.user.id) {
         return NextResponse.json({ error: 'Reconnect or remove the unavailable destination' }, { status: 400 })
       }
-      const error = validateDestinationContent({
+      const error = validateServerDestinationContent({
         platform: account.platform,
         accountType: account.accountType,
         text: effectiveDestinationText(text ?? post.text, content),
