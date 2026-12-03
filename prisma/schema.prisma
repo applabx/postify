@@ -106,6 +106,9 @@ model Post {
   status      PostStatus @default(DRAFT)
   publishedAt DateTime?
   scheduledAt DateTime?
+  // Bumped on every cancel/reschedule; a queued job may only dispatch when its
+  // embedded revision still matches this value (obsolete-job rejection).
+  scheduleRevision Int @default(0)
 
   createdAt   DateTime   @default(now())
   updatedAt   DateTime   @updatedAt

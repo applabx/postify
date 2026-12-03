@@ -68,6 +68,21 @@ export async function DELETE(
     return NextResponse.json({ error: 'Only drafts and scheduled posts can be removed' }, { status: 400 })
   }
 
+  // Atomic cancel: bump the revision and only transition a still-SCHEDULED post.
+  const cancelled = await prisma.post.updateMany({
+    where: { id: post.id, status: 'SCHEDULED' },
+    data: {
+      status: 'FAILED',
+      scheduleRevision: { increment: 1 },
+    },
+  })
+  if (cancelled.count === 0) {
+    return NextResponse.json(
+      { error: 'This post is already publishing or no longer scheduled — cancellation did not prevent publication.' },
+      { status: 409 }
+    )
+  }
+
   // Remove from BullMQ queue
   if (post.scheduledJob?.bullJobId) {
     try {
@@ -146,6 +161,8 @@ export async function PATCH(
       ...(text !== undefined && { text }),
       scheduledAt,
       status: scheduledAt ? 'SCHEDULED' : 'DRAFT',
+      // Bump the revision so any job already queued for the old time is obsolete.
+      ...(scheduledAt && post.status === 'SCHEDULED' && { scheduleRevision: { increment: 1 } }),
     },
   })
 
@@ -167,14 +184,16 @@ export async function PATCH(
       await cancelScheduledPost(post.scheduledJob.bullJobId).catch(() => {})
     }
     if (scheduledAt) {
-      const bullJobId = await schedulePost(post.id, scheduledAt)
+      const fresh = await prisma.post.findUniqueOrThrow({ where: { id: post.id }, select: { scheduleRevision: true } })
+      const bullJobId = await schedulePost(post.id, scheduledAt, fresh.scheduleRevision)
       await prisma.scheduledJob.update({ where: { postId: post.id }, data: { bullJobId, runAt: scheduledAt } })
     } else {
       await prisma.scheduledJob.delete({ where: { postId: post.id } })
     }
   } else if (scheduledAt) {
     const { schedulePost } = await import('@/lib/scheduler')
-    const bullJobId = await schedulePost(post.id, scheduledAt)
+    const fresh = await prisma.post.findUniqueOrThrow({ where: { id: post.id }, select: { scheduleRevision: true } })
+    const bullJobId = await schedulePost(post.id, scheduledAt, fresh.scheduleRevision)
     await prisma.scheduledJob.create({
       data: { postId: post.id, userId: session.user.id, bullJobId, runAt: scheduledAt },
     })
