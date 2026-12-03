@@ -202,7 +202,7 @@ const LINKEDIN_REST = 'https://api.linkedin.com/rest'
 
 export function linkedInApiVersion(): string {
   // LinkedIn-Version is YYYYMM and must be a recent, supported version.
-  return process.env.LINKEDIN_API_VERSION || '202506'
+  return process.env.LINKEDIN_API_VERSION || '202603'
 }
 
 export function getLinkedInMemberUrn(memberId: string): string {
@@ -377,6 +377,12 @@ export async function postToLinkedInMember(params: {
     (res.headers?.['x-restli-id'] as string | undefined) ||
     (res.headers?.['X-RestLi-Id'] as string | undefined) ||
     (res.data?.id as string | undefined)
-  if (!id) throw new Error('LinkedIn accepted the post but returned no post id')
+  if (!id) {
+    // Accepted without an identifier: the write may have happened, so the caller
+    // must treat this as an ambiguous outcome, never as a normal retryable failure.
+    throw new LinkedInAmbiguousError(
+      'LinkedIn accepted the post but returned no post id — verify on LinkedIn before retrying'
+    )
+  }
   return id
 }

@@ -92,3 +92,46 @@ export const PLATFORMS = {
 
 export type Platform = typeof PLATFORMS[keyof typeof PLATFORMS] & { note?: string }
 export type PlatformId = keyof typeof PLATFORMS
+
+export interface DestinationContent {
+  platform: string
+  accountType: string
+  text: string
+  mediaUrls: string[]
+  mediaTypes: string[]
+}
+
+/**
+ * Authoritative, account-type-specific capability check shared by the composer,
+ * the API and the worker. Returns an actionable error, or null when the
+ * destination can accept the content exactly as submitted. Nothing is ever
+ * silently dropped or truncated.
+ */
+export function validateDestinationContent(content: DestinationContent): string | null {
+  const { platform, accountType, text, mediaUrls, mediaTypes } = content
+  const media = mediaUrls ?? []
+  const types = mediaTypes ?? []
+  const name = PLATFORMS[platform as keyof typeof PLATFORMS]?.name ?? platform
+
+  const limit = PLATFORMS[platform as keyof typeof PLATFORMS]?.charLimit
+  if (limit && text.length > limit) {
+    return `${name} allows ${limit} characters; this post has ${text.length}.`
+  }
+
+  if (platform === 'TWITTER' && media.length > 0) {
+    return 'X media publishing is not available yet — remove the attachments or post text only.'
+  }
+  if (platform === 'LINKEDIN' && media.length > 1) {
+    return 'LinkedIn supports a single image on personal profiles; remove the extra attachments.'
+  }
+  if ((platform === 'INSTAGRAM' || platform === 'PINTEREST') && media.length === 0) {
+    return `${name} requires at least one image.`
+  }
+  if (types.some((t) => t === 'video') && platform !== 'INSTAGRAM') {
+    return `${name} video publishing is not available yet.`
+  }
+  if (accountType === 'GROUP' && platform === 'FACEBOOK') {
+    return 'Facebook Groups publishing was retired by Meta — connect a Page instead.'
+  }
+  return null
+}

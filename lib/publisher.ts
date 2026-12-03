@@ -16,6 +16,7 @@ import {
 } from '@/lib/oauth/meta'
 import { postTweet, postToBluesky, postToPinterest, postToTumblr, uploadBlueskyBlob } from "@/lib/oauth/platforms"
 import { validateMediaUrlDns } from "@/lib/media-url"
+import { validateDestinationContent } from '@/lib/platforms'
 import { publishPosts, publishTargets } from '@/lib/metrics'
 import { safeCaptureException } from '@/lib/sentry'
 import { markUncertain } from '@/lib/publishing-outcome'
@@ -24,7 +25,7 @@ type SocialAccount = {
   id: string; platform: string; accountType: string; externalId: string
   name: string; handle?: string | null; accessToken: string
   refreshToken?: string | null; pageId?: string | null; pageToken?: string | null
-  tokenExpiry?: Date | null
+  tokenExpiry?: Date | null; isActive?: boolean
 }
 type PostTarget = { id: string; socialAccount: SocialAccount }
 
@@ -88,6 +89,13 @@ export async function publishPost(postId: string): Promise<PublishResult> {
         // Per-destination override wins; shared text otherwise.
         const targetText = (target.content && target.content.trim()) || post.text
         const externalId = await publishToTarget(targetText, post.mediaUrls, post.mediaTypes, target)
+        if (!externalId || String(externalId).trim() === '') {
+          // Provider accepted but gave no identifier: the outcome is ambiguous and
+          // must never be recorded as a success.
+          const ambiguous = new Error('Provider accepted the post but returned no external id — verify on the platform before retrying')
+          ;(ambiguous as { ambiguous?: boolean }).ambiguous = true
+          throw ambiguous
+        }
         await prisma.postTarget.update({
           where: { id: target.id },
           data: { status: 'SUCCESS', externalPostId: externalId, publishedAt: new Date() },
@@ -152,6 +160,10 @@ export async function publishPost(postId: string): Promise<PublishResult> {
 // Route to the correct platform publisher
 // ─────────────────────────────────────────────────────────────────────────────
 
+class ReauthRequiredError extends Error {
+  constructor(message: string) { super(message); this.name = 'ReauthRequiredError' }
+}
+
 async function publishToTarget(
   text: string,
   mediaUrls: string[],
@@ -172,6 +184,24 @@ async function publishToTarget(
     }
     return `dry-run:${acc.platform}:${target.id}:${Date.now()}`
   }
+
+  // ─── Pre-dispatch safety: no provider call for unusable accounts ─────────
+  if (acc.isActive === false) {
+    throw new ReauthRequiredError('[REAUTH_REQUIRED] This account is disconnected — reconnect it before publishing.')
+  }
+  if (acc.tokenExpiry && acc.tokenExpiry.getTime() <= Date.now() && acc.platform !== 'LINKEDIN') {
+    throw new ReauthRequiredError('[REAUTH_REQUIRED] The access token expired — reconnect this account.')
+  }
+
+  // ─── Capability gate (never silently drop media) ─────────────────────────
+  const capabilityError = validateDestinationContent({
+    platform: acc.platform,
+    accountType: acc.accountType,
+    text,
+    mediaUrls,
+    mediaTypes,
+  })
+  if (capabilityError) throw new Error(capabilityError)
 
   const accessToken = decryptSecret(acc.accessToken)
   const refreshToken = acc.refreshToken ? decryptSecret(acc.refreshToken) : null

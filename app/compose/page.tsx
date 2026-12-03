@@ -87,6 +87,8 @@ export default function ComposePage() {
   const [autosave, setAutosave] = useState<'idle' | 'saving' | 'saved'>('idle')
   const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string> } | null>(null)
   const [draftBusy, setDraftBusy] = useState(false)
+  // One stable key per submit intent: repeat clicks cannot create duplicates.
+  const [submissionKey, setSubmissionKey] = useState(() => (globalThis.crypto?.randomUUID?.() ?? String(Date.now())))
 
   const readinessIssues = getReadinessIssues({ accounts, selectedAccountIds, mediaUrls, text })
   const publishBlocked = readinessIssues.length > 0
@@ -249,6 +251,7 @@ export default function ComposePage() {
       text,
       mediaUrls,
       targetAccountIds: [...selectedAccountIds],
+      submissionKey,
       ...(Object.keys(cleanedOverrides).length > 0 && { overrides: cleanedOverrides }),
     }
 
@@ -275,10 +278,12 @@ export default function ComposePage() {
       } else if (schedule) {
         setResult({ type: 'success', msg: `Scheduled for ${formatInZone(zonedTimeToUtc(scheduledAt, scheduledTime))} (${APP_TZ_LABEL})` })
         setText('')
+        setSubmissionKey(globalThis.crypto?.randomUUID?.() ?? String(Date.now()))
       } else if (data.status === 'published') {
         setResult({ type: 'success', msg: `Published to all ${data.successCount} destination${data.successCount !== 1 ? 's' : ''} successfully.` })
         setText('')
         setMediaUrls([])
+        setSubmissionKey(globalThis.crypto?.randomUUID?.() ?? String(Date.now()))
       } else if (data.status === 'partial') {
         setResult({ type: 'partial', msg: `Published to ${data.successCount} of ${data.totalTargets} destinations. ${data.failCount} failed.` })
       } else {
