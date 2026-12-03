@@ -5,11 +5,12 @@ import { prisma } from '@/lib/prisma'
 import { publishPost } from '@/lib/publisher'
 import { z } from 'zod'
 import { rateLimitAsync, rateLimitKey, RATE_LIMITS } from '@/lib/rate-limit'
-import { validateManagedImages } from '@/lib/managed-media'
+import { getManagedImageSize, validateManagedImages } from '@/lib/managed-media'
 import { formatValidationError } from '@/lib/validation-error'
+import { safeError } from '@/lib/safe-error'
 import { detectMediaType, effectiveDestinationText, validateDestinationContent } from '@/lib/platforms'
 
-const POST_STATUSES = ['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED'] as const
+const POST_STATUSES = ['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED', 'CANCELLED'] as const
 
 const CreatePostSchema = z.object({
   text: z.string().min(1).max(63206),
@@ -22,7 +23,7 @@ const CreatePostSchema = z.object({
   isDraft: z.boolean().optional(),
   // Durable owner-scoped idempotency key: repeated submits of the same click
   // resolve to the same post instead of creating duplicates.
-  submissionKey: z.string().min(8).max(128).optional(),
+  submissionKey: z.string().trim().min(8).max(128).optional(),
 })
 
 const ListPostsQuery = z.object({
@@ -67,6 +68,38 @@ export async function POST(req: NextRequest) {
 
   const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, isDraft, submissionKey } = parsed.data
 
+  const submission = {
+    userId: session.user.id,
+    submissionKey,
+    text,
+    mediaUrls,
+    mediaTypes: mediaUrls.map(detectMediaType),
+    status: isDraft ? 'DRAFT' as const : scheduledAt ? 'SCHEDULED' as const : 'PUBLISHING' as const,
+    scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
+    targets: targetAccountIds.map((accountId) => ({
+      socialAccountId: accountId,
+      content: overrides?.[accountId]?.trim() ? overrides[accountId] : null,
+    })),
+  }
+  const { createPostIdempotent, findPostSubmission, SubmissionConflictError, SubmissionKeyRequiredError } =
+    await import('@/lib/post-idempotency')
+  const duplicate = (postId: string) => NextResponse.json({ postId, status: 'duplicate-ignored', duplicate: true })
+  const conflict = () => NextResponse.json(
+    { error: 'This submission key was already used with different content. Refresh and try again.' },
+    { status: 409 },
+  )
+
+  try {
+    const existing = await findPostSubmission(submission)
+    if (existing) return duplicate(existing.id)
+  } catch (error) {
+    if (error instanceof SubmissionKeyRequiredError) {
+      return NextResponse.json({ error: error.message }, { status: 400 })
+    }
+    if (error instanceof SubmissionConflictError) return conflict()
+    throw error
+  }
+
   const mediaError = validateManagedImages(mediaUrls, { ownerId: session.user.id })
   if (mediaError) return NextResponse.json({ error: mediaError }, { status: 400 })
 
@@ -103,43 +136,22 @@ export async function POST(req: NextRequest) {
         text: effectiveDestinationText(text, overrides?.[account.id]),
         mediaUrls,
         mediaTypes,
+        mediaSizesBytes: mediaUrls.map(getManagedImageSize),
       })
       if (error) return NextResponse.json({ error, accountId: account.id }, { status: 400 })
     }
   }
 
   // Create the post + all target rows, idempotently per submission key.
-  const { createPostIdempotent, SubmissionConflictError } = await import('@/lib/post-idempotency')
   let createdResult
   try {
-    createdResult = await createPostIdempotent({
-    userId: session.user.id,
-    submissionKey: submissionKey ?? null,
-    text,
-    mediaUrls,
-    mediaTypes,
-    status: isDraft ? 'DRAFT' : scheduledAt ? 'SCHEDULED' : 'PUBLISHING',
-    scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
-    targets: targetAccountIds.map((accountId) => ({
-      socialAccountId: accountId,
-      content: overrides?.[accountId]?.trim() ? overrides[accountId] : null,
-    })),
-    })
-  } catch (err) {
-    if (err instanceof SubmissionConflictError) {
-      return NextResponse.json(
-        { error: 'This submission key was already used with different content. Refresh and try again.' },
-        { status: 409 }
-      )
-    }
-    throw err
+    createdResult = await createPostIdempotent(submission)
+  } catch (error) {
+    if (error instanceof SubmissionConflictError) return conflict()
+    throw error
   }
   const { post, created } = createdResult
-
-  if (!created) {
-    // Duplicate submit (double click / retry) — return the original submission.
-    return NextResponse.json({ postId: post.id, status: 'duplicate-ignored', duplicate: true })
-  }
+  if (!created) return duplicate(post.id)
 
   // ─── Draft ────────────────────────────────────────────────────────────────
   if (isDraft) {
@@ -148,16 +160,10 @@ export async function POST(req: NextRequest) {
 
   // ─── Scheduled post ───────────────────────────────────────────────────────
   if (scheduledAt) {
-    const { schedulePost } = await import('@/lib/scheduler')
-    const current = await prisma.post.findUniqueOrThrow({ where: { id: post.id }, select: { scheduleRevision: true } })
-    const bullJobId = await schedulePost(post.id, new Date(scheduledAt), current.scheduleRevision)
-    await prisma.scheduledJob.create({
-      data: {
-        postId: post.id,
-        userId: session.user.id,
-        bullJobId,
-        runAt: new Date(scheduledAt),
-      },
+    const { queueScheduledPost } = await import('@/lib/scheduler')
+    const bullJobId = await queueScheduledPost({ ...post, scheduledAt: new Date(scheduledAt) }).catch((error) => {
+      console.warn('Scheduled post saved. Queue recovery will retry the enqueue:', safeError(error))
+      return null
     })
     return NextResponse.json({ postId: post.id, status: 'scheduled', bullJobId })
   }
@@ -167,7 +173,7 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({
     postId: post.id,
-    status: result.failCount === 0 ? 'published' : result.successCount === 0 ? 'failed' : 'partial',
+    status: result.status.toLowerCase(),
     successCount: result.successCount,
     failCount: result.failCount,
     totalTargets: result.totalTargets,
@@ -229,7 +235,7 @@ export async function GET(req: NextRequest) {
       targets: {
         include: {
           socialAccount: {
-            select: { id: true, platform: true, name: true, avatarUrl: true },
+            select: { id: true, platform: true, name: true, avatarUrl: true, isActive: true },
           },
         },
       },

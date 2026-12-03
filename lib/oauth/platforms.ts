@@ -283,7 +283,7 @@ export async function postToTumblr(params: {
   return new Promise((resolve, reject) => {
     client.createPost(params.blogIdentifier, postBody, (err: any, data: any) => {
       if (err) reject(err)
-      else resolve(String(data?.id || data?.id_string || 'ok'))
+      else resolve(String(data?.id_string ?? data?.id ?? ''))
     })
   })
 }

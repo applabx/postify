@@ -1,74 +1,43 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
+import { z } from 'zod'
 import { authOptions } from '@/lib/auth'
-import { prisma } from '@/lib/prisma'
+import { reopenFailedTargets } from '@/lib/publish-retry'
 import { publishPost } from '@/lib/publisher'
-import { classifyRetryable } from '@/lib/publishing-outcome'
 
-/**
- * POST /api/posts/[id]/retry — retry the failed targets of a post.
- *
- * Safety rules (enforced server-side, not just in the UI):
- *  - uncertain outcomes are NEVER retried: the provider may already have the
- *    post, so a retry could double-publish; the caller must reconcile manually.
- *  - targets on disconnected accounts are skipped with a reconnect hint.
- *  - a post currently publishing cannot be retried (409).
- */
-export async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+const RetrySchema = z.object({ expectedUpdatedAt: z.string().datetime() })
+
+export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(authOptions)
   if (!session?.user?.id) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+
+  const body = RetrySchema.safeParse(await req.json().catch(() => null))
+  if (!body.success) {
+    return NextResponse.json({ error: 'Refresh the post before retrying.' }, { status: 400 })
+  }
+
   const { id } = await params
-
-  const post = await prisma.post.findFirst({
-    where: { id, userId: session.user.id },
-    include: { targets: { include: { socialAccount: { select: { isActive: true } } } } },
-  })
-  if (!post) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (post.status === 'PUBLISHING') {
-    return NextResponse.json({ error: 'This post is currently publishing' }, { status: 409 })
+  const reopened = await reopenFailedTargets(id, session.user.id, new Date(body.data.expectedUpdatedAt))
+  if (reopened.state === 'missing') return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (reopened.state === 'stale') {
+    return NextResponse.json({ error: 'This post has changed. Refresh its results before retrying.' }, { status: 409 })
+  }
+  if (reopened.state === 'blocked') {
+    const error = reopened.uncertain > 0
+      ? 'Verify uncertain destinations on their platforms before retrying.'
+      : reopened.inactive > 0
+        ? 'Reconnect the affected accounts before retrying.'
+        : 'No failed targets to retry.'
+    return NextResponse.json({ error, uncertain: reopened.uncertain, inactive: reopened.inactive }, { status: 409 })
   }
 
-  const { retryable, uncertain, inactive } = classifyRetryable(post.targets)
-  if (uncertain.length > 0) {
-    return NextResponse.json(
-      {
-        error: 'Some destinations have an uncertain outcome. Verify them on the platform before retrying.',
-        uncertain: uncertain.length,
-      },
-      { status: 409 }
-    )
-  }
-  if (retryable.length === 0) {
-    return NextResponse.json(
-      {
-        error:
-          inactive.length > 0
-            ? 'Reconnect the affected accounts before retrying.'
-            : 'No failed targets to retry',
-        inactive: inactive.length,
-      },
-      { status: 409 }
-    )
-  }
-
-  // Atomic conditional retry: only targets still FAILED can be reopened, so a
-  // concurrent publish/retry that already claimed or finalized them is never
-  // overwritten and successes are never re-published.
-  const reopened = await prisma.postTarget.updateMany({
-    where: { id: { in: retryable }, status: 'FAILED' },
-    data: { status: 'PENDING', errorMessage: null, publishedAt: null },
-  })
-  if (reopened.count === 0) {
-    return NextResponse.json({ error: 'Those destinations are no longer retryable', retried: 0 }, { status: 409 })
-  }
-  await prisma.post.update({ where: { id: post.id }, data: { status: 'PUBLISHING' } })
-
-  const result = await publishPost(post.id)
+  const result = await publishPost(id)
   return NextResponse.json({
     retried: reopened.count,
-    skippedInactive: inactive.length,
+    skippedInactive: reopened.inactive,
+    skippedUncertain: reopened.uncertain,
     ...result,
   })
 }

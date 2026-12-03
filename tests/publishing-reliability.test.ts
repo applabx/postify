@@ -15,31 +15,32 @@ after(async () => {
   await closeSharedRedis().catch(() => {})
 })
 
-test('uncertain-outcome markers are machine-readable and not retry-safe', async () => {
-  const { markUncertain, isUncertain, uncertainDisplayMessage, isRetrySafe } =
+test('durable attempt state and legacy markers both block unsafe retries', async () => {
+  const { markUncertain, isUncertain, uncertainDisplayMessage, isTargetUncertain } =
     await import('../lib/publishing-outcome')
 
   const message = markUncertain('LinkedIn publish outcome unknown')
-  assert.ok(message.startsWith('[UNCERTAIN]'))
   assert.equal(isUncertain(message), true)
-  assert.equal(isUncertain('ordinary failure'), false)
   assert.equal(uncertainDisplayMessage(message), 'LinkedIn publish outcome unknown')
-  assert.equal(isRetrySafe({ status: 'FAILED', errorMessage: message }), false)
-  assert.equal(isRetrySafe({ status: 'FAILED', errorMessage: 'plain error' }), true)
-  assert.equal(isRetrySafe({ status: 'SUCCESS' }), false)
+  assert.equal(isTargetUncertain({ status: 'FAILED', errorMessage: message }), true)
+  assert.equal(isTargetUncertain({ status: 'FAILED', errorMessage: 'legacy plain error' }), true)
+  assert.equal(isTargetUncertain({ status: 'FAILED', dispatchAttemptId: 'attempt', attemptStartedAt: new Date() }), true)
+  assert.equal(isTargetUncertain({ status: 'FAILED', dispatchAttemptId: 'attempt', attemptStartedAt: null }), false)
+  assert.equal(isTargetUncertain({ status: 'SUCCESS' }), false)
 })
 
 test('retry classification excludes uncertain and disconnected accounts', async () => {
   const { classifyRetryable } = await import('../lib/publishing-outcome')
   const result = classifyRetryable([
-    { id: 'a', status: 'FAILED', errorMessage: 'plain 500', socialAccount: { isActive: true } },
-    { id: 'b', status: 'FAILED', errorMessage: '[UNCERTAIN] timeout', socialAccount: { isActive: true } },
-    { id: 'c', status: 'FAILED', errorMessage: 'token expired', socialAccount: { isActive: false } },
+    { id: 'a', status: 'FAILED', dispatchAttemptId: 'rejected', errorMessage: 'HTTP 403', socialAccount: { isActive: true } },
+    { id: 'b', status: 'FAILED', dispatchAttemptId: 'dispatched', attemptStartedAt: new Date(), socialAccount: { isActive: true } },
+    { id: 'c', status: 'FAILED', dispatchAttemptId: 'preflight', errorMessage: 'token expired', socialAccount: { isActive: false } },
     { id: 'd', status: 'SUCCESS' },
     { id: 'e', status: 'PENDING' },
+    { id: 'f', status: 'FAILED', errorMessage: 'legacy timeout' },
   ])
   assert.deepEqual(result.retryable, ['a'])
-  assert.deepEqual(result.uncertain, ['b'])
+  assert.deepEqual(result.uncertain, ['b', 'f'])
   assert.deepEqual(result.inactive, ['c'])
 })
 
@@ -74,7 +75,8 @@ test('ambiguous provider failures are stored as UNCERTAIN, not as retryable fail
     await publishPost(post.id)
     const t = await prisma.postTarget.findFirst({ where: { postId: post.id } })
     assert.equal(t?.status, 'FAILED')
-    assert.ok(String(t?.errorMessage).startsWith('[UNCERTAIN]'), String(t?.errorMessage))
+    assert.ok(t?.attemptStartedAt, 'dispatch timestamp durably records uncertainty')
+    assert.ok(String(t.errorMessage).startsWith('[UNCERTAIN]'), String(t.errorMessage))
   } finally {
     http.defaults.adapter = original
     await prisma.post.deleteMany({ where: { userId: user.id } })

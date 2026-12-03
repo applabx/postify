@@ -2,11 +2,13 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { PLATFORMS } from '@/lib/platforms'
-import { isUncertain, uncertainDisplayMessage } from '@/lib/publishing-outcome'
+import { classifyRetryable, isTargetUncertain, uncertainDisplayMessage } from '@/lib/publishing-outcome'
 
 interface PostTarget {
   id: string
-  status: 'SUCCESS' | 'FAILED' | 'PENDING' | 'SKIPPED'
+  status: 'SUCCESS' | 'FAILED' | 'PENDING' | 'PUBLISHING' | 'SKIPPED'
+  dispatchAttemptId?: string
+  attemptStartedAt?: string
   externalPostId?: string
   errorMessage?: string
   publishedAt?: string
@@ -14,6 +16,7 @@ interface PostTarget {
     id: string
     platform: string
     name: string
+    isActive?: boolean
     handle?: string
     avatarUrl?: string
   }
@@ -27,6 +30,7 @@ interface Post {
   publishedAt?: string
   scheduledAt?: string
   createdAt: string
+  updatedAt: string
   targets: PostTarget[]
 }
 
@@ -67,14 +71,21 @@ export default function HistoryPage() {
   const [retrying, setRetrying] = useState<string | null>(null)
   const [retryMsg, setRetryMsg] = useState<string | null>(null)
 
-  const retryPost = async (postId: string) => {
-    setRetrying(postId)
+  const retryPost = async (post: Post) => {
+    setRetrying(post.id)
     setRetryMsg(null)
     try {
-      const res = await fetch(`/api/posts/${postId}/retry`, { method: 'POST' })
+      const res = await fetch(`/api/posts/${post.id}/retry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expectedUpdatedAt: post.updatedAt }),
+      })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) setRetryMsg(data.error || 'Retry failed')
-      else setRetryMsg(`Retried ${data.retried} destination${data.retried === 1 ? '' : 's'}`)
+      else {
+        const skipped = (data.skippedInactive ?? 0) + (data.skippedUncertain ?? 0)
+        setRetryMsg(`Retried ${data.retried} destination${data.retried === 1 ? '' : 's'}${skipped ? ` · ${skipped} blocked` : ''}`)
+      }
       load(1, true)
     } catch {
       setRetryMsg('Retry failed')
@@ -165,9 +176,9 @@ export default function HistoryPage() {
                         </span>
                         {post.mediaUrls.length > 0 && ` · ${post.mediaUrls.length} media`}
                       </div>
-                      {post.targets.some(t => t.status === 'FAILED' && !isUncertain(t.errorMessage ?? '')) && (
+                      {(post.status === 'FAILED' || post.status === 'PARTIAL') && classifyRetryable(post.targets).retryable.length > 0 && (
                         <button
-                          onClick={(e) => { e.stopPropagation(); retryPost(post.id) }}
+                          onClick={(e) => { e.stopPropagation(); retryPost(post) }}
                           disabled={retrying === post.id}
                           style={{ marginTop: 6, fontSize: 11, padding: '4px 10px', borderRadius: 6, border: '1px solid #dcdce6', background: '#fff', color: '#33334d', cursor: 'pointer' }}
                         >
@@ -220,6 +231,7 @@ export default function HistoryPage() {
                           const p = PLATFORMS[target.socialAccount.platform as keyof typeof PLATFORMS]
                           const isSuccess = target.status === 'SUCCESS'
                           const isFailed = target.status === 'FAILED'
+                          const uncertain = isTargetUncertain(target)
                           return (
                             <div key={target.id} style={{ ...s.targetRow, borderColor: isFailed ? 'rgba(217,64,64,0.18)' : isSuccess ? 'rgba(26,158,101,0.14)' : 'rgba(0,0,0,0.07)' }}>
                               <div style={{ width: 24, height: 24, borderRadius: 6, background: p ? p.color + '22' : '#ededf2', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, fontWeight: 700, color: p?.color || '#888', flexShrink: 0 }}>
@@ -229,10 +241,10 @@ export default function HistoryPage() {
                                 <div style={{ fontSize: 12, color: '#2a2a3e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                   {target.socialAccount.name}
                                 </div>
-                                {isFailed && target.errorMessage && (
-                                  isUncertain(target.errorMessage) ? (
+                                {isFailed && (uncertain || target.errorMessage) && (
+                                  uncertain ? (
                                     <div style={{ fontSize: 11, color: '#b26a00', marginTop: 2 }}>
-                                      Needs verification — {uncertainDisplayMessage(target.errorMessage)}
+                                      Needs verification{target.errorMessage && ` · ${uncertainDisplayMessage(target.errorMessage)}`}
                                     </div>
                                   ) : (
                                     <div style={{ fontSize: 11, color: '#d94040', marginTop: 2 }}>{target.errorMessage}</div>

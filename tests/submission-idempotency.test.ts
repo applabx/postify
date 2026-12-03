@@ -49,30 +49,23 @@ test('P0: concurrent identical submissions create exactly one post', { skip }, a
   }
 })
 
-test('P0: submissions without a key are unaffected (legacy clients)', { skip }, async () => {
-  const { prisma } = await import('../lib/prisma')
-  const { encryptSecret } = await import('../lib/secrets')
-  const { createPostIdempotent } = await import('../lib/post-idempotency')
-
-  const user = await prisma.user.create({ data: { email: `idem-nokey-${Date.now()}@test.invalid` } })
-  try {
-    const acc = await prisma.socialAccount.create({
-      data: {
-        userId: user.id, platform: 'TWITTER', accountType: 'PERSONAL', externalId: 'x-nokey',
-        name: 'x', accessToken: encryptSecret('ok'),
-      },
-    })
-    const args = {
-      userId: user.id, submissionKey: null, text: 'a', mediaUrls: [], mediaTypes: [],
-      status: 'PUBLISHING' as const, scheduledAt: null, targets: [{ socialAccountId: acc.id }],
-    }
-    await createPostIdempotent(args)
-    await createPostIdempotent(args)
-    assert.equal(await prisma.post.count({ where: { userId: user.id } }), 2)
-  } finally {
-    await prisma.post.deleteMany({ where: { userId: user.id } })
-    await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
+test('P0-2: a valid key is mandatory to publish or schedule', { skip }, async () => {
+  const { createPostIdempotent, SubmissionKeyRequiredError } = await import('../lib/post-idempotency')
+  const args = {
+    userId: 'unused',
+    submissionKey: null,
+    text: 'a',
+    mediaUrls: [],
+    mediaTypes: [],
+    status: 'PUBLISHING' as const,
+    scheduledAt: null,
+    targets: [],
   }
+  await assert.rejects(() => createPostIdempotent(args), SubmissionKeyRequiredError)
+  await assert.rejects(
+    () => createPostIdempotent({ ...args, status: 'SCHEDULED', scheduledAt: new Date() }),
+    SubmissionKeyRequiredError,
+  )
 })
 
 test('P0-2: same key with different payload is rejected as a conflict', { skip }, async () => {

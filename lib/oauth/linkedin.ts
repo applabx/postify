@@ -281,7 +281,7 @@ export async function withLinkedInRetry<T>(
  */
 export class LinkedInAmbiguousError extends Error {
   readonly ambiguous = true
-  constructor(message: string) {
+  constructor(message: string, readonly missingId = false) {
     super(message)
     this.name = 'LinkedInAmbiguousError'
   }
@@ -399,7 +399,8 @@ export async function postToLinkedInMember(params: {
     // Accepted without an identifier: the write may have happened, so the caller
     // must treat this as an ambiguous outcome, never as a normal retryable failure.
     throw new LinkedInAmbiguousError(
-      'LinkedIn accepted the post but returned no post id — verify on LinkedIn before retrying'
+      'LinkedIn accepted the post but returned no post id — verify on LinkedIn before retrying',
+      true,
     )
   }
   return id

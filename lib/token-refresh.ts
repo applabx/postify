@@ -140,10 +140,10 @@ async function refreshGrant(account: SocialAccount, horizon: number, waitForRota
   }
 }
 
-export async function getPublishAccount(id: string, userId: string): Promise<SocialAccount> {
+export async function getPublishAccount(id: string, userId: string, allowRefresh = true): Promise<SocialAccount> {
   const active = await readAccount(id, userId)
   if (!active) throw new ReauthRequiredError()
-  const account = await refreshGrant(active, Date.now() + JIT_WINDOW_MS, true)
+  const account = allowRefresh ? await refreshGrant(active, Date.now() + JIT_WINDOW_MS, true) : active
   if (!account.accessToken || (account.tokenExpiry && account.tokenExpiry <= new Date())) throw new ReauthRequiredError()
   return account
 }

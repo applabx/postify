@@ -149,25 +149,30 @@ export async function getThreadsProfile(accessToken: string) {
 // POST FUNCTIONS
 // ──────────────────────────────────────────────────────────────────────────────
 
+type DispatchPublication = (send: () => Promise<string>) => Promise<string>
+
 // Post to Facebook Page
 export async function postToFacebookPage(params: {
   pageId: string
   pageAccessToken: string
   message: string
   mediaUrls?: string[]
-}): Promise<string> {
-  if (params.mediaUrls?.length === 1) {
+}, dispatch: DispatchPublication = (send) => send()): Promise<string> {
+  const mediaUrls = params.mediaUrls
+  if (mediaUrls?.length === 1) {
     // Single photo post
-    const res = await http.post(`${META_GRAPH}/${params.pageId}/photos`, {
-      url: params.mediaUrls[0],
-      caption: params.message,
-      access_token: params.pageAccessToken,
+    return dispatch(async () => {
+      const res = await http.post(`${META_GRAPH}/${params.pageId}/photos`, {
+        url: mediaUrls[0],
+        caption: params.message,
+        access_token: params.pageAccessToken,
+      })
+      return res.data.id
     })
-    return res.data.id
-  } else if (params.mediaUrls && params.mediaUrls.length > 1) {
+  } else if (mediaUrls && mediaUrls.length > 1) {
     // Multi-photo: stage each then post as batch
     const photoIds = await Promise.all(
-      params.mediaUrls.map(url =>
+      mediaUrls.map(url =>
         http.post(`${META_GRAPH}/${params.pageId}/photos`, {
           url,
           published: false,
@@ -175,19 +180,23 @@ export async function postToFacebookPage(params: {
         }).then(r => ({ media_fbid: r.data.id }))
       )
     )
-    const res = await http.post(`${META_GRAPH}/${params.pageId}/feed`, {
-      message: params.message,
-      attached_media: photoIds,
-      access_token: params.pageAccessToken,
+    return dispatch(async () => {
+      const res = await http.post(`${META_GRAPH}/${params.pageId}/feed`, {
+        message: params.message,
+        attached_media: photoIds,
+        access_token: params.pageAccessToken,
+      })
+      return res.data.id
     })
-    return res.data.id
   } else {
     // Text-only post
-    const res = await http.post(`${META_GRAPH}/${params.pageId}/feed`, {
-      message: params.message,
-      access_token: params.pageAccessToken,
+    return dispatch(async () => {
+      const res = await http.post(`${META_GRAPH}/${params.pageId}/feed`, {
+        message: params.message,
+        access_token: params.pageAccessToken,
+      })
+      return res.data.id
     })
-    return res.data.id
   }
 }
 
@@ -212,11 +221,11 @@ export async function postToInstagram(params: {
   mediaUrl: string
   mediaType?: 'IMAGE' | 'VIDEO' | 'CAROUSEL'
   mediaUrls?: string[]
-}): Promise<string> {
+}, dispatch: DispatchPublication = (send) => send()): Promise<string> {
   if (params.mediaType === 'CAROUSEL' && params.mediaUrls && params.mediaUrls.length > 1) {
     // Step 1: Create child media containers
     const childIds = await Promise.all(
-      params.mediaUrls.map(url =>
+      mediaUrls.map(url =>
         http.post(`${META_GRAPH}/${params.igAccountId}/media`, {
           image_url: url,
           is_carousel_item: true,
@@ -235,11 +244,13 @@ export async function postToInstagram(params: {
     const containerId = containerRes.data.id
 
     // Step 3: Publish
-    const publishRes = await http.post(`${META_GRAPH}/${params.igAccountId}/media_publish`, {
-      creation_id: containerId,
-      access_token: params.pageAccessToken,
+    return dispatch(async () => {
+      const publishRes = await http.post(`${META_GRAPH}/${params.igAccountId}/media_publish`, {
+        creation_id: containerId,
+        access_token: params.pageAccessToken,
+      })
+      return publishRes.data.id
     })
-    return publishRes.data.id
   }
 
   // Step 1: Create media container (IMAGE or VIDEO)
@@ -258,11 +269,13 @@ export async function postToInstagram(params: {
   const containerId = containerRes.data.id
 
   // Step 2: Publish container
-  const publishRes = await http.post(`${META_GRAPH}/${params.igAccountId}/media_publish`, {
-    creation_id: containerId,
-    access_token: params.pageAccessToken,
+  return dispatch(async () => {
+    const publishRes = await http.post(`${META_GRAPH}/${params.igAccountId}/media_publish`, {
+      creation_id: containerId,
+      access_token: params.pageAccessToken,
+    })
+    return publishRes.data.id
   })
-  return publishRes.data.id
 }
 
 // Post to Threads
@@ -271,7 +284,7 @@ export async function postToThreads(params: {
   accessToken: string
   text: string
   mediaUrl?: string
-}): Promise<string> {
+}, dispatch: DispatchPublication = (send) => send()): Promise<string> {
   const base = 'https://graph.threads.net/v1.0'
 
   // Step 1: Create container
@@ -283,11 +296,13 @@ export async function postToThreads(params: {
   })
 
   // Step 2: Publish
-  const publishRes = await http.post(`${base}/${params.threadsUserId}/threads_publish`, {
-    creation_id: containerRes.data.id,
-    access_token: params.accessToken,
+  return dispatch(async () => {
+    const publishRes = await http.post(`${base}/${params.threadsUserId}/threads_publish`, {
+      creation_id: containerRes.data.id,
+      access_token: params.accessToken,
+    })
+    return publishRes.data.id
   })
-  return publishRes.data.id
 }
 
 // ─── Types ────────────────────────────────────────────────────────────────────
