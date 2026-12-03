@@ -95,6 +95,8 @@ enum AccountType {
 model Post {
   id          String     @id @default(cuid())
   userId      String
+  // Owner-scoped idempotency key for submissions (nullable for legacy rows).
+  submissionKey String?
   user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   text        String     @db.Text
@@ -110,6 +112,7 @@ model Post {
 
   targets     PostTarget[]
   scheduledJob ScheduledJob?
+  @@unique([userId, submissionKey])
 
   @@index([userId])
 }

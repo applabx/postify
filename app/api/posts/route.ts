@@ -19,6 +19,9 @@ const CreatePostSchema = z.object({
   overrides: z.record(z.string(), z.string().max(63206)).optional(),
   // Drafts are stored but never published or scheduled.
   isDraft: z.boolean().optional(),
+  // Durable owner-scoped idempotency key: repeated submits of the same click
+  // resolve to the same post instead of creating duplicates.
+  submissionKey: z.string().min(8).max(128).optional(),
 })
 
 const ListPostsQuery = z.object({
@@ -66,7 +69,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: formatValidationError(details), details }, { status: 400 })
   }
 
-  const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, isDraft } = parsed.data
+  const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, isDraft, submissionKey } = parsed.data
 
   // SSRF guard: media URLs are fetched server-side at publish time
   // (Bluesky), so only public HTTPS URLs may be accepted. Layer 1: syntax.
@@ -106,24 +109,26 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  // Create the post + all target rows in one transaction
-  const post = await prisma.post.create({
-    data: {
-      userId: session.user.id,
-      text,
-      mediaUrls,
-      mediaTypes: mediaUrls.map(detectMediaType),
-      status: isDraft ? 'DRAFT' : scheduledAt ? 'SCHEDULED' : 'PUBLISHING',
-      scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
-      targets: {
-        create: targetAccountIds.map(accountId => ({
-          socialAccountId: accountId,
-          status: 'PENDING',
-          content: overrides?.[accountId]?.trim() ? overrides[accountId] : null,
-        })),
-      },
-    },
+  // Create the post + all target rows, idempotently per submission key.
+  const { createPostIdempotent } = await import('@/lib/post-idempotency')
+  const { post, created } = await createPostIdempotent({
+    userId: session.user.id,
+    submissionKey: submissionKey ?? null,
+    text,
+    mediaUrls,
+    mediaTypes: mediaUrls.map(detectMediaType),
+    status: isDraft ? 'DRAFT' : scheduledAt ? 'SCHEDULED' : 'PUBLISHING',
+    scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
+    targets: targetAccountIds.map((accountId) => ({
+      socialAccountId: accountId,
+      content: overrides?.[accountId]?.trim() ? overrides[accountId] : null,
+    })),
   })
+
+  if (!created) {
+    // Duplicate submit (double click / retry) — return the original submission.
+    return NextResponse.json({ postId: post.id, status: 'duplicate-ignored', duplicate: true })
+  }
 
   // ─── Draft ────────────────────────────────────────────────────────────────
   if (isDraft) {
