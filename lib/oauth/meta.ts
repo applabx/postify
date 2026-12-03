@@ -225,7 +225,7 @@ export async function postToInstagram(params: {
   if (params.mediaType === 'CAROUSEL' && params.mediaUrls && params.mediaUrls.length > 1) {
     // Step 1: Create child media containers
     const childIds = await Promise.all(
-      mediaUrls.map(url =>
+      params.mediaUrls.map(url =>
         http.post(`${META_GRAPH}/${params.igAccountId}/media`, {
           image_url: url,
           is_carousel_item: true,
