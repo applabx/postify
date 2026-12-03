@@ -57,15 +57,9 @@ export function registerPublishProcessor(queue: Bull.Queue): void {
       // Atomic gate: only the current revision of a still-SCHEDULED, due post
       // may dispatch. A cancelled/rescheduled/duplicate job is rejected here,
       // before any provider call.
-      const claimed = await prisma.post.updateMany({
-        where: {
-          id: postId,
-          status: 'SCHEDULED',
-          scheduleRevision: revision,
-          scheduledAt: { lte: new Date(Date.now() + 60_000) },
-        },
-        data: { status: 'PUBLISHING' },
-      })
+      const { claimDueScheduledPost } = await import('./schedule-fence')
+      const due = await claimDueScheduledPost(postId, revision)
+      const claimed = { count: due ? 1 : 0 }
       if (claimed.count === 0) {
         console.log(`[Scheduler] Obsolete job ignored for post ${postId} (revision ${revision})`)
         return { skipped: true }
