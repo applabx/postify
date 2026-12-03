@@ -158,3 +158,39 @@ test('P0-2: database failure after provider acceptance keeps the dispatch non-re
     await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
   }
 })
+
+test('P0-2: concurrent finalization keeps aggregate status consistent with persisted destinations', { skip }, async () => {
+  const { claimTarget, finalizeTarget, startTargetDispatch } = await import('../lib/target-fencing')
+  const { prisma, user, acc, post, target } = await fixture()
+  try {
+    const secondAccount = await prisma.socialAccount.create({
+      data: {
+        userId: user.id, platform: 'TWITTER', accountType: 'PERSONAL',
+        externalId: `second-${user.id}`, name: 'second', accessToken: acc.accessToken,
+      },
+    })
+    const secondTarget = await prisma.postTarget.create({ data: { postId: post.id, socialAccountId: secondAccount.id } })
+    const first = await claimTarget(target.id)
+    const second = await claimTarget(secondTarget.id)
+    assert.ok(first)
+    assert.ok(second)
+    assert.equal(await startTargetDispatch(target.id, first, acc), true)
+    assert.equal(await startTargetDispatch(secondTarget.id, second, secondAccount), true)
+
+    assert.deepEqual(await Promise.all([
+      finalizeTarget(target.id, first, { status: 'FAILED', uncertain: true, errorMessage: 'no response' }),
+      finalizeTarget(secondTarget.id, second, { status: 'SUCCESS', externalPostId: 'published-2' }),
+    ]), [true, true])
+    const partial = await prisma.post.findUniqueOrThrow({ where: { id: post.id }, include: { targets: true } })
+    assert.equal(partial.status, 'PARTIAL')
+    assert.deepEqual(partial.targets.map((row) => row.status).sort(), ['FAILED', 'SUCCESS'])
+
+    assert.equal(await finalizeTarget(target.id, first, { status: 'SUCCESS', externalPostId: 'published-1' }), true)
+    const complete = await prisma.post.findUniqueOrThrow({ where: { id: post.id }, include: { targets: true } })
+    assert.equal(complete.status, 'PUBLISHED')
+    assert.equal(complete.targets.every((row) => row.status === 'SUCCESS'), true)
+  } finally {
+    await prisma.post.deleteMany({ where: { userId: user.id } })
+    await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
+  }
+})
