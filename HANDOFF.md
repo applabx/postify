@@ -29,6 +29,14 @@ Update at the end of every session (keep it short).
 
 
 
+
+## Phase 2F.2 increment 2b (foundation) — queue engine (2026-12-03)
+
+- `lib/queue-engine.ts`: DST-safe **next-available-slot** calculation for recurring queues (timezone, weekday set, multiple daily slots, reserved-slot skipping, paused queues return no slot). 5 tests cover weekday rollover, reservations, pause and the New York spring-forward boundary.
+- **This is the engine only.** The queue schema, API, assignment/transactional slot reservation, ordering/pause UI and CSV import are **not** implemented yet — no user-facing queue workflow exists. Do not treat queues as available.
+
+Still outstanding (unchanged): DB-side aggregation, per-user timezone preferences, week/day/list views, queue schema+API+UI, bulk CSV, templates, per-platform media selection, first comment, media library, X/FB/LinkedIn media, Threads, TikTok, YouTube, authenticated performance suite.
+
 ## Phase 2F.2 increment 2a — calendar rescheduling, cancel, pagination (2026-12-03)
 
 - **Reschedule**: drag a scheduled post onto another day (HTML5 drag, desktop) or use the accessible “Move to date” control; time-of-day is preserved in the workspace timezone and the change is persisted through `PATCH /api/posts/{id}`.
