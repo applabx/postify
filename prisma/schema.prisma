@@ -127,6 +127,7 @@ enum PostStatus {
   PUBLISHED
   PARTIAL   // Some targets succeeded, some failed
   FAILED
+  CANCELLED // deliberately cancelled by the user; never retryable
 }
 
 // Each row = one platform destination for a post
