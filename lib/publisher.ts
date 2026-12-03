@@ -46,7 +46,7 @@ export async function publishPost(postId: string): Promise<PublishResult> {
 
   if (!post) throw new Error(`Post ${postId} not found`)
   // A duplicate/obsolete job must never reopen a finished post.
-  if (post.status === 'PUBLISHED' || post.status === 'PARTIAL' || post.status === 'FAILED') {
+  if (post.status === 'PUBLISHED' || post.status === 'PARTIAL' || post.status === 'FAILED' || post.status === 'CANCELLED') {
     const open = post.targets.filter((t: { status: string }) => t.status === 'PENDING' || t.status === 'PUBLISHING')
     if (open.length === 0) {
       return { postId, successCount: post.targets.filter((t: { status: string }) => t.status === 'SUCCESS').length, failCount: 0, totalTargets: post.targets.length }
