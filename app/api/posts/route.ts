@@ -5,7 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { publishPost } from '@/lib/publisher'
 import { z } from 'zod'
 import { rateLimitAsync, rateLimitKey, RATE_LIMITS } from '@/lib/rate-limit'
-import { validateMediaUrls, validateMediaUrlsDns, isTrustedManagedMedia } from '@/lib/media-url'
+import { validateManagedImages } from '@/lib/managed-media'
 import { formatValidationError } from '@/lib/validation-error'
 
 const POST_STATUSES = ['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED'] as const
@@ -71,32 +71,8 @@ export async function POST(req: NextRequest) {
 
   const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, isDraft, submissionKey } = parsed.data
 
-  // SSRF guard: media URLs are fetched server-side at publish time
-  // (Bluesky), so only public HTTPS URLs may be accepted. Layer 1: syntax.
-  const mediaErr = validateMediaUrls(mediaUrls)
-  if (mediaErr) {
-    return NextResponse.json({ error: `Invalid media URL: ${mediaErr[0]} (${mediaErr[1]})` }, { status: 400 })
-  }
-  // Launch policy: only media uploaded through Postify is accepted. Remote
-  // ingestion stays disabled until connection-time pinning is implemented.
-  const untrusted = mediaUrls.find((u) => !isTrustedManagedMedia(u))
-  if (untrusted) {
-    return NextResponse.json(
-      {
-        error:
-          'Only media uploaded through Postify can be published. Re-upload the attachment (external media URLs are disabled for security).',
-      },
-      { status: 400 }
-    )
-  }
-
-  // Layer 2: DNS resolution must not land on private/reserved ranges.
-  if (mediaUrls.length > 0) {
-    const mediaDnsErr = await validateMediaUrlsDns(mediaUrls)
-    if (mediaDnsErr) {
-      return NextResponse.json({ error: `Invalid media URL: ${mediaDnsErr[0]} (${mediaDnsErr[1]})` }, { status: 400 })
-    }
-  }
+  const mediaError = validateManagedImages(mediaUrls, { ownerId: session.user.id })
+  if (mediaError) return NextResponse.json({ error: mediaError }, { status: 400 })
 
   // Validate schedule is in the future
   if (scheduledAt && new Date(scheduledAt) <= new Date()) {

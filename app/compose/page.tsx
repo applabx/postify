@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import { PLATFORMS } from '@/lib/platforms'
@@ -80,12 +80,14 @@ export default function ComposePage() {
   const [publishing, setPublishing] = useState(false)
   const [result, setResult] = useState<{ type: 'success' | 'error' | 'partial'; msg: string } | null>(null)
   const [activePreview, setActivePreview] = useState<string>('TWITTER')
-  const [uploading, setUploading] = useState(false)
+  const uploadPending = useRef(false)
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null)
+  const uploading = uploadProgress !== null
   const [overrides, setOverrides] = useState<Record<string, string>>({})
   const [draftId, setDraftId] = useState<string | null>(null)
   const [draftUpdatedAt, setDraftUpdatedAt] = useState<string | null>(null)
   const [autosave, setAutosave] = useState<'idle' | 'saving' | 'saved'>('idle')
-  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string> } | null>(null)
+  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; targetAccountIds: string[] } | null>(null)
   const [draftBusy, setDraftBusy] = useState(false)
   // One stable key per submit intent: repeat clicks cannot create duplicates.
   const [submissionKey, setSubmissionKey] = useState(() => (globalThis.crypto?.randomUUID?.() ?? String(Date.now())))
@@ -134,7 +136,14 @@ export default function ComposePage() {
       const raw = localStorage.getItem(autosaveKey)
       if (raw) {
         const saved = JSON.parse(raw)
-        if (saved?.text?.trim()) setRestorable({ text: saved.text, mediaUrls: saved.mediaUrls || [], overrides: saved.overrides || {} })
+        if (saved?.text?.trim()) {
+          setRestorable({
+            text: saved.text,
+            mediaUrls: saved.mediaUrls || [],
+            overrides: saved.overrides || {},
+            targetAccountIds: saved.targetAccountIds || [],
+          })
+        }
       }
     } catch { /* ignore corrupt autosave */ }
   }, [status])
@@ -145,12 +154,12 @@ export default function ComposePage() {
     const timer = setTimeout(() => {
       try {
         setAutosave('saving')
-        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, at: Date.now() }))
+        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
         setAutosave('saved')
       } catch { /* storage full/blocked */ }
     }, 700)
     return () => clearTimeout(timer)
-  }, [text, mediaUrls, overrides, session?.user?.id])
+  }, [text, mediaUrls, overrides, selectedAccountIds, session?.user?.id])
 
   // Load connected accounts
   useEffect(() => {
@@ -196,6 +205,7 @@ export default function ComposePage() {
   const totalSelected = selectedAccountIds.size
 
   const handleSaveDraft = async () => {
+    if (uploadPending.current || publishing || draftBusy) return
     if (!text.trim()) { setResult({ type: 'error', msg: 'Write something before saving a draft.' }); return }
     setDraftBusy(true)
     try {
@@ -207,7 +217,7 @@ export default function ComposePage() {
         isDraft: true,
       }
       const res = draftId
-        ? await fetch(`/api/posts/${draftId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, overrides, ...(draftUpdatedAt && { expectedUpdatedAt: draftUpdatedAt }) }) })
+        ? await fetch(`/api/posts/${draftId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, ...(draftUpdatedAt && { expectedUpdatedAt: draftUpdatedAt }) }) })
         : await fetch('/api/posts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
@@ -225,6 +235,7 @@ export default function ComposePage() {
   }
 
   const handlePublish = async (schedule = false) => {
+    if (uploadPending.current || publishing || draftBusy) return
     if (!text.trim()) { setResult({ type: 'error', msg: 'Please write something first.' }); return }
     if (totalSelected === 0) { setResult({ type: 'error', msg: 'Select at least one account.' }); return }
 
@@ -298,19 +309,39 @@ export default function ComposePage() {
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
-    if (!file) return
-    setUploading(true)
+    if (!file || uploadPending.current || publishing || draftBusy || mediaUrls.length >= 4) return
+    e.target.value = ''
+    uploadPending.current = true
+    setUploadProgress(0)
+    setResult(null)
     const formData = new FormData()
     formData.append('file', file)
     try {
-      const res = await fetch('/api/upload', { method: 'POST', body: formData })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Upload failed')
-      setMediaUrls(prev => [...prev, data.url])
-    } catch (err: any) {
-      setResult({ type: 'error', msg: `Upload failed: ${err.message}` })
+      const url = await new Promise<string>((resolve, reject) => {
+        const request = new XMLHttpRequest()
+        request.open('POST', '/api/upload')
+        request.timeout = 60_000
+        request.responseType = 'json'
+        request.upload.onprogress = event => {
+          if (event.lengthComputable) setUploadProgress(Math.round(event.loaded / event.total * 100))
+        }
+        request.onload = () => {
+          if (request.status >= 200 && request.status < 300 && typeof request.response?.url === 'string') {
+            resolve(request.response.url)
+          } else {
+            reject(new Error(request.response?.error || 'Upload failed'))
+          }
+        }
+        request.onerror = () => reject(new Error('Network error during upload'))
+        request.ontimeout = () => reject(new Error('Upload timed out'))
+        request.send(formData)
+      })
+      setMediaUrls(prev => [...prev, url])
+    } catch (error) {
+      setResult({ type: 'error', msg: error instanceof Error ? error.message : 'Upload failed' })
     } finally {
-      setUploading(false)
+      uploadPending.current = false
+      setUploadProgress(null)
     }
   }
 
@@ -350,12 +381,14 @@ export default function ComposePage() {
         <div style={s.card}>
           <div style={s.cardLabel}>Media</div>
           <label style={s.mediaZone}>
-            <input type="file" accept="image/*,video/*" style={{ display: 'none' }} onChange={handleImageUpload} disabled={uploading || mediaUrls.length >= 4} />
+            <input type="file" accept="image/jpeg,image/png,image/gif,image/webp" style={{ display: 'none' }} onChange={handleImageUpload} disabled={uploading || publishing || draftBusy || mediaUrls.length >= 4} />
             {uploading
-              ? <span style={{ color: '#7c6eff', fontSize: 13 }}>Uploading...</span>
+              ? <span role="status" style={{ color: '#7c6eff', fontSize: 13 }}>
+                  {uploadProgress === 100 ? 'Processing image…' : `Uploading… ${uploadProgress}%`}
+                </span>
               : <span style={{ fontSize: 13, color: '#777790' }}>
-                  {mediaUrls.length >= 4 ? 'Max 4 files reached' : 'Click to upload image or video'}
-                  <div style={{ fontSize: 11, color: '#aaaabc', marginTop: 4 }}>PNG, JPG, GIF, MP4 · Max 512MB</div>
+                  {mediaUrls.length >= 4 ? 'Max 4 files reached' : 'Choose an image'}
+                  <div style={{ fontSize: 11, color: '#aaaabc', marginTop: 4 }}>JPEG, PNG, GIF, WebP · Max 8 MiB</div>
                 </span>
             }
           </label>
@@ -445,6 +478,7 @@ export default function ComposePage() {
             <button style={{ ...s.btn, padding: '4px 10px', fontSize: 12 }} onClick={() => {
               setText(restorable.text)
               setMediaUrls(restorable.mediaUrls)
+              setSelectedAccountIds(new Set(restorable.targetAccountIds))
               setOverrides(restorable.overrides)
               setRestorable(null)
             }}>Restore</button>
@@ -477,21 +511,21 @@ export default function ComposePage() {
           <button
             style={{ ...s.btn, flex: '0 0 130px', justifyContent: 'center' }}
             onClick={handleSaveDraft}
-            disabled={draftBusy || publishing}
+            disabled={draftBusy || publishing || uploading}
           >
             {draftBusy ? 'Saving…' : '💾 Save draft'}
           </button>
           <button
             style={{ ...s.btn, flex: 1, justifyContent: 'center', opacity: publishing || publishBlocked ? 0.5 : 1, cursor: publishBlocked ? 'not-allowed' : 'pointer' }}
             onClick={() => handlePublish(true)}
-            disabled={publishing || publishBlocked}
+            disabled={publishing || publishBlocked || draftBusy || uploading}
           >
             📅 Schedule
           </button>
           <button
             style={{ ...s.btnPrimary, flex: 2, justifyContent: 'center', opacity: publishing || publishBlocked ? 0.5 : 1, cursor: publishBlocked ? 'not-allowed' : 'pointer' }}
             onClick={() => handlePublish(false)}
-            disabled={publishing || publishBlocked}
+            disabled={publishing || publishBlocked || draftBusy || uploading}
           >
             {publishing ? 'Publishing...' : publishBlocked ? 'Fix issues above first' : `Publish Now → ${totalSelected} account${totalSelected !== 1 ? 's' : ''}`}
           </button>

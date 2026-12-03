@@ -7,7 +7,6 @@ import {
   initializeLinkedInImageUpload,
   uploadLinkedInImage,
 } from '@/lib/oauth/linkedin'
-import { http } from '@/lib/oauth/http'
 import {
   postToFacebookPage,
   postToFacebookGroup,
@@ -15,7 +14,8 @@ import {
   postToThreads,
 } from '@/lib/oauth/meta'
 import { postTweet, postToBluesky, postToPinterest, postToTumblr, uploadBlueskyBlob } from "@/lib/oauth/platforms"
-import { validateMediaUrlDns, isTrustedManagedMedia } from "@/lib/media-url"
+import { validateManagedImages } from '@/lib/managed-media'
+import { downloadManagedImage } from '@/lib/media-download'
 import { validateDestinationContent } from '@/lib/platforms'
 import { publishPosts, publishTargets } from '@/lib/metrics'
 import { safeCaptureException } from '@/lib/sentry'
@@ -33,7 +33,7 @@ type PostTarget = { id: string; socialAccount: SocialAccount }
 // Main publish function — called for both "Publish Now" and scheduled jobs
 // ─────────────────────────────────────────────────────────────────────────────
 
-export async function publishPost(postId: string): Promise<PublishResult> {
+export async function publishPost(postId: string, options: { mediaCloudName?: string } = {}): Promise<PublishResult> {
   // Load post with all its targets and their social accounts
   const post = await prisma.post.findUnique({
     where: { id: postId },
@@ -82,6 +82,7 @@ export async function publishPost(postId: string): Promise<PublishResult> {
     return { postId, successCount: post.targets.filter((t: any) => t.status === 'SUCCESS').length, failCount: 0, totalTargets: post.targets.length }
   }
 
+  const mediaScope = { ownerId: post.userId, cloudName: options.mediaCloudName }
   const results = await Promise.allSettled(
     pendingTargets.map(async (target: any) => {
       const { claimTarget, finalizeTarget } = await import('@/lib/target-fencing')
@@ -93,7 +94,7 @@ export async function publishPost(postId: string): Promise<PublishResult> {
       try {
         // Per-destination override wins; shared text otherwise.
         const targetText = (target.content && target.content.trim()) || post.text
-        const externalId = await publishToTarget(targetText, post.mediaUrls, post.mediaTypes, target)
+        const externalId = await publishToTarget(targetText, post.mediaUrls, post.mediaTypes, target, mediaScope)
         if (!externalId || String(externalId).trim() === '') {
           // Provider accepted but gave no identifier: the outcome is ambiguous and
           // must never be recorded as a success.
@@ -190,7 +191,8 @@ async function publishToTarget(
   text: string,
   mediaUrls: string[],
   mediaTypes: string[],
-  target: PostTarget & { socialAccount: SocialAccount }
+  target: PostTarget & { socialAccount: SocialAccount },
+  mediaScope: Parameters<typeof validateManagedImages>[1],
 ): Promise<string> {
   const acc = target.socialAccount
 
@@ -215,12 +217,8 @@ async function publishToTarget(
     throw new ReauthRequiredError('[REAUTH_REQUIRED] The access token expired — reconnect this account.')
   }
 
-  // Defence in depth: legacy posts may still carry external media URLs. Never
-  // fetch them — publishing stops with an actionable message instead.
-  const untrustedMedia = (mediaUrls ?? []).find((u) => !isTrustedManagedMedia(u))
-  if (untrustedMedia) {
-    throw new Error('Attachment is not a managed upload — re-upload the media through Postify before publishing.')
-  }
+  const mediaError = validateManagedImages(mediaUrls, mediaScope)
+  if (mediaError) throw new Error(mediaError)
 
   // ─── Capability gate (never silently drop media) ─────────────────────────
   const capabilityError = validateDestinationContent({
@@ -249,24 +247,9 @@ async function publishToTarget(
         const authorUrn = getLinkedInMemberUrn(acc.externalId)
         let imageUrn: string | undefined
         if (mediaUrls.length > 0) {
-          const dnsErr = await validateMediaUrlDns(mediaUrls[0])
-          if (dnsErr) throw new Error(`Media URL rejected at publish time: ${dnsErr}`)
-          const res = await http.get(mediaUrls[0], {
-            responseType: 'arraybuffer',
-            timeout: 20_000,
-            maxContentLength: 10 * 1024 * 1024,
-          })
-          const contentType = String(res.headers?.['content-type'] || 'image/jpeg').split(';')[0]
-          if (!contentType.startsWith('image/')) {
-            throw new Error('LinkedIn supports image attachments only (not video)')
-          }
+          const { buffer, mimeType } = await downloadManagedImage(mediaUrls[0], mediaScope, 8 * 1024 * 1024)
           const upload = await initializeLinkedInImageUpload(accessToken, authorUrn)
-          await uploadLinkedInImage(
-            accessToken,
-            upload.uploadUrl,
-            new Uint8Array(res.data as ArrayBuffer),
-            contentType
-          )
+          await uploadLinkedInImage(accessToken, upload.uploadUrl, new Uint8Array(buffer), mimeType)
           imageUrn = upload.imageUrn
         }
         return postToLinkedInMember({ accessToken, authorUrn, text, imageUrn })
@@ -325,17 +308,7 @@ async function publishToTarget(
       if (mediaUrls.length > 0) {
         imageBlobs = await Promise.all(
           mediaUrls.map(async (url) => {
-            // SSRF defense in depth: re-validate DNS at publish time in case
-            // the hostname changed since the post was created (rebinding).
-            const dnsErr = await validateMediaUrlDns(url)
-            if (dnsErr) throw new Error(`Media URL rejected at publish time: ${dnsErr}`)
-            // Reliability: hard timeout + abort support on the download.
-            const imageRes = await fetch(url, { signal: AbortSignal.timeout(30_000) })
-            if (!imageRes.ok) {
-              throw new Error(`Failed to download media for Bluesky: HTTP ${imageRes.status}`)
-            }
-            const buffer = Buffer.from(await imageRes.arrayBuffer())
-            const mimeType = imageRes.headers.get('content-type') || 'image/jpeg'
+            const { buffer, mimeType } = await downloadManagedImage(url, mediaScope, 1_000_000)
             const blob = await uploadBlueskyBlob({
               accessJwt: accessToken,
               imageBuffer: buffer,

@@ -97,15 +97,15 @@ test('Facebook Page: single image goes to /{pageId}/photos with the URL', { skip
     })
     const post = await prisma.post.create({
       data: {
-        userId: user.id, text: 'image post', mediaUrls: ['https://res.cloudinary.com/demo/a.jpg'],
+        userId: user.id, text: 'image post', mediaUrls: [`https://res.cloudinary.com/demo/image/upload/v1/postify/${user.id}/a.jpg`],
         mediaTypes: ['image'], status: 'PUBLISHING',
         targets: { create: [{ socialAccountId: acc.id }] },
       },
     })
-    const r = await publishPost(post.id)
+    const r = await publishPost(post.id, { mediaCloudName: 'demo' })
     assert.equal(r.successCount, 1)
     assert.equal(calls[0].url, `${GRAPH}/page-2/photos`)
-    assert.equal(body(calls[0].data).url, 'https://res.cloudinary.com/demo/a.jpg')
+    assert.equal(body(calls[0].data).url, `https://res.cloudinary.com/demo/image/upload/v1/postify/${user.id}/a.jpg`)
     assert.equal(body(calls[0].data).caption, 'image post')
   } finally {
     http.defaults.adapter = original
@@ -140,12 +140,12 @@ test('Instagram: container then publish, uses the professional account id', { sk
     })
     const post = await prisma.post.create({
       data: {
-        userId: user.id, text: 'ig caption', mediaUrls: ['https://res.cloudinary.com/demo/b.jpg'],
+        userId: user.id, text: 'ig caption', mediaUrls: [`https://res.cloudinary.com/demo/image/upload/v1/postify/${user.id}/b.jpg`],
         mediaTypes: ['image'], status: 'PUBLISHING',
         targets: { create: [{ socialAccountId: acc.id }] },
       },
     })
-    const r = await publishPost(post.id)
+    const r = await publishPost(post.id, { mediaCloudName: 'demo' })
     assert.equal(r.successCount, 1)
     assert.equal(calls.length, 2)
     assert.match(calls[0], /ig-123\/media$/)
@@ -366,7 +366,7 @@ test('P0 capability gate: X attachments and LinkedIn multi-image are rejected be
         name: 'li', accessToken: encryptSecret('t'), tokenExpiry: new Date(Date.now() + 86_400_000),
       },
     })
-    const images = ['https://res.cloudinary.com/demo/a.jpg', 'https://res.cloudinary.com/demo/b.jpg']
+    const images = [`https://res.cloudinary.com/demo/image/upload/v1/postify/${user.id}/a.jpg`, `https://res.cloudinary.com/demo/image/upload/v1/postify/${user.id}/b.jpg`]
 
     const xPost = await prisma.post.create({
       data: {
@@ -381,8 +381,8 @@ test('P0 capability gate: X attachments and LinkedIn multi-image are rejected be
       },
     })
 
-    const rx = await publishPost(xPost.id)
-    const rl = await publishPost(liPost.id)
+    const rx = await publishPost(xPost.id, { mediaCloudName: 'demo' })
+    const rl = await publishPost(liPost.id, { mediaCloudName: 'demo' })
     assert.equal(rx.failCount, 1)
     assert.equal(rl.failCount, 1)
     assert.equal(calls, 0, 'unsupported media must be rejected before the provider is contacted')
