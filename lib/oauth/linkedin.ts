@@ -80,17 +80,21 @@ export async function exchangeLinkedInCode(code: string, appOrigin?: string): Pr
 export async function getLinkedInProfile(accessToken: string): Promise<{
   id: string
   name: string
-  email: string
+  email?: string
   picture?: string
 }> {
   const res = await http.get(`${LINKEDIN_API}/userinfo`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   })
+  const profile = res.data
+  if (typeof profile?.sub !== 'string' || !LINKEDIN_MEMBER_ID.test(profile.sub)) {
+    throw new Error('LinkedIn did not return a valid member identity')
+  }
   return {
-    id: res.data.sub,
-    name: res.data.name,
-    email: res.data.email,
-    picture: res.data.picture,
+    id: profile.sub,
+    name: profile.name || 'LinkedIn member',
+    email: profile.email,
+    picture: profile.picture,
   }
 }
 
@@ -199,14 +203,26 @@ export interface LinkedInPage {
 // Organization scopes are NOT approved; page publishing stays behind that gate.
 
 const LINKEDIN_REST = 'https://api.linkedin.com/rest'
+const LINKEDIN_MEMBER_ID = /^[A-Za-z0-9_-]+$/
+const LINKEDIN_MEMBER_URN = /^urn:li:person:[A-Za-z0-9_-]+$/
 
-export function linkedInApiVersion(): string {
-  // LinkedIn-Version is YYYYMM and must be a recent, supported version.
-  return process.env.LINKEDIN_API_VERSION || '202603'
+// Active through November 2027 per LinkedIn's Marketing API migration table.
+export const DEFAULT_LINKEDIN_API_VERSION = '202611'
+
+export function linkedInApiVersion(configured = process.env.LINKEDIN_API_VERSION): string {
+  const version = configured?.trim() || DEFAULT_LINKEDIN_API_VERSION
+  if (!/^20\d{2}(0[1-9]|1[0-2])$/.test(version)) throw new Error('Invalid LinkedIn API version configuration')
+  return version
 }
 
 export function getLinkedInMemberUrn(memberId: string): string {
+  if (LINKEDIN_MEMBER_URN.test(memberId)) return memberId
+  if (!LINKEDIN_MEMBER_ID.test(memberId)) throw new Error('Reconnect LinkedIn to refresh your member identity')
   return `urn:li:person:${memberId}`
+}
+
+function requireLinkedInMemberUrn(urn: string): void {
+  if (!LINKEDIN_MEMBER_URN.test(urn)) throw new Error('LinkedIn requires a valid personal-profile author')
 }
 
 function linkedInRestHeaders(accessToken: string, extra: Record<string, string> = {}) {
@@ -289,11 +305,13 @@ export async function initializeLinkedInImageUpload(
   accessToken: string,
   ownerUrn: string
 ): Promise<LinkedInImageUpload> {
+  requireLinkedInMemberUrn(ownerUrn)
+  const headers = linkedInRestHeaders(accessToken, { 'Content-Type': 'application/json' })
   const res = await withLinkedInRetry(() =>
     http.post(
       `${LINKEDIN_REST}/images?action=initializeUpload`,
       { initializeUploadRequest: { owner: ownerUrn } },
-      { headers: linkedInRestHeaders(accessToken, { 'Content-Type': 'application/json' }) }
+      { headers }
     )
   )
   const value = res.data?.value as { uploadUrl?: string; image?: string } | undefined
@@ -332,6 +350,7 @@ export async function postToLinkedInMember(params: {
   text: string
   imageUrn?: string
 }): Promise<string> {
+  requireLinkedInMemberUrn(params.authorUrn)
   if (!params.text?.trim() && !params.imageUrn) {
     throw new Error('LinkedIn requires text or an image')
   }
@@ -352,15 +371,14 @@ export async function postToLinkedInMember(params: {
     body.content = { media: { id: params.imageUrn } }
   }
 
+  const headers = linkedInRestHeaders(params.accessToken, { 'Content-Type': 'application/json' })
   let res
   try {
     // Only 429 is safe to retry: it means the request was rejected before any
     // post existed. 5xx / timeouts are ambiguous (the post may already exist).
     res = await withLinkedInRetry(
       () =>
-        http.post(`${LINKEDIN_REST}/posts`, body, {
-          headers: linkedInRestHeaders(params.accessToken, { 'Content-Type': 'application/json' }),
-        }),
+        http.post(`${LINKEDIN_REST}/posts`, body, { headers }),
       { retryIf: (err) => (err as { response?: { status?: number } })?.response?.status === 429 }
     )
   } catch (err) {

@@ -1,7 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { decryptSecret } from '@/lib/secrets'
 import {
-  postToLinkedIn,
   postToLinkedInMember,
   getLinkedInMemberUrn,
   initializeLinkedInImageUpload,
@@ -16,7 +15,7 @@ import {
 import { postTweet, postToBluesky, postToPinterest, postToTumblr, uploadBlueskyBlob } from "@/lib/oauth/platforms"
 import { validateManagedImages } from '@/lib/managed-media'
 import { downloadManagedImage } from '@/lib/media-download'
-import { validateDestinationContent } from '@/lib/platforms'
+import { effectiveDestinationText, validateDestinationContent } from '@/lib/platforms'
 import { publishPosts, publishTargets } from '@/lib/metrics'
 import { safeCaptureException } from '@/lib/sentry'
 import { markUncertain } from '@/lib/publishing-outcome'
@@ -93,7 +92,7 @@ export async function publishPost(postId: string, options: { mediaCloudName?: st
       }
       try {
         // Per-destination override wins; shared text otherwise.
-        const targetText = (target.content && target.content.trim()) || post.text
+        const targetText = effectiveDestinationText(post.text, target.content)
         const externalId = await publishToTarget(targetText, post.mediaUrls, post.mediaTypes, target, mediaScope)
         if (!externalId || String(externalId).trim() === '') {
           // Provider accepted but gave no identifier: the outcome is ambiguous and
@@ -196,6 +195,16 @@ async function publishToTarget(
 ): Promise<string> {
   const acc = target.socialAccount
 
+  // ─── Capability gate (never silently drop media) ─────────────────────────
+  const capabilityError = validateDestinationContent({
+    platform: acc.platform,
+    accountType: acc.accountType,
+    text,
+    mediaUrls,
+    mediaTypes,
+  })
+  if (capabilityError) throw new Error(capabilityError)
+
   // ─── Dry-run mode (soak/chaos/staging) ─────────────────────────────────
   // PUBLISH_DRY_RUN=true short-circuits the platform call: the full queue,
   // claim, and finalize state machine still runs, but nothing is sent to
@@ -220,16 +229,6 @@ async function publishToTarget(
   const mediaError = validateManagedImages(mediaUrls, mediaScope)
   if (mediaError) throw new Error(mediaError)
 
-  // ─── Capability gate (never silently drop media) ─────────────────────────
-  const capabilityError = validateDestinationContent({
-    platform: acc.platform,
-    accountType: acc.accountType,
-    text,
-    mediaUrls,
-    mediaTypes,
-  })
-  if (capabilityError) throw new Error(capabilityError)
-
   const accessToken = decryptSecret(acc.accessToken)
   const refreshToken = acc.refreshToken ? decryptSecret(acc.refreshToken) : null
   const pageToken = acc.pageToken ? decryptSecret(acc.pageToken) : null
@@ -242,25 +241,15 @@ async function publishToTarget(
         throw new Error('LinkedIn access token expired — reconnect the LinkedIn account')
       }
 
-      // Personal profile (approved scope: w_member_social)
-      if (!acc.pageId) {
-        const authorUrn = getLinkedInMemberUrn(acc.externalId)
-        let imageUrn: string | undefined
-        if (mediaUrls.length > 0) {
-          const { buffer, mimeType } = await downloadManagedImage(mediaUrls[0], mediaScope, 8 * 1024 * 1024)
-          const upload = await initializeLinkedInImageUpload(accessToken, authorUrn)
-          await uploadLinkedInImage(accessToken, upload.uploadUrl, new Uint8Array(buffer), mimeType)
-          imageUrn = upload.imageUrn
-        }
-        return postToLinkedInMember({ accessToken, authorUrn, text, imageUrn })
+      const authorUrn = getLinkedInMemberUrn(acc.externalId)
+      let imageUrn: string | undefined
+      if (mediaUrls.length > 0) {
+        const { buffer, mimeType } = await downloadManagedImage(mediaUrls[0], mediaScope, 8 * 1024 * 1024)
+        const upload = await initializeLinkedInImageUpload(accessToken, authorUrn)
+        await uploadLinkedInImage(accessToken, upload.uploadUrl, new Uint8Array(buffer), mimeType)
+        imageUrn = upload.imageUrn
       }
-
-      // Organization page (requires LinkedIn Community Management API approval)
-      return postToLinkedIn({
-        accessToken,
-        organizationUrn: acc.pageId,
-        text,
-      })
+      return postToLinkedInMember({ accessToken, authorUrn, text, imageUrn })
     }
 
     case 'FACEBOOK':
@@ -289,7 +278,7 @@ async function publishToTarget(
         caption: text,
         mediaUrl: mediaUrls[0],
         mediaUrls,
-        mediaType: mediaUrls.length > 1 ? 'CAROUSEL' : mediaTypes[0] === 'video' ? 'VIDEO' : 'IMAGE',
+        mediaType: 'IMAGE',
       })
 
     case 'TWITTER':

@@ -4,6 +4,8 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { updatePostBeforeDispatch } from '@/lib/schedule-fence'
 import { safeError } from '@/lib/safe-error'
+import { z } from 'zod'
+import { effectiveDestinationText, validateDestinationContent } from '@/lib/platforms'
 
 // GET /api/posts/[id]
 export async function GET(
@@ -95,6 +97,13 @@ export async function DELETE(
   return NextResponse.json({ success: true, status: 'CANCELLED' })
 }
 
+const EditPostSchema = z.object({
+  text: z.string().max(63206).optional(),
+  overrides: z.record(z.string(), z.string().max(63206)).optional(),
+  scheduledAt: z.string().datetime({ offset: true }).nullable().optional(),
+  expectedUpdatedAt: z.string().datetime().optional(),
+})
+
 // PATCH /api/posts/[id] — edit a draft or reschedule a scheduled post.
 // Cancelled/published posts are immutable here; publishing is never triggered
 // by an edit, so an edit can never double-publish.
@@ -108,14 +117,16 @@ export async function PATCH(
   }
   const { id } = await params
 
-  const body = await req.json().catch(() => null) as
-    | { text?: string; overrides?: Record<string, string>; scheduledAt?: string | null; expectedUpdatedAt?: string }
-    | null
-  if (!body) return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+  const parsed = EditPostSchema.safeParse(await req.json().catch(() => null))
+  if (!parsed.success) return NextResponse.json({ error: 'Invalid post edit' }, { status: 400 })
+  const body = parsed.data
 
   const post = await prisma.post.findFirst({
     where: { id, userId: session.user.id },
-    include: { targets: true, scheduledJob: true },
+    include: {
+      targets: { include: { socialAccount: { select: { platform: true, accountType: true, isActive: true, userId: true } } } },
+      scheduledJob: true,
+    },
   })
   if (!post) return NextResponse.json({ error: 'Post not found' }, { status: 404 })
   if (post.status !== 'DRAFT' && post.status !== 'SCHEDULED') {
@@ -152,6 +163,27 @@ export async function PATCH(
         return NextResponse.json({ error: 'Scheduled time must be in the future' }, { status: 400 })
       }
       scheduledAt = when
+    }
+  }
+
+  if (scheduledAt) {
+    if (post.targets.length === 0) {
+      return NextResponse.json({ error: 'Select at least one destination before scheduling' }, { status: 400 })
+    }
+    for (const target of post.targets) {
+      const account = target.socialAccount
+      if (!account.isActive || account.userId !== session.user.id) {
+        return NextResponse.json({ error: 'Reconnect or remove the unavailable destination' }, { status: 400 })
+      }
+      const override = body.overrides?.[target.socialAccountId] ?? target.content
+      const error = validateDestinationContent({
+        platform: account.platform,
+        accountType: account.accountType,
+        text: effectiveDestinationText(text ?? post.text, override),
+        mediaUrls: post.mediaUrls,
+        mediaTypes: post.mediaTypes,
+      })
+      if (error) return NextResponse.json({ error, accountId: target.socialAccountId }, { status: 400 })
     }
   }
 

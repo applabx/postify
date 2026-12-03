@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { rateLimitAsync, rateLimitKey, RATE_LIMITS } from '@/lib/rate-limit'
 import { validateManagedImages } from '@/lib/managed-media'
 import { formatValidationError } from '@/lib/validation-error'
+import { detectMediaType, effectiveDestinationText, validateDestinationContent } from '@/lib/platforms'
 
 const POST_STATUSES = ['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED'] as const
 
@@ -35,11 +36,6 @@ const ListPostsQuery = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(20),
   page: z.coerce.number().int().min(1).default(1),
 })
-
-function detectMediaType(url: string): 'image' | 'video' {
-  const ext = url.split('.').pop()?.toLowerCase() || ''
-  return /^(mp4|mov|avi|webm|mkv|quicktime)$/.test(ext) ? 'video' : 'image'
-}
 
 // ─── POST /api/posts ──────────────────────────────────────────────────────────
 export async function POST(req: NextRequest) {
@@ -98,6 +94,20 @@ export async function POST(req: NextRequest) {
     )
   }
 
+  const mediaTypes = mediaUrls.map(detectMediaType)
+  if (!isDraft) {
+    for (const account of accounts) {
+      const error = validateDestinationContent({
+        platform: account.platform,
+        accountType: account.accountType,
+        text: effectiveDestinationText(text, overrides?.[account.id]),
+        mediaUrls,
+        mediaTypes,
+      })
+      if (error) return NextResponse.json({ error, accountId: account.id }, { status: 400 })
+    }
+  }
+
   // Create the post + all target rows, idempotently per submission key.
   const { createPostIdempotent, SubmissionConflictError } = await import('@/lib/post-idempotency')
   let createdResult
@@ -107,7 +117,7 @@ export async function POST(req: NextRequest) {
     submissionKey: submissionKey ?? null,
     text,
     mediaUrls,
-    mediaTypes: mediaUrls.map(detectMediaType),
+    mediaTypes,
     status: isDraft ? 'DRAFT' : scheduledAt ? 'SCHEDULED' : 'PUBLISHING',
     scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
     targets: targetAccountIds.map((accountId) => ({

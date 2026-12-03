@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
-import { PLATFORMS } from '@/lib/platforms'
+import { countDestinationCharacters, effectiveDestinationText, PLATFORMS, validateDestinationContent } from '@/lib/platforms'
 import { APP_TZ, APP_TZ_LABEL, dayKeyInZone, formatInZone, validateSchedule, zonedTimeToUtc } from '@/lib/time'
 
 interface SocialAccount {
@@ -20,49 +20,26 @@ interface GroupedAccounts {
   [platform: string]: SocialAccount[]
 }
 
-// ── Pre-publish readiness checks (defined outside component to avoid
-//    initialization-order issues during static prerendering) ───────────────
-const MEDIA_REQUIRED = new Set(['INSTAGRAM', 'PINTEREST'])
-
 function getReadinessIssues(params: {
   accounts: GroupedAccounts
   selectedAccountIds: Set<string>
   mediaUrls: string[]
   text: string
+  overrides: Record<string, string>
 }): string[] {
-  const { accounts, selectedAccountIds, mediaUrls, text } = params
+  const { accounts, selectedAccountIds, mediaUrls, text, overrides } = params
   const issues: string[] = []
-  const selectedCount = selectedAccountIds.size
-  if (selectedCount === 0) return issues
-
-  const allAccounts: SocialAccount[] = Object.values(accounts).flat()
-  const selectedAccounts = allAccounts.filter(a => selectedAccountIds.has(a.id))
-
-  for (const acc of selectedAccounts) {
-    if (acc.isExpired) {
-      issues.push(`Token expired for ${acc.name} — reconnect before posting`)
-    }
+  for (const account of Object.values(accounts).flat()) {
+    if (!selectedAccountIds.has(account.id)) continue
+    if (account.isExpired) issues.push(`Reconnect ${account.name} before posting.`)
+    const error = validateDestinationContent({
+      platform: account.platform,
+      accountType: account.accountType,
+      text: effectiveDestinationText(text, overrides[account.id]),
+      mediaUrls,
+    })
+    if (error) issues.push(`${account.name}: ${error}`)
   }
-
-  const selectedPlatforms = [...new Set(selectedAccounts.map(a => a.platform))]
-  const needsMedia = selectedPlatforms.some(p => MEDIA_REQUIRED.has(p))
-  if (needsMedia && mediaUrls.length === 0) {
-    const reqPlatforms = selectedPlatforms.filter(p => MEDIA_REQUIRED.has(p))
-      .map(p => PLATFORMS[p as keyof typeof PLATFORMS]?.name)
-      .join(', ')
-    issues.push(`${reqPlatforms} require${reqPlatforms.includes(',') ? '' : 's'} an image — add media before publishing`)
-  }
-
-  if (text.length > 0) {
-    const overLimit = selectedPlatforms
-      .map(p => ({ platform: p, limit: PLATFORMS[p as keyof typeof PLATFORMS]?.charLimit ?? Infinity }))
-      .filter(({ limit }) => text.length > limit)
-    if (overLimit.length > 0) {
-      const names = overLimit.map(({ platform }) => PLATFORMS[platform as keyof typeof PLATFORMS]?.name).join(', ')
-      issues.push(`Text exceeds character limit on ${names}`)
-    }
-  }
-
   return issues
 }
 
@@ -92,7 +69,7 @@ export default function ComposePage() {
   // One stable key per submit intent: repeat clicks cannot create duplicates.
   const [submissionKey, setSubmissionKey] = useState(() => (globalThis.crypto?.randomUUID?.() ?? String(Date.now())))
 
-  const readinessIssues = getReadinessIssues({ accounts, selectedAccountIds, mediaUrls, text })
+  const readinessIssues = getReadinessIssues({ accounts, selectedAccountIds, mediaUrls, text, overrides })
   const publishBlocked = readinessIssues.length > 0
 
   // Redirect if not logged in
@@ -239,15 +216,9 @@ export default function ComposePage() {
     if (!text.trim()) { setResult({ type: 'error', msg: 'Please write something first.' }); return }
     if (totalSelected === 0) { setResult({ type: 'error', msg: 'Select at least one account.' }); return }
 
-    for (const accountId of selectedAccountIds) {
-      const value = overrides[accountId]
-      if (!value || !value.trim()) continue
-      const platform = Object.keys(accounts).find(p => (accounts[p] || []).some((a: any) => a.id === accountId))
-      const limit = platform ? PLATFORMS[platform as keyof typeof PLATFORMS]?.charLimit : undefined
-      if (limit && value.length > limit) {
-        setResult({ type: 'error', msg: `${PLATFORMS[platform as keyof typeof PLATFORMS]?.name || platform} customization is ${value.length} characters (limit ${limit}).` })
-        return
-      }
+    if (publishBlocked) {
+      setResult({ type: 'error', msg: readinessIssues[0] })
+      return
     }
 
     setPublishing(true)
@@ -416,7 +387,8 @@ export default function ComposePage() {
               const account = platform ? (accounts[platform] || []).find((a: any) => a.id === accountId) : null
               const limit = platform ? PLATFORMS[platform as keyof typeof PLATFORMS]?.charLimit : undefined
               const value = overrides[accountId] || ''
-              const over = limit ? value.length > limit : false
+              const length = countDestinationCharacters(platform ?? '', value)
+              const over = limit ? length > limit : false
               return (
                 <details key={accountId} style={{ marginBottom: 6 }} open={Boolean(value)}>
                   <summary style={{ cursor: 'pointer', fontSize: 12, color: '#33334d', padding: '4px 0' }}>
@@ -432,7 +404,7 @@ export default function ComposePage() {
                   />
                   {limit && (
                     <div style={{ fontSize: 11, color: over ? '#d94040' : '#8888a0' }}>
-                      {value.length}/{limit}
+                      {length}/{limit}
                     </div>
                   )}
                 </details>

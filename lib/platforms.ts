@@ -1,3 +1,5 @@
+export const MANAGED_IMAGE_MAX_BYTES = 8 * 1024 * 1024
+
 export const PLATFORMS = {
   LINKEDIN: {
     id: 'LINKEDIN',
@@ -6,8 +8,8 @@ export const PLATFORMS = {
     color: '#0077b5',
     charLimit: 3000,
     supportsMultiAccount: true,
-    accountTypes: ['PAGE'],
-    mediaSupport: { image: true, video: true, maxImages: 9, maxVideoSizeMB: 200 },
+    accountTypes: ['PERSONAL'],
+    mediaSupport: { image: true, video: false, maxImages: 1, imageFormats: ['jpeg', 'png', 'gif'], maxImageSizeBytes: MANAGED_IMAGE_MAX_BYTES },
     docsUrl: 'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api',
   },
   FACEBOOK: {
@@ -17,8 +19,8 @@ export const PLATFORMS = {
     color: '#1877f2',
     charLimit: 63206,
     supportsMultiAccount: true,
-    accountTypes: ['PAGE', 'GROUP'],
-    mediaSupport: { image: true, video: true, maxImages: 10, maxVideoSizeMB: 1024 },
+    accountTypes: ['PAGE'],
+    mediaSupport: { image: true, video: false, maxImages: 10, imageFormats: ['jpeg', 'png'], maxImageSizeBytes: MANAGED_IMAGE_MAX_BYTES },
     docsUrl: 'https://developers.facebook.com/docs/pages/publishing',
   },
   INSTAGRAM: {
@@ -29,7 +31,8 @@ export const PLATFORMS = {
     charLimit: 2200,
     supportsMultiAccount: false,
     accountTypes: ['PERSONAL'],
-    mediaSupport: { image: true, video: true, maxImages: 10, maxVideoSizeMB: 100 },
+    mediaSupport: { image: true, video: false, maxImages: 1, imageFormats: ['jpeg'], maxImageSizeBytes: MANAGED_IMAGE_MAX_BYTES },
+    requiresImage: true,
     docsUrl: 'https://developers.facebook.com/docs/instagram-api/guides/content-publishing',
   },
   TWITTER: {
@@ -40,7 +43,7 @@ export const PLATFORMS = {
     charLimit: 280,
     supportsMultiAccount: false,
     accountTypes: ['PERSONAL'],
-    mediaSupport: { image: true, video: true, maxImages: 4, maxVideoSizeMB: 512 },
+    mediaSupport: { image: false, video: false, maxImages: 0, imageFormats: [], maxImageSizeBytes: 0 },
     note: 'Requires X Basic plan ($100/mo) for write access',
     docsUrl: 'https://developer.twitter.com/en/docs/twitter-api/tweets/manage-tweets/api-reference/post-tweets',
   },
@@ -51,8 +54,8 @@ export const PLATFORMS = {
     color: '#101010',
     charLimit: 500,
     supportsMultiAccount: false,
-    accountTypes: ['PERSONAL'],
-    mediaSupport: { image: true, video: true, maxImages: 10, maxVideoSizeMB: 100 },
+    accountTypes: [],
+    mediaSupport: { image: false, video: false, maxImages: 0, imageFormats: [], maxImageSizeBytes: 0 },
     docsUrl: 'https://developers.facebook.com/docs/threads',
   },
   BLUESKY: {
@@ -63,7 +66,7 @@ export const PLATFORMS = {
     charLimit: 300,
     supportsMultiAccount: false,
     accountTypes: ['PERSONAL'],
-    mediaSupport: { image: true, video: false, maxImages: 4, maxVideoSizeMB: 0 },
+    mediaSupport: { image: true, video: false, maxImages: 4, imageFormats: ['jpeg', 'png', 'webp'], maxImageSizeBytes: 1_000_000 },
     docsUrl: 'https://docs.bsky.app/docs/api/com-atproto-repo-create-record',
   },
   PINTEREST: {
@@ -74,7 +77,8 @@ export const PLATFORMS = {
     charLimit: 500,
     supportsMultiAccount: false,
     accountTypes: ['BOARD'],
-    mediaSupport: { image: true, video: true, maxImages: 1, maxVideoSizeMB: 2048 },
+    mediaSupport: { image: true, video: false, maxImages: 1, imageFormats: ['jpeg', 'png'], maxImageSizeBytes: MANAGED_IMAGE_MAX_BYTES },
+    requiresImage: true,
     docsUrl: 'https://developers.pinterest.com/docs/api/v5/pins-create',
   },
   TUMBLR: {
@@ -85,7 +89,7 @@ export const PLATFORMS = {
     charLimit: 4096,
     supportsMultiAccount: true,
     accountTypes: ['BLOG'],
-    mediaSupport: { image: true, video: false, maxImages: 10, maxVideoSizeMB: 0 },
+    mediaSupport: { image: true, video: false, maxImages: 10, imageFormats: ['jpeg', 'png', 'gif'], maxImageSizeBytes: MANAGED_IMAGE_MAX_BYTES },
     docsUrl: 'https://www.tumblr.com/docs/en/api/v2#posts--create-a-post-neue-post-format',
   },
 } as const
@@ -97,41 +101,70 @@ export interface DestinationContent {
   platform: string
   accountType: string
   text: string
-  mediaUrls: string[]
-  mediaTypes: string[]
+  mediaUrls: readonly string[]
+  mediaTypes?: readonly string[]
+  mediaSizesBytes?: readonly (number | undefined)[]
 }
 
-/**
- * Authoritative, account-type-specific capability check shared by the composer,
- * the API and the worker. Returns an actionable error, or null when the
- * destination can accept the content exactly as submitted. Nothing is ever
- * silently dropped or truncated.
- */
+export function effectiveDestinationText(text: string, override?: string | null): string {
+  return override?.trim() || text
+}
+
+function mediaFormat(url: string): string {
+  const path = url.split(/[?#]/, 1)[0]
+  const extension = path.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase()
+  return extension === 'jpg' ? 'jpeg' : extension ?? ''
+}
+
+export function detectMediaType(url: string): 'image' | 'video' {
+  return /^(mp4|mov|avi|webm|mkv|quicktime)$/.test(mediaFormat(url)) ? 'video' : 'image'
+}
+
+const blueskySegmenter = new Intl.Segmenter('en', { granularity: 'grapheme' })
+
+export function countDestinationCharacters(platform: string, text: string): number {
+  if (platform === 'BLUESKY') return Array.from(blueskySegmenter.segment(text)).length
+  return text.length
+}
+
+/** Validate effective content for a single connected destination. */
 export function validateDestinationContent(content: DestinationContent): string | null {
-  const { platform, accountType, text, mediaUrls, mediaTypes } = content
-  const media = mediaUrls ?? []
-  const types = mediaTypes ?? []
-  const name = PLATFORMS[platform as keyof typeof PLATFORMS]?.name ?? platform
+  const { platform, accountType, text, mediaUrls, mediaTypes, mediaSizesBytes } = content
+  if (!Object.hasOwn(PLATFORMS, platform)) return 'Publishing to this platform is unavailable.'
+  const capability = PLATFORMS[platform as PlatformId]
+  const { name, charLimit, mediaSupport, accountTypes } = capability
 
-  const limit = PLATFORMS[platform as keyof typeof PLATFORMS]?.charLimit
-  if (limit && text.length > limit) {
-    return `${name} allows ${limit} characters; this post has ${text.length}.`
+  if (!(accountTypes as readonly string[]).includes(accountType)) {
+    if (platform === 'LINKEDIN') return 'LinkedIn Company Page publishing requires approval. Select a personal profile.'
+    if (platform === 'FACEBOOK') return 'Publishing requires a connected Facebook Page.'
+    return `Publishing to this type of ${name} account is unavailable.`
+  }
+  if (!text.trim() && mediaUrls.length === 0) return `${name} requires text or an image.`
+
+  const characters = countDestinationCharacters(platform, text)
+  if (characters > charLimit) return `${name} allows ${charLimit} characters. This post has ${characters}.`
+  if (platform === 'BLUESKY' && new TextEncoder().encode(text).byteLength > 3000) {
+    return 'Bluesky allows up to 3,000 bytes of text.'
   }
 
-  if (platform === 'TWITTER' && media.length > 0) {
-    return 'X media publishing is not available yet — remove the attachments or post text only.'
+  if ('requiresImage' in capability && mediaUrls.length === 0) return `${name} requires an image.`
+  if (mediaUrls.length === 0) return null
+  if (!mediaSupport.image) return `${name} media publishing is not available. Remove the attachments or post text only.`
+  if (mediaUrls.length > mediaSupport.maxImages) {
+    const count = mediaSupport.maxImages === 1 ? 'a single image' : `up to ${mediaSupport.maxImages} images`
+    return `${name} supports ${count}. Remove the extra attachments.`
   }
-  if (platform === 'LINKEDIN' && media.length > 1) {
-    return 'LinkedIn supports a single image on personal profiles; remove the extra attachments.'
-  }
-  if ((platform === 'INSTAGRAM' || platform === 'PINTEREST') && media.length === 0) {
-    return `${name} requires at least one image.`
-  }
-  if (types.some((t) => t === 'video') && platform !== 'INSTAGRAM') {
-    return `${name} video publishing is not available yet.`
-  }
-  if (accountType === 'GROUP' && platform === 'FACEBOOK') {
-    return 'Facebook Groups publishing was retired by Meta — connect a Page instead.'
+  if (mediaTypes?.length && mediaTypes.length !== mediaUrls.length) return 'Attachment types do not match the attachments.'
+
+  for (const [index, url] of mediaUrls.entries()) {
+    if ((mediaTypes?.[index] ?? detectMediaType(url)) !== 'image') return `${name} video publishing is not available.`
+    const formats: readonly string[] = mediaSupport.imageFormats
+    if (!formats.includes(mediaFormat(url))) return `${name} accepts these image formats: ${formats.join(', ').toUpperCase()}.`
+    const bytes = mediaSizesBytes?.[index]
+    if (bytes !== undefined && bytes > mediaSupport.maxImageSizeBytes) {
+      const limit = mediaSupport.maxImageSizeBytes === MANAGED_IMAGE_MAX_BYTES ? '8 MiB' : '1 MB'
+      return `${name} allows up to ${limit} per image.`
+    }
   }
   return null
 }
