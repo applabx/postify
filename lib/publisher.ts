@@ -148,13 +148,29 @@ export async function publishPost(postId: string): Promise<PublishResult> {
     else failCount++
   }
 
-  // Set overall post status
+  // Derive the aggregate status from persisted target outcomes (never from
+  // in-memory counters, which can diverge after a fencing rejection).
+  const grouped = await prisma.postTarget.groupBy({
+    by: ['status'],
+    where: { postId },
+    _count: { _all: true },
+  })
+  const persisted = Object.fromEntries(grouped.map((g) => [g.status, g._count._all]))
+  const persistedSuccess = persisted.SUCCESS ?? 0
+  const persistedFailed = persisted.FAILED ?? 0
+  const open = (persisted.PENDING ?? 0) + (persisted.PUBLISHING ?? 0)
   const finalStatus =
-    failCount === 0 ? 'PUBLISHED' : successCount === 0 ? 'FAILED' : 'PARTIAL'
+    open > 0
+      ? 'PUBLISHING'
+      : persistedFailed === 0
+        ? 'PUBLISHED'
+        : persistedSuccess === 0
+          ? 'FAILED'
+          : 'PARTIAL'
 
   await prisma.post.update({
     where: { id: postId },
-    data: { status: finalStatus, publishedAt: new Date() },
+    data: { status: finalStatus, ...(finalStatus !== 'PUBLISHING' && { publishedAt: new Date() }) },
   })
 
   publishPosts.inc({ result: finalStatus })
