@@ -130,3 +130,40 @@ test('invalid refresh grants deactivate the account for reconnection', { skip },
     await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
   }
 })
+
+test('P0-3: a duplicate job cannot reopen a completed post', { skip }, async () => {
+  const { prisma } = await import('../lib/prisma')
+  const { encryptSecret } = await import('../lib/secrets')
+  const { http } = await import('../lib/oauth/http')
+  const { publishPost } = await import('../lib/publisher')
+
+  let calls = 0
+  const original = http.defaults.adapter
+  http.defaults.adapter = (async () => { calls++; throw new Error('no provider call expected') }) as any
+
+  const user = await prisma.user.create({ data: { email: `dupjob-${Date.now()}@test.invalid` } })
+  try {
+    const acc = await prisma.socialAccount.create({
+      data: {
+        userId: user.id, platform: 'TWITTER', accountType: 'PERSONAL', externalId: 'x-dup',
+        name: 'x', accessToken: encryptSecret('ok'),
+      },
+    })
+    const post = await prisma.post.create({
+      data: {
+        userId: user.id, text: 'done', mediaUrls: [], mediaTypes: [], status: 'PUBLISHED',
+        publishedAt: new Date(),
+        targets: { create: [{ socialAccountId: acc.id, status: 'SUCCESS', externalPostId: 'tweet-1' }] },
+      },
+    })
+    const r = await publishPost(post.id)
+    assert.equal(calls, 0, 'a completed post must never be republished by a duplicate job')
+    assert.equal(r.successCount, 1)
+    const after = await prisma.post.findUnique({ where: { id: post.id } })
+    assert.equal(after?.status, 'PUBLISHED', 'status must not return to PUBLISHING')
+  } finally {
+    http.defaults.adapter = original
+    await prisma.post.deleteMany({ where: { userId: user.id } })
+    await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
+  }
+})
