@@ -30,6 +30,83 @@ Update at the end of every session (keep it short).
 
 
 
+
+# HANDOFF — Phase 2F coding handoff to Claude Code (2026-12-03)
+
+## Read this first
+
+Postify is **live and healthy** in production. All committed work is deployed; there are
+**no pending commits or uncommitted changes**. Feature development is **paused** by owner
+decision so the same-day real multi-platform publishing launch can proceed.
+
+| Item | Value |
+|---|---|
+| Repository | `applabx/postify` (public), default branch `master` |
+| Coding workspace | `/home/ocdev-agent/projects/postify` (owned by `ocdev-agent`; git author `DeepSeek via OpenCode (ocdev-agent)`) |
+| Latest `master` / production SHA | `9cb7b869e5f0cf2c16121e39bdd1eb9fb56cac31` |
+| Production URL | https://postify.applabx.com |
+| Build fingerprint (live) | `1eb4c0a4dcc18b38…` — matches the checkout (verified by the release smoke gate) |
+| Health | db / redis / queue / worker healthy, queue 0 failed |
+| Working tree | clean; local branch `phase-2f2/queue-engine` (already merged) |
+| Active Postify processes | none (local dev servers and the SMTP sink were stopped; a `next start` on :3988 and Playwright processes belong to **other** projects — do not touch) |
+
+## Git access and deploy pipeline
+
+- SSH deploy key: `~/.ssh/id_ed25519_postify_github`, host alias `github-postify`; `origin` is `git@github-postify:applabx/postify.git`. The key can push branches but **cannot** merge.
+- Pipeline: push to a `phase-*` branch → CI + Container Scan + Verify Coolify Access on that SHA → `Auto Merge` creates the PR, enables native auto-merge, merges when `build` + `build-scan` pass, dispatches CI for the merge commit, then Release → Coolify deploy → smoke gate.
+- Branch protection (`protect-master`): required `build` + `build-scan`, strict sync, no deletion/non-FF. Never bypass.
+- If `actions/runs` lists zero runs, check `commits/{sha}/check-runs` before concluding the pipeline is stuck (this happened once).
+- GitHub Actions secret `COOLIFY_API_KEY` (verified; read+deploy) is used by the Release `deploy-coolify` job (`POST /api/v1/deploy?uuid=<app>&cancel_previous=queued`).
+
+## Environment and credentials (locations only — never print values)
+
+| What | Where |
+|---|---|
+| App runtime env (DATABASE_URL, REDIS_URL, NEXTAUTH_*, LINKEDIN_*, META_*, TWITTER_*, PINTEREST_*, TUMBLR_*, CLOUDINARY_*, CRON_SECRET, METRICS_TOKEN…) | **Coolify** → application `postify-v2` → Environment (Coolify DB injects them; the on-disk `.env` under `/data/coolify/applications/eehzi4dz98bay175wko3wqut/` is regenerated and must not be edited) |
+| Template of all required vars (no values) | `env.example` in the repo |
+| Dev env for this workspace | `~/.ssh`-adjacent `/home/ocdevadmin/postify-agent/agent.env` was used to seed the local `.env` (chmod 600, loopback DB/Redis only) |
+| Dev PostgreSQL | `127.0.0.1:55450`, DBs `postify_agent_dev` / `postify_agent_test`, role `postify_agent` (isolated; **not** production) |
+| Dev Redis | `127.0.0.1:56391` (isolated; **not** production) |
+| Production PostgreSQL | Coolify managed service `mokffvpqs75w6cg3ixyxxzuq` (`postify-db`) |
+| Production Redis | Coolify managed service `xxe3cwi6zi2y7o21xtg09xrk` (`postify-redis`) |
+| OAuth client credentials | Coolify environment only (LinkedIn/Meta/X/Pinterest/Tumblr/Google/Cloudinary). App IDs are public; secrets are not in the repo. |
+| GitHub credentials | deploy key above; `COOLIFY_API_KEY` in repo Actions secrets |
+
+## Publishing integration status (real acceptance is NOT claimed for any provider)
+
+| Platform | Connect | Text | Image | Video | Notes / blockers |
+|---|---|---|---|---|---|
+| LinkedIn personal | ✅ | ✅ | ✅ (1) | ✖ | `openid profile email w_member_social` only; pages need **Community Management API** |
+| LinkedIn page | ⚠ | ⚠ | ⚠ | ✖ | blocked by LinkedIn approval |
+| Facebook Page | ✅ | ✅ | ✅ | ✖ publisher sends images | needs Meta App Review (`pages_*`) |
+| Instagram | ✅ | ✅ | ✅ carousel | ✅ path (Reels unverified) | needs `instagram_content_publish` review |
+| X | ✅ | ✅ | ✖ media dropped | ✖ | X paid tier / media scope |
+| Bluesky | ✅ | ✅ | ✅ | ✖ | — |
+| Pinterest | ✅ | ✅ | ✅ (required) | ✖ | Standard access review |
+| Tumblr | ✅ | ✅ | ✅ | ✖ | keys/approval |
+| Threads | ✖ | code only | ✖ | ✖ | dedicated OAuth not built |
+| TikTok / YouTube | ✖ | ✖ | ✖ | ✖ | not implemented (2F.4) |
+
+**External approval dependencies (owner):** Meta App Review, LinkedIn Community Management API, X paid tier/media, Pinterest Standard, Tumblr keys, TikTok content audit, Google OAuth verification + YouTube API audit/quota.
+
+## Immediate launch guidance
+
+1. Connect real accounts via `/accounts` (OAuth callback URLs must point at `https://postify.applabx.com`).
+2. Compose at `/compose`, select accounts, publish now or schedule (workspace timezone `Asia/Ho_Chi_Minh` by default, `NEXT_PUBLIC_APP_TZ`).
+3. Verify results in `/history`; failed targets can be retried via **Retry failed destinations** — **uncertain outcomes are refused by design** (`[UNCERTAIN]`) and must be verified on the platform first.
+4. Do not set `PUBLISH_DRY_RUN` in production (it is a dev-only switch).
+
+## Known gaps (feature development paused here)
+
+Recurring queues (engine + tests only, no schema/API/UI), bulk CSV import, per-user timezone preferences, DB-side calendar aggregation, week/day/list views, saved templates, per-platform media selection, first comments, media library, X/FB/LinkedIn multi-image/video, Threads OAuth, TikTok, YouTube, authenticated performance suite. `TODO.md` tracks each item.
+
+## Session log (most recent first)
+
+- `9cb7b86` — queue-engine foundation (`lib/queue-engine.ts` + 5 tests); merged and deployed automatically.
+- `6f62c2a` — calendar drag/accessible reschedule, cancel, day pagination.
+- `e771dbb` — calendar summary API, draft deletion, optimistic draft locking, per-user autosave.
+- `48b6fb1` — per-destination overrides, drafts, autosave/duplicate, mobile drawer navigation.
+
 ## Phase 2F.2 increment 2b (foundation) — queue engine (2026-12-03)
 
 - `lib/queue-engine.ts`: DST-safe **next-available-slot** calculation for recurring queues (timezone, weekday set, multiple daily slots, reserved-slot skipping, paused queues return no slot). 5 tests cover weekday rollover, reservations, pause and the New York spring-forward boundary.
