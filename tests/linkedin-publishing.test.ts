@@ -5,7 +5,7 @@ const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL
 if (dbUrl) process.env.DATABASE_URL = dbUrl
 process.env.PUBLISH_DRY_RUN = 'false'
 process.env.TOKEN_ENCRYPTION_KEY ||= 'test-only-encryption-key'
-process.env.LINKEDIN_API_VERSION ||= '202506'
+process.env.LINKEDIN_API_VERSION = '202611'
 
 const skip = !dbUrl ? 'no DATABASE_URL/TEST_DATABASE_URL' : false
 
@@ -127,7 +127,7 @@ test('LinkedIn member publish: image upload flow (initialize → PUT → post wi
     assert.equal(postBody.author, 'urn:li:person:member-123')
     assert.equal(postBody.content.media.id, 'urn:li:image:abc')
     assert.equal(postBody.lifecycleState, 'PUBLISHED')
-    assert.equal(calls[2].headers['LinkedIn-Version'], '202506')
+    assert.equal(calls[2].headers['LinkedIn-Version'], '202611')
     assert.equal(calls[2].headers['X-Restli-Protocol-Version'], '2.0.0')
   } finally {
     http.defaults.adapter = originalAdapter
@@ -333,7 +333,7 @@ test('LinkedIn publish: expired token fails fast without calling the API', { ski
   }
 })
 
-test('LinkedIn page accounts still use the organization UGC endpoint', { skip }, async () => {
+test('LinkedIn Company Pages are refused before contacting LinkedIn', { skip }, async () => {
   const { prisma } = await import('../lib/prisma')
   const { encryptSecret } = await import('../lib/secrets')
   const { http } = await import('../lib/oauth/http')
@@ -362,8 +362,11 @@ test('LinkedIn page accounts still use the organization UGC endpoint', { skip },
       },
     })
     const r = await publishPost(post.id)
-    assert.equal(r.successCount, 1)
-    assert.match(url, /\/v2\/ugcPosts$/)
+    assert.equal(r.successCount, 0)
+    assert.equal(r.failCount, 1)
+    assert.equal(url, '')
+    const target = await prisma.postTarget.findFirstOrThrow({ where: { postId: post.id } })
+    assert.match(target.errorMessage ?? '', /Company Page publishing requires approval/)
   } finally {
     http.defaults.adapter = originalAdapter
     await prisma.post.deleteMany({ where: { userId: user.id } })
@@ -442,4 +445,19 @@ test('P0: a 2xx without an external id is recorded as uncertain, never success',
     await prisma.post.deleteMany({ where: { userId: user.id } })
     await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
   }
+})
+
+
+test('LinkedIn validates member URNs and version configuration', async () => {
+  const { getLinkedInMemberUrn, linkedInApiVersion, postToLinkedInMember } = await import('../lib/oauth/linkedin')
+  assert.equal(getLinkedInMemberUrn('member-123'), 'urn:li:person:member-123')
+  assert.equal(getLinkedInMemberUrn('urn:li:person:member-123'), 'urn:li:person:member-123')
+  assert.throws(() => getLinkedInMemberUrn('urn:li:organization:123'), /member identity/)
+  assert.equal(linkedInApiVersion(''), '202611')
+  assert.equal(linkedInApiVersion('202603'), '202603')
+  assert.equal(linkedInApiVersion('202506'), '202611')
+  assert.throws(() => linkedInApiVersion('202613'), /version configuration/)
+  await assert.rejects(postToLinkedInMember({
+    accessToken: 'unused', authorUrn: 'urn:li:organization:123', text: 'blocked',
+  }), /personal-profile author/)
 })

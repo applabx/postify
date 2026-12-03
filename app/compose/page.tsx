@@ -1,9 +1,10 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
-import { PLATFORMS } from '@/lib/platforms'
+import styles from './compose.module.css'
+import { countDestinationCharacters, effectiveDestinationText, PLATFORMS, validateDestinationContent } from '@/lib/platforms'
 import { APP_TZ, APP_TZ_LABEL, dayKeyInZone, formatInZone, validateSchedule, zonedTimeToUtc } from '@/lib/time'
 
 interface SocialAccount {
@@ -20,49 +21,26 @@ interface GroupedAccounts {
   [platform: string]: SocialAccount[]
 }
 
-// ── Pre-publish readiness checks (defined outside component to avoid
-//    initialization-order issues during static prerendering) ───────────────
-const MEDIA_REQUIRED = new Set(['INSTAGRAM', 'PINTEREST'])
-
 function getReadinessIssues(params: {
   accounts: GroupedAccounts
   selectedAccountIds: Set<string>
   mediaUrls: string[]
   text: string
+  overrides: Record<string, string>
 }): string[] {
-  const { accounts, selectedAccountIds, mediaUrls, text } = params
+  const { accounts, selectedAccountIds, mediaUrls, text, overrides } = params
   const issues: string[] = []
-  const selectedCount = selectedAccountIds.size
-  if (selectedCount === 0) return issues
-
-  const allAccounts: SocialAccount[] = Object.values(accounts).flat()
-  const selectedAccounts = allAccounts.filter(a => selectedAccountIds.has(a.id))
-
-  for (const acc of selectedAccounts) {
-    if (acc.isExpired) {
-      issues.push(`Token expired for ${acc.name} — reconnect before posting`)
-    }
+  for (const account of Object.values(accounts).flat()) {
+    if (!selectedAccountIds.has(account.id)) continue
+    if (account.isExpired) issues.push(`Reconnect ${account.name} before posting.`)
+    const error = validateDestinationContent({
+      platform: account.platform,
+      accountType: account.accountType,
+      text: effectiveDestinationText(text, overrides[account.id]),
+      mediaUrls,
+    })
+    if (error) issues.push(`${account.name}: ${error}`)
   }
-
-  const selectedPlatforms = [...new Set(selectedAccounts.map(a => a.platform))]
-  const needsMedia = selectedPlatforms.some(p => MEDIA_REQUIRED.has(p))
-  if (needsMedia && mediaUrls.length === 0) {
-    const reqPlatforms = selectedPlatforms.filter(p => MEDIA_REQUIRED.has(p))
-      .map(p => PLATFORMS[p as keyof typeof PLATFORMS]?.name)
-      .join(', ')
-    issues.push(`${reqPlatforms} require${reqPlatforms.includes(',') ? '' : 's'} an image — add media before publishing`)
-  }
-
-  if (text.length > 0) {
-    const overLimit = selectedPlatforms
-      .map(p => ({ platform: p, limit: PLATFORMS[p as keyof typeof PLATFORMS]?.charLimit ?? Infinity }))
-      .filter(({ limit }) => text.length > limit)
-    if (overLimit.length > 0) {
-      const names = overLimit.map(({ platform }) => PLATFORMS[platform as keyof typeof PLATFORMS]?.name).join(', ')
-      issues.push(`Text exceeds character limit on ${names}`)
-    }
-  }
-
   return issues
 }
 
@@ -79,18 +57,20 @@ export default function ComposePage() {
   const [scheduledTime, setScheduledTime] = useState('')
   const [publishing, setPublishing] = useState(false)
   const [result, setResult] = useState<{ type: 'success' | 'error' | 'partial'; msg: string } | null>(null)
-  const [activePreview, setActivePreview] = useState<string>('TWITTER')
-  const [uploading, setUploading] = useState(false)
+  const [previewAccountId, setPreviewAccountId] = useState<string | null>(null)
+  const uploadPending = useRef(false)
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null)
+  const uploading = uploadProgress !== null
   const [overrides, setOverrides] = useState<Record<string, string>>({})
   const [draftId, setDraftId] = useState<string | null>(null)
   const [draftUpdatedAt, setDraftUpdatedAt] = useState<string | null>(null)
   const [autosave, setAutosave] = useState<'idle' | 'saving' | 'saved'>('idle')
-  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string> } | null>(null)
+  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; targetAccountIds: string[] } | null>(null)
   const [draftBusy, setDraftBusy] = useState(false)
   // One stable key per submit intent: repeat clicks cannot create duplicates.
   const [submissionKey, setSubmissionKey] = useState(() => (globalThis.crypto?.randomUUID?.() ?? String(Date.now())))
 
-  const readinessIssues = getReadinessIssues({ accounts, selectedAccountIds, mediaUrls, text })
+  const readinessIssues = getReadinessIssues({ accounts, selectedAccountIds, mediaUrls, text, overrides })
   const publishBlocked = readinessIssues.length > 0
 
   // Redirect if not logged in
@@ -134,7 +114,14 @@ export default function ComposePage() {
       const raw = localStorage.getItem(autosaveKey)
       if (raw) {
         const saved = JSON.parse(raw)
-        if (saved?.text?.trim()) setRestorable({ text: saved.text, mediaUrls: saved.mediaUrls || [], overrides: saved.overrides || {} })
+        if (saved?.text?.trim()) {
+          setRestorable({
+            text: saved.text,
+            mediaUrls: saved.mediaUrls || [],
+            overrides: saved.overrides || {},
+            targetAccountIds: saved.targetAccountIds || [],
+          })
+        }
       }
     } catch { /* ignore corrupt autosave */ }
   }, [status])
@@ -145,12 +132,12 @@ export default function ComposePage() {
     const timer = setTimeout(() => {
       try {
         setAutosave('saving')
-        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, at: Date.now() }))
+        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
         setAutosave('saved')
       } catch { /* storage full/blocked */ }
     }, 700)
     return () => clearTimeout(timer)
-  }, [text, mediaUrls, overrides, session?.user?.id])
+  }, [text, mediaUrls, overrides, selectedAccountIds, session?.user?.id])
 
   // Load connected accounts
   useEffect(() => {
@@ -196,7 +183,11 @@ export default function ComposePage() {
   const totalSelected = selectedAccountIds.size
 
   const handleSaveDraft = async () => {
-    if (!text.trim()) { setResult({ type: 'error', msg: 'Write something before saving a draft.' }); return }
+    if (uploadPending.current || publishing || draftBusy) return
+    if (!text.trim() && !mediaUrls.length && !Object.values(overrides).some(value => value.trim())) {
+      setResult({ type: 'error', msg: 'Add text or an image before saving a draft.' })
+      return
+    }
     setDraftBusy(true)
     try {
       const body = {
@@ -207,14 +198,14 @@ export default function ComposePage() {
         isDraft: true,
       }
       const res = draftId
-        ? await fetch(`/api/posts/${draftId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, overrides, ...(draftUpdatedAt && { expectedUpdatedAt: draftUpdatedAt }) }) })
+        ? await fetch(`/api/posts/${draftId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, ...(draftUpdatedAt && { expectedUpdatedAt: draftUpdatedAt }) }) })
         : await fetch('/api/posts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
         setResult({ type: 'error', msg: data.conflict ? 'This draft changed elsewhere — reload before saving.' : (data.error || 'Could not save the draft.') })
         return
       }
-      if (data.post?.updatedAt) setDraftUpdatedAt(data.post.updatedAt)
+      if (data.post?.updatedAt || data.updatedAt) setDraftUpdatedAt(data.post?.updatedAt || data.updatedAt)
       if (!draftId && data.postId) setDraftId(data.postId)
       setResult({ type: 'success', msg: 'Draft saved. Find it in History → Drafts.' })
     } catch {
@@ -225,18 +216,13 @@ export default function ComposePage() {
   }
 
   const handlePublish = async (schedule = false) => {
+    if (uploadPending.current || publishing || draftBusy) return
     if (!text.trim()) { setResult({ type: 'error', msg: 'Please write something first.' }); return }
     if (totalSelected === 0) { setResult({ type: 'error', msg: 'Select at least one account.' }); return }
 
-    for (const accountId of selectedAccountIds) {
-      const value = overrides[accountId]
-      if (!value || !value.trim()) continue
-      const platform = Object.keys(accounts).find(p => (accounts[p] || []).some((a: any) => a.id === accountId))
-      const limit = platform ? PLATFORMS[platform as keyof typeof PLATFORMS]?.charLimit : undefined
-      if (limit && value.length > limit) {
-        setResult({ type: 'error', msg: `${PLATFORMS[platform as keyof typeof PLATFORMS]?.name || platform} customization is ${value.length} characters (limit ${limit}).` })
-        return
-      }
+    if (publishBlocked) {
+      setResult({ type: 'error', msg: readinessIssues[0] })
+      return
     }
 
     setPublishing(true)
@@ -298,32 +284,55 @@ export default function ComposePage() {
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
-    if (!file) return
-    setUploading(true)
+    if (!file || uploadPending.current || publishing || draftBusy || mediaUrls.length >= 4) return
+    e.target.value = ''
+    uploadPending.current = true
+    setUploadProgress(0)
+    setResult(null)
     const formData = new FormData()
     formData.append('file', file)
     try {
-      const res = await fetch('/api/upload', { method: 'POST', body: formData })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Upload failed')
-      setMediaUrls(prev => [...prev, data.url])
-    } catch (err: any) {
-      setResult({ type: 'error', msg: `Upload failed: ${err.message}` })
+      const url = await new Promise<string>((resolve, reject) => {
+        const request = new XMLHttpRequest()
+        request.open('POST', '/api/upload')
+        request.timeout = 60_000
+        request.responseType = 'json'
+        request.upload.onprogress = event => {
+          if (event.lengthComputable) setUploadProgress(Math.round(event.loaded / event.total * 100))
+        }
+        request.onload = () => {
+          if (request.status >= 200 && request.status < 300 && typeof request.response?.url === 'string') {
+            resolve(request.response.url)
+          } else {
+            reject(new Error(request.response?.error || 'Upload failed'))
+          }
+        }
+        request.onerror = () => reject(new Error('Network error during upload'))
+        request.ontimeout = () => reject(new Error('Upload timed out'))
+        request.send(formData)
+      })
+      setMediaUrls(prev => [...prev, url])
+    } catch (error) {
+      setResult({ type: 'error', msg: error instanceof Error ? error.message : 'Upload failed' })
     } finally {
-      setUploading(false)
+      uploadPending.current = false
+      setUploadProgress(null)
     }
   }
 
   const platformList = Object.keys(PLATFORMS)
-  const activePlatforms = platformList.filter(p => (accounts[p] || []).some(a => selectedAccountIds.has(a.id)))
+  const selectedAccounts = Object.values(accounts).flat().filter(account => selectedAccountIds.has(account.id))
+  const activePlatforms = new Set(selectedAccounts.map(account => account.platform))
+  const previewAccount = selectedAccounts.find(account => account.id === previewAccountId) ?? selectedAccounts[0]
+  const previewText = effectiveDestinationText(text, previewAccount && overrides[previewAccount.id])
 
   if (status === 'loading') return <div style={s.loading}>Loading...</div>
 
   return (
-    <div style={s.page}>
+    <div className={styles.columns}>
 
       {/* Left: Composer */}
-      <div style={s.left}>
+      <div className={styles.column}>
 
         {/* Text area */}
         <div style={s.card}>
@@ -336,8 +345,8 @@ export default function ComposePage() {
           />
           <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8 }}>
             <span style={{ fontSize: 11, color: '#777790' }}>
-              {activePlatforms.length > 0
-                ? `Posting to ${totalSelected} account${totalSelected !== 1 ? 's' : ''} across ${activePlatforms.length} platform${activePlatforms.length !== 1 ? 's' : ''}`
+              {activePlatforms.size > 0
+                ? `Posting to ${totalSelected} account${totalSelected !== 1 ? 's' : ''} across ${activePlatforms.size} platform${activePlatforms.size !== 1 ? 's' : ''}`
                 : 'No platforms selected'}
             </span>
             <span style={{ fontSize: 11, fontFamily: 'monospace', color: text.length > 280 ? '#c47d00' : '#777790' }}>
@@ -350,12 +359,14 @@ export default function ComposePage() {
         <div style={s.card}>
           <div style={s.cardLabel}>Media</div>
           <label style={s.mediaZone}>
-            <input type="file" accept="image/*,video/*" style={{ display: 'none' }} onChange={handleImageUpload} disabled={uploading || mediaUrls.length >= 4} />
+            <input type="file" accept="image/jpeg,image/png,image/gif,image/webp" style={{ display: 'none' }} onChange={handleImageUpload} disabled={uploading || publishing || draftBusy || mediaUrls.length >= 4} />
             {uploading
-              ? <span style={{ color: '#7c6eff', fontSize: 13 }}>Uploading...</span>
+              ? <span role="status" style={{ color: '#7c6eff', fontSize: 13 }}>
+                  {uploadProgress === 100 ? 'Processing image…' : `Uploading… ${uploadProgress}%`}
+                </span>
               : <span style={{ fontSize: 13, color: '#777790' }}>
-                  {mediaUrls.length >= 4 ? 'Max 4 files reached' : 'Click to upload image or video'}
-                  <div style={{ fontSize: 11, color: '#aaaabc', marginTop: 4 }}>PNG, JPG, GIF, MP4 · Max 512MB</div>
+                  {mediaUrls.length >= 4 ? 'Max 4 files reached' : 'Choose an image'}
+                  <div style={{ fontSize: 11, color: '#aaaabc', marginTop: 4 }}>JPEG, PNG, GIF, WebP · Max 8 MiB</div>
                 </span>
             }
           </label>
@@ -383,7 +394,8 @@ export default function ComposePage() {
               const account = platform ? (accounts[platform] || []).find((a: any) => a.id === accountId) : null
               const limit = platform ? PLATFORMS[platform as keyof typeof PLATFORMS]?.charLimit : undefined
               const value = overrides[accountId] || ''
-              const over = limit ? value.length > limit : false
+              const length = countDestinationCharacters(platform ?? '', value)
+              const over = limit ? length > limit : false
               return (
                 <details key={accountId} style={{ marginBottom: 6 }} open={Boolean(value)}>
                   <summary style={{ cursor: 'pointer', fontSize: 12, color: '#33334d', padding: '4px 0' }}>
@@ -399,7 +411,7 @@ export default function ComposePage() {
                   />
                   {limit && (
                     <div style={{ fontSize: 11, color: over ? '#d94040' : '#8888a0' }}>
-                      {value.length}/{limit}
+                      {length}/{limit}
                     </div>
                   )}
                 </details>
@@ -411,7 +423,7 @@ export default function ComposePage() {
         {/* Schedule */}
         <div style={s.card}>
           <div style={s.cardLabel}>Schedule (optional)</div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          <div className={styles.scheduleFields}>
             <div>
               <div style={s.inputLabel}>Date</div>
               <input type="date" style={s.input} value={scheduledAt} onChange={e => setScheduledAt(e.target.value)} />
@@ -445,6 +457,7 @@ export default function ComposePage() {
             <button style={{ ...s.btn, padding: '4px 10px', fontSize: 12 }} onClick={() => {
               setText(restorable.text)
               setMediaUrls(restorable.mediaUrls)
+              setSelectedAccountIds(new Set(restorable.targetAccountIds))
               setOverrides(restorable.overrides)
               setRestorable(null)
             }}>Restore</button>
@@ -477,21 +490,21 @@ export default function ComposePage() {
           <button
             style={{ ...s.btn, flex: '0 0 130px', justifyContent: 'center' }}
             onClick={handleSaveDraft}
-            disabled={draftBusy || publishing}
+            disabled={draftBusy || publishing || uploading}
           >
             {draftBusy ? 'Saving…' : '💾 Save draft'}
           </button>
           <button
             style={{ ...s.btn, flex: 1, justifyContent: 'center', opacity: publishing || publishBlocked ? 0.5 : 1, cursor: publishBlocked ? 'not-allowed' : 'pointer' }}
             onClick={() => handlePublish(true)}
-            disabled={publishing || publishBlocked}
+            disabled={publishing || publishBlocked || draftBusy || uploading}
           >
             📅 Schedule
           </button>
           <button
             style={{ ...s.btnPrimary, flex: 2, justifyContent: 'center', opacity: publishing || publishBlocked ? 0.5 : 1, cursor: publishBlocked ? 'not-allowed' : 'pointer' }}
             onClick={() => handlePublish(false)}
-            disabled={publishing || publishBlocked}
+            disabled={publishing || publishBlocked || draftBusy || uploading}
           >
             {publishing ? 'Publishing...' : publishBlocked ? 'Fix issues above first' : `Publish Now → ${totalSelected} account${totalSelected !== 1 ? 's' : ''}`}
           </button>
@@ -500,7 +513,7 @@ export default function ComposePage() {
       </div>
 
       {/* Right: Platform selector + preview */}
-      <div style={s.right}>
+      <div className={styles.column}>
 
         {/* Platform + account selector */}
         <div style={s.card}>
@@ -613,44 +626,46 @@ export default function ComposePage() {
           )}
         </div>
 
-        {/* Character limit checker */}
-        {text.length > 0 && activePlatforms.length > 0 && (
+        {selectedAccounts.length > 0 && (
           <div style={s.card}>
-            <div style={s.cardLabel}>Character limits</div>
+            <div style={s.cardLabel}>Destination character limits</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              {activePlatforms.map(platformId => {
-                const p = PLATFORMS[platformId as keyof typeof PLATFORMS]
-                const over = text.length > p.charLimit
-                const warn = text.length > p.charLimit * 0.85
+              {selectedAccounts.map(account => {
+                const platform = PLATFORMS[account.platform as keyof typeof PLATFORMS]
+                const count = countDestinationCharacters(account.platform, effectiveDestinationText(text, overrides[account.id]))
+                const over = count > platform.charLimit
+                const warn = count > platform.charLimit * 0.85
+                const selected = previewAccount?.id === account.id
                 return (
-                  <div
-                    key={platformId}
-                    style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 7, background: '#f0f0f5', cursor: 'pointer', border: `1px solid ${activePreview === platformId ? 'rgba(124,110,255,0.3)' : 'transparent'}` }}
-                    onClick={() => setActivePreview(platformId)}
+                  <button
+                    key={account.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setPreviewAccountId(account.id)}
+                    style={{ display: 'flex', alignItems: 'center', textAlign: 'left', gap: 8, padding: '6px 10px', borderRadius: 7, background: '#f0f0f5', cursor: 'pointer', border: `1px solid ${selected ? 'rgba(124,110,255,0.3)' : 'transparent'}` }}
                   >
-                    <div style={{ width: 20, height: 20, borderRadius: 5, background: p.color + '22', color: p.color, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 9, fontWeight: 700 }}>{p.icon}</div>
-                    <span style={{ flex: 1, fontSize: 12, color: '#555570' }}>{p.name}</span>
+                    <span aria-hidden="true" style={{ width: 20, height: 20, flexShrink: 0, borderRadius: 5, background: platform.color + '22', color: platform.color, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 9, fontWeight: 700 }}>{platform.icon}</span>
+                    <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere', fontSize: 12, color: '#555570' }}>{account.name}</span>
                     <span style={{ fontSize: 11, fontFamily: 'monospace', color: over ? '#d94040' : warn ? '#c47d00' : '#1a9e65', background: over ? 'rgba(217,64,64,0.08)' : warn ? 'rgba(196,125,0,0.08)' : 'rgba(26,158,101,0.08)', padding: '2px 6px', borderRadius: 4 }}>
-                      {text.length}/{p.charLimit}
+                      {count}/{platform.charLimit}
                     </span>
-                  </div>
+                  </button>
                 )
               })}
             </div>
           </div>
         )}
 
-        {/* Post preview */}
         <div style={s.card}>
           <div style={s.cardLabel}>
-            Preview · {PLATFORMS[activePreview as keyof typeof PLATFORMS]?.name || 'Platform'}
+            {previewAccount ? `Preview · ${previewAccount.name}` : 'Preview'}
           </div>
           <div style={s.preview}>
-            {text || <span style={{ color: '#aaaabc', fontStyle: 'italic' }}>Start typing to preview...</span>}
+            {previewText || <span style={{ color: '#aaaabc', fontStyle: 'italic' }}>Start typing to preview...</span>}
           </div>
           {mediaUrls.length > 0 && (
-            <div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6 }}>
-              {mediaUrls.slice(0, 4).map((url, i) => (
+            <div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
+              {mediaUrls.map((url, i) => (
                 <img key={i} src={url} alt="" style={{ width: '100%', aspectRatio: '16/9', objectFit: 'cover', borderRadius: 6 }} />
               ))}
             </div>
@@ -663,9 +678,6 @@ export default function ComposePage() {
 }
 
 const s: Record<string, React.CSSProperties> = {
-  page: { display: 'grid', gridTemplateColumns: '1fr 320px', gap: 20, padding: 24, minHeight: '100vh', background: '#f5f5f8', alignItems: 'start' },
-  left: { display: 'flex', flexDirection: 'column', gap: 16 },
-  right: { display: 'flex', flexDirection: 'column', gap: 16 },
   card: { background: '#ffffff', border: '1px solid rgba(0,0,0,0.08)', borderRadius: 12, padding: 18 },
   cardLabel: { fontSize: 11, fontWeight: 600, letterSpacing: '0.07em', color: '#888899', textTransform: 'uppercase', marginBottom: 12 },
   textarea: { width: '100%', background: '#f0f0f5', border: '1px solid rgba(0,0,0,0.09)', borderRadius: 8, color: '#1a1a2e', fontFamily: 'inherit', fontSize: 14, padding: '12px 14px', resize: 'none', outline: 'none', minHeight: 140, lineHeight: 1.6, boxSizing: 'border-box' },
@@ -681,6 +693,6 @@ const s: Record<string, React.CSSProperties> = {
   expandBtn: { width: 18, height: 18, background: '#ededf2', border: 'none', borderRadius: 4, color: '#777790', cursor: 'pointer', fontSize: 9, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   addMoreBtn: { padding: '5px 8px', background: 'none', border: '1px dashed rgba(0,0,0,0.10)', borderRadius: 6, color: '#888899', fontSize: 11, cursor: 'pointer', fontFamily: 'inherit', textAlign: 'left' },
   emptyAccounts: { padding: 20, background: '#f0f0f5', borderRadius: 8, border: '1px dashed rgba(0,0,0,0.09)' },
-  preview: { fontSize: 13, color: '#3a3a50', lineHeight: 1.7, minHeight: 70, whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
+  preview: { fontSize: 13, color: '#3a3a50', lineHeight: 1.7, minHeight: 70, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
   loading: { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh', color: '#777790', fontSize: 14, background: '#f5f5f8' },
 }

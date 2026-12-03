@@ -87,7 +87,7 @@ function AccountsContent() {
   async function loadAccounts() {
     setLoading(true)
     try {
-      const res = await fetch('/api/accounts')
+      const res = await fetch('/api/accounts?includeReconnect=true')
       const data = await res.json()
       setAccounts(data.grouped || {})
     } catch {
@@ -169,7 +169,7 @@ function AccountsContent() {
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <div style={{ fontSize: 13, color: '#2a2a3e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{acc.name}</div>
                           {acc.handle && <div style={{ fontSize: 11, color: '#888899' }}>{acc.handle}</div>}
-                          {acc.isExpired && <div style={{ fontSize: 10, color: '#d94040' }}>Token expired — reconnect</div>}
+                          {acc.isExpired && <div style={{ fontSize: 10, color: '#d94040' }}>Reconnect required</div>}
                         </div>
                         <div style={{ width: 7, height: 7, borderRadius: '50%', background: acc.isExpired ? '#d94040' : '#1a9e65', flexShrink: 0 }} />
                         <button

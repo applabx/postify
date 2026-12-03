@@ -58,6 +58,7 @@ async function seed() {
           mediaUrls: [],
           mediaTypes: [],
           status: 'SCHEDULED',
+          scheduledAt: new Date(),
           targets: {
             create: accounts.map((a) => ({ socialAccountId: a.id, status: 'PENDING' })),
           },

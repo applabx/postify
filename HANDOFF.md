@@ -2,6 +2,12 @@
 
 Update at the end of every session (keep it short).
 
+## Production remediation checkpoint (2026-12-04)
+
+- Baseline production and GitHub master matched `98f8381976ce52c44e1b96abc4222115f39db12d` with fingerprint `72c6b9dd1ca5fa5754f438964bbc0c83098b0d56be03e28b10f919413a4f8aa9`. PR #50 deployed dispatch gate `fb17712`. Release run `47168987641` succeeded, but its manifest failed JSON parsing.
+- Integrated media ownership, dispatch fencing and recovery, capabilities, token refresh, Meta picker, draft editing, and manifest serialization. Existing migration upgrade rehearsal verified on local PostgreSQL and Redis. No application schema change in this release.
+- Local gates on implementation `a00efe8` passed TypeScript, lint, dependency audit, 127 tests with zero skips, application build, and worker build. Browser and production acceptance evidence follows in the release report. Real provider checks and canaries require an authorized production account session.
+
 ## State (2026-12-01, Phase 0 + 1 complete)
 
 - **Repo:** `applabx/postify`. Production = `master` @ `0d92d2e` (unchanged this session). Work branch: `recovery/phase-0-1` @ `f75081c` = PR #25 (open, CI green, **not merged**). After merge, every agent branches from `master`.

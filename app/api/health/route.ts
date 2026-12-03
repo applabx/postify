@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getPublishQueue } from '@/lib/scheduler'
 import { readWorkerHeartbeats } from '@/lib/worker'
+import { linkedInApiVersion } from '@/lib/oauth/linkedin'
+import { META_GRAPH_VERSION } from '@/lib/oauth/meta'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -28,6 +30,23 @@ export async function GET() {
     return counts
   })
   const redis = queue.ok
+  const recovery = await safe(async () => {
+    const q = getPublishQueue()
+    const value = await q.client.get(q.toKey('schedule-recovery:last'))
+    if (!value) return null
+    const receipt = JSON.parse(value) as { completedAt?: string; commit?: string | null }
+    return {
+      completedAt: typeof receipt.completedAt === 'string' && Number.isFinite(Date.parse(receipt.completedAt)) ? receipt.completedAt : null,
+      commit: typeof receipt.commit === 'string' && /^[a-f0-9]{40}$/.test(receipt.commit) ? receipt.commit : null,
+    }
+  })
+  const migration = await safe(() => prisma.$queryRaw<Array<{ name: string }>>`
+    SELECT migration_name AS name FROM "_prisma_migrations"
+    WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
+    ORDER BY finished_at DESC LIMIT 1
+  `)
+  let linkedInVersion: string | null = null
+  try { linkedInVersion = linkedInApiVersion() } catch { /* Invalid version is reported as null. */ }
 
   // Live worker heartbeats (dedicated publish workers write postify:worker:*)
   const workers = await safe(readWorkerHeartbeats)
@@ -104,6 +123,9 @@ export async function GET() {
           ? 'running'
           : 'degraded',
     },
+    scheduleRecovery: recovery.value ?? null,
+    latestMigration: migration.value?.[0]?.name ?? null,
+    providerApiVersions: { linkedIn: linkedInVersion, meta: /^v[0-9]+\.[0-9]+$/.test(META_GRAPH_VERSION) ? META_GRAPH_VERSION : null },
     workers: workers.ok ? workers.value : [],
     queue: queue.value ?? null,
     publish: publish.ok ? publish.value : null,

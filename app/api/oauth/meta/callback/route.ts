@@ -7,7 +7,6 @@ import {
 } from '@/lib/oauth/meta'
 import { authOptions } from '@/lib/auth'
 import { isValidOAuthState, clearOAuthStateCookie } from '@/lib/oauth-state'
-import { prisma } from '@/lib/prisma'
 import { storeOAuthData } from '@/lib/oauth-temp-store'
 import { ensureSessionUser } from '@/lib/session-user'
 import { redirectTo } from '@/lib/redirect-url'
@@ -44,13 +43,8 @@ export async function GET(req: NextRequest) {
     // 2. Upgrade to long-lived token (60 days)
     const longToken = await getLongLivedToken(shortToken)
 
-    // 3. Pages only. The Groups API was retired by Meta; asking for it made the
-    // whole connection fail for apps without the (removed) permission.
     const pages = await getFacebookPages(longToken)
-    const groups: Array<{ id: string; name: string }> = []
-
-    // 4. Pass to picker UI
-    const key = storeOAuthData({ accessToken: longToken, pages, groups }, session.user.id)
+    const key = storeOAuthData({ provider: 'meta', accessToken: longToken, pages }, session.user.id)
 
     const res = NextResponse.redirect(
       redirectTo(`/accounts/connect/meta?key=${key}`)

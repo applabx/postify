@@ -1,0 +1,13 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { publicationLink } from '../lib/publication-link'
+
+test('publication links accept provider IDs and stay on provider origins', () => {
+  assert.equal(publicationLink('LINKEDIN', 'urn:li:share:100'), 'https://www.linkedin.com/feed/update/urn:li:share:100/')
+  assert.equal(publicationLink('TWITTER', '111'), 'https://x.com/i/web/status/111')
+  assert.equal(publicationLink('FACEBOOK', '111_222'), 'https://www.facebook.com/111_222')
+  assert.equal(publicationLink('BLUESKY', 'at://did:plc:a1/app.bsky.feed.post/3jz'), 'https://bsky.app/profile/did%3Aplc%3Aa1/post/3jz')
+  assert.equal(publicationLink('FACEBOOK', 'http://example.test/x'), null)
+  assert.equal(publicationLink('INSTAGRAM', '123'), null)
+  assert.equal(publicationLink('TWITTER', 'dry-run:example'), null)
+})

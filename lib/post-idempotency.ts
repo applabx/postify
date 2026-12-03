@@ -35,34 +35,46 @@ function payloadHash(input: {
   return createHash('sha256').update(canonical).digest('hex')
 }
 
-export async function createPostIdempotent(
-  input: {
-    userId: string
-    submissionKey?: string | null
-    text: string
-    mediaUrls: string[]
-    mediaTypes: string[]
-    status: 'DRAFT' | 'SCHEDULED' | 'PUBLISHING'
-    scheduledAt: Date | null
-    targets: Array<{ socialAccountId: string; content?: string | null }>
+type Submission = {
+  userId: string
+  submissionKey?: string | null
+  text: string
+  mediaUrls: string[]
+  mediaTypes: string[]
+  status: 'DRAFT' | 'SCHEDULED' | 'PUBLISHING'
+  scheduledAt: Date | null
+  targets: Array<{ socialAccountId: string; content?: string | null }>
+}
+
+export class SubmissionKeyRequiredError extends Error {
+  constructor() {
+    super('A submission key is required to publish or schedule a post')
+    this.name = 'SubmissionKeyRequiredError'
   }
-): Promise<{ post: { id: string }; created: boolean }> {
+}
+
+export async function findPostSubmission(input: Submission): Promise<{ id: string } | null> {
+  const key = input.submissionKey?.trim()
+  if (!key) {
+    if (input.status !== 'DRAFT') throw new SubmissionKeyRequiredError()
+    return null
+  }
+
+  const existing = await prisma.post.findUnique({
+    where: { userId_submissionKey: { userId: input.userId, submissionKey: key } },
+    select: { id: true, submissionHash: true },
+  })
+  if (!existing) return null
+  if (existing.submissionHash !== payloadHash(input)) throw new SubmissionConflictError()
+  return { id: existing.id }
+}
+
+export async function createPostIdempotent(input: Submission): Promise<{ post: { id: string }; created: false } | { post: { id: string; userId: string; updatedAt: Date; scheduleRevision: number }; created: true }> {
+  const existing = await findPostSubmission(input)
+  if (existing) return { post: existing, created: false }
+
   const key = input.submissionKey?.trim() || null
-
   const hash = key ? payloadHash(input) : null
-
-  if (key) {
-    const existing = await prisma.post.findFirst({
-      where: { userId: input.userId, submissionKey: key },
-      select: { id: true, submissionHash: true },
-    })
-    if (existing) {
-      if (existing.submissionHash && hash && existing.submissionHash !== hash) {
-        throw new SubmissionConflictError()
-      }
-      return { post: { id: existing.id }, created: false }
-    }
-  }
 
   try {
     const post = await prisma.post.create({
@@ -83,22 +95,14 @@ export async function createPostIdempotent(
           })),
         },
       },
-      select: { id: true },
+      select: { id: true, userId: true, updatedAt: true, scheduleRevision: true },
     })
     return { post, created: true }
   } catch (err) {
     // Lost the race against a concurrent identical submission.
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002' && key) {
-      const existing = await prisma.post.findFirst({
-        where: { userId: input.userId, submissionKey: key },
-        select: { id: true, submissionHash: true },
-      })
-      if (existing) {
-        if (existing.submissionHash && hash && existing.submissionHash !== hash) {
-          throw new SubmissionConflictError()
-        }
-        return { post: { id: existing.id }, created: false }
-      }
+      const existing = await findPostSubmission(input)
+      if (existing) return { post: existing, created: false }
     }
     throw err
   }

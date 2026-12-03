@@ -132,25 +132,15 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - name: Write release manifest
+        env:
+          MANIFEST_IMAGE: ${{ env.IMAGE }}
+          MANIFEST_DIGEST: ${{ needs.build-and-push.outputs.digest }}
+          MANIFEST_TAGS: ${{ needs.build-and-push.outputs.tags }}
         run: |
-          cat > release-manifest.json <<EOF
-          {
-            "repository": "${{ github.repository }}",
-            "sha": "${{ github.sha }}",
-            "workflow": "${{ github.workflow }}",
-            "workflow_run_id": "${{ github.run_id }}",
-            "image": "${{ env.IMAGE }}",
-            "digest": "${{ needs.build-and-push.outputs.digest }}",
-            "tags": "${{ needs.build-and-push.outputs.tags }}",
-            "published_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-            "trivy": "passed (HIGH,CRITICAL, exit-code=1, ignore-unfixed)",
-            "signature": "cosign keyless (sigstore)",
-            "sbom": "cyclonedx (anchore/sbom-action)",
-            "migration_state": "applied at container start by docker-entrypoint.sh (prisma migrate deploy)"
-          }
-          EOF
-          cat release-manifest.json
+          node scripts/release-manifest.mjs > release-manifest.json
+          python3 -m json.tool release-manifest.json
 
       - name: Attach manifest to GitHub Release
         uses: softprops/action-gh-release@v2

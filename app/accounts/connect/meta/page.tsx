@@ -8,22 +8,21 @@ interface FacebookPage {
   name: string
   category: string
   pictureUrl?: string
+  canPublish?: boolean
+  pageAccessAvailable?: boolean
   instagramAccountId?: string
+  instagramUsername?: string
 }
 
-interface FacebookGroup {
-  id: string
+interface ConnectionOutcome {
+  pageId: string
+  platform: 'FACEBOOK' | 'INSTAGRAM'
   name: string
-  privacy: string
-  pictureUrl?: string
+  saved: boolean
+  message?: string
 }
 
-interface PendingData {
-  pages: FacebookPage[]
-  groups: FacebookGroup[]
-}
-
-type TabId = 'pages' | 'groups' | 'instagram'
+type TabId = 'pages' | 'instagram'
 
 export default function MetaConnectPage() {
   return (
@@ -36,55 +35,75 @@ export default function MetaConnectPage() {
 function MetaConnectContent() {
   const searchParams = useSearchParams()
   const router = useRouter()
-  const [data, setData] = useState<PendingData | null>(null)
+  const [pages, setPages] = useState<FacebookPage[] | null>(null)
   const [tab, setTab] = useState<TabId>('pages')
   const [selectedPages, setSelectedPages] = useState<Set<string>>(new Set())
-  const [selectedGroups, setSelectedGroups] = useState<Set<string>>(new Set())
-  const [connectInstagram, setConnectInstagram] = useState(true)
+  const [selectedInstagram, setSelectedInstagram] = useState<Set<string>>(new Set())
   const [saving, setSaving] = useState(false)
+  const [outcomes, setOutcomes] = useState<ConnectionOutcome[] | null>(null)
   const [error, setError] = useState('')
+  const key = searchParams.get('key')
 
   useEffect(() => {
-    const key = searchParams.get('key')
-    if (!key) { setError('No data received.'); return }
-    fetch(`/api/oauth/pending?key=${key}`)
-      .then(r => r.ok ? r.json() : null)
-      .then(parsed => {
-        if (!parsed) { setError('Meta session expired. Please try again.'); return }
-        setData(parsed)
-        setSelectedPages(new Set(parsed.pages.map((p: FacebookPage) => p.id)))
+    if (!key) { setError('Meta did not return a connection. Start again from Accounts.'); return }
+    const controller = new AbortController()
+    fetch(`/api/oauth/pending?key=${encodeURIComponent(key)}`, { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error('Meta session expired. Start a new connection.')
+        const result = await response.json() as { pages?: FacebookPage[] }
+        if (!Array.isArray(result.pages)) throw new Error('Meta did not return a Page list.')
+        setPages(result.pages)
       })
-      .catch(() => setError('Failed to load Meta data.'))
-  }, [searchParams])
+      .catch(error => {
+        if (!controller.signal.aborted) setError(error instanceof Error ? error.message : 'Failed to load Meta accounts.')
+      })
+    return () => controller.abort()
+  }, [key])
 
-  const igPages = data?.pages.filter(p => p.instagramAccountId) || []
-
-  const totalSelected =
-    selectedPages.size +
-    selectedGroups.size +
-    (connectInstagram ? igPages.length : 0)
+  const igPages = pages?.filter(page => page.instagramAccountId && page.pageAccessAvailable !== false) ?? []
+  const totalSelected = selectedPages.size + selectedInstagram.size
 
   const handleSave = async () => {
-    if (!data) return
+    if (!pages || !totalSelected || saving || outcomes) return
     setSaving(true)
     try {
-      const key = searchParams.get('key')
-      const res = await fetch('/api/oauth/meta/save', {
+      const response = await fetch('/api/oauth/meta/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           key,
           selectedPageIds: [...selectedPages],
-          selectedGroupIds: [...selectedGroups],
-          connectInstagram,
+          selectedInstagramPageIds: [...selectedInstagram],
         }),
       })
-      if (!res.ok) throw new Error('Failed')
-      router.push('/accounts?success=meta')
-    } catch {
-      setError('Failed to save. Please try again.')
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Failed to save Meta accounts.')
+      setOutcomes(result.outcomes ?? [])
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Failed to save Meta accounts.')
+    } finally {
       setSaving(false)
     }
+  }
+
+  if (outcomes) {
+    const saved = outcomes.filter(outcome => outcome.saved).length
+    return (
+      <div style={s.wrap}>
+        <div style={s.card}>
+          <h2 style={s.title}>{saved} of {outcomes.length} Meta accounts connected</h2>
+          <ul>
+            {outcomes.map(outcome => (
+              <li key={`${outcome.platform}-${outcome.pageId}`} style={s.sub}>
+                {outcome.name} · {outcome.platform === 'FACEBOOK' ? 'Facebook' : 'Instagram'} · {outcome.saved ? 'Connected' : 'Could not connect'}
+                {outcome.message && <div>{outcome.message}</div>}
+              </li>
+            ))}
+          </ul>
+          <button style={s.btnPrimary} onClick={() => router.push('/accounts')}>Back to accounts</button>
+        </div>
+      </div>
+    )
   }
 
   if (error) return (
@@ -96,7 +115,7 @@ function MetaConnectContent() {
     </div>
   )
 
-  if (!data) return (
+  if (!pages) return (
     <div style={s.wrap}>
       <div style={s.card}>
         <div style={s.spinner} />
@@ -105,9 +124,9 @@ function MetaConnectContent() {
     </div>
   )
 
+  const selectablePages = pages.filter(page => page.canPublish !== false && page.pageAccessAvailable !== false)
   const tabs: { id: TabId; label: string; count: number }[] = [
-    { id: 'pages', label: 'Facebook Pages', count: data.pages.length },
-    { id: 'groups', label: 'Facebook Groups', count: data.groups.length },
+    { id: 'pages', label: 'Facebook Pages', count: pages.length },
     { id: 'instagram', label: 'Instagram', count: igPages.length },
   ]
 
@@ -119,11 +138,10 @@ function MetaConnectContent() {
           <div style={{ display: 'flex', gap: 8 }}>
             <div style={{ ...s.platformIcon, background: '#1877f2' }}>f</div>
             <div style={{ ...s.platformIcon, background: '#e1306c' }}>◈</div>
-            <div style={{ ...s.platformIcon, background: '#101010' }}>@</div>
           </div>
           <div>
             <h2 style={s.title}>Connect Meta Accounts</h2>
-            <p style={s.sub}>Facebook Pages, Groups, Instagram & Threads</p>
+            <p style={s.sub}>Facebook Pages and linked Instagram accounts</p>
           </div>
         </div>
 
@@ -143,87 +161,44 @@ function MetaConnectContent() {
           ))}
         </div>
 
-        {/* Pages tab */}
         {tab === 'pages' && (
           <div>
             <div style={s.tabHeader}>
-              <span style={s.tabDesc}>Select which Facebook Pages to post to</span>
-              <button style={s.btnLink} onClick={() =>
-                selectedPages.size === data.pages.length
-                  ? setSelectedPages(new Set())
-                  : setSelectedPages(new Set(data.pages.map(p => p.id)))
-              }>
-                {selectedPages.size === data.pages.length ? 'Deselect all' : 'Select all'}
-              </button>
+              <span style={s.tabDesc}>Select the Pages you want to connect</span>
+              {selectablePages.length > 0 && (
+                <button style={s.btnLink} onClick={() =>
+                  setSelectedPages(selectedPages.size === selectablePages.length ? new Set() : new Set(selectablePages.map(page => page.id)))
+                }>
+                  {selectedPages.size === selectablePages.length ? 'Deselect all' : 'Select all'}
+                </button>
+              )}
             </div>
-            {data.pages.length === 0
-              ? <EmptyState msg="No Facebook Pages found where you are an admin." />
+            {pages.length === 0
+              ? <EmptyState msg="Meta returned no Facebook Pages for this account." />
               : <ItemList
-                  items={data.pages.map(p => ({ id: p.id, name: p.name, sub: p.category, avatarUrl: p.pictureUrl, color: '#1877f2' }))}
+                  items={pages.map(page => ({
+                    id: page.id, name: page.name, sub: page.pageAccessAvailable === false ? 'Meta did not grant Page access' : page.canPublish === false ? 'Missing the Create Content task' : page.category,
+                    avatarUrl: page.pictureUrl, color: '#1877f2', disabled: page.canPublish === false || page.pageAccessAvailable === false,
+                  }))}
                   selected={selectedPages}
                   onToggle={id => setSelectedPages(prev => toggleSet(prev, id))}
-                />
-            }
+                />}
           </div>
         )}
 
-        {/* Groups tab */}
-        {tab === 'groups' && (
-          <div>
-            <div style={s.tabHeader}>
-              <span style={s.tabDesc}>Select Facebook Groups you manage</span>
-              <button style={s.btnLink} onClick={() =>
-                selectedGroups.size === data.groups.length
-                  ? setSelectedGroups(new Set())
-                  : setSelectedGroups(new Set(data.groups.map(g => g.id)))
-              }>
-                {selectedGroups.size === data.groups.length ? 'Deselect all' : 'Select all'}
-              </button>
-            </div>
-            {data.groups.length === 0
-              ? <EmptyState msg="No Facebook Groups found where you are an admin." />
-              : <ItemList
-                  items={data.groups.map(g => ({ id: g.id, name: g.name, sub: g.privacy, color: '#1877f2' }))}
-                  selected={selectedGroups}
-                  onToggle={id => setSelectedGroups(prev => toggleSet(prev, id))}
-                />
-            }
-          </div>
-        )}
-
-        {/* Instagram tab */}
         {tab === 'instagram' && (
           <div>
-            <div style={s.tabHeader}>
-              <span style={s.tabDesc}>Instagram Business/Creator accounts linked to your Pages</span>
-            </div>
-            {igPages.length === 0 ? (
-              <EmptyState msg="No Instagram Business accounts linked to your Facebook Pages. Connect your Instagram account to a Facebook Page first." />
-            ) : (
-              <>
-                <div style={s.igToggleRow}>
-                  <span style={{ fontSize: 13, color: '#f0f0f2' }}>
-                    Connect {igPages.length} Instagram account{igPages.length > 1 ? 's' : ''}
-                  </span>
-                  <div
-                    style={{ ...s.toggle, ...(connectInstagram ? s.toggleOn : {}) }}
-                    onClick={() => setConnectInstagram(v => !v)}
-                  >
-                    <div style={{ ...s.toggleDot, ...(connectInstagram ? s.toggleDotOn : {}) }} />
-                  </div>
-                </div>
-                <ItemList
-                  items={igPages.map(p => ({ id: p.id, name: `@${p.name}`, sub: 'Instagram Business', color: '#e1306c' }))}
-                  selected={connectInstagram ? new Set(igPages.map(p => p.id)) : new Set()}
-                  onToggle={() => setConnectInstagram(v => !v)}
-                />
-              </>
-            )}
-
-            <div style={{ ...s.infoBox, marginTop: 16 }}>
-              <strong style={{ color: '#f0f0f2' }}>Threads</strong> will also be connected automatically
-              if your Instagram account has Threads enabled.
-            </div>
+            <div style={s.tabHeader}><span style={s.tabDesc}>Select linked professional Instagram accounts</span></div>
+            {igPages.length === 0
+              ? <EmptyState msg="Meta returned no professional Instagram accounts linked to these Facebook Pages." />
+              : <ItemList
+                  items={igPages.map(page => ({
+                    id: page.id, name: page.instagramUsername ? `@${page.instagramUsername}` : page.name,
+                    sub: page.instagramUsername ? page.name : 'Linked professional account', color: '#e1306c',
+                  }))}
+                  selected={selectedInstagram}
+                  onToggle={id => setSelectedInstagram(prev => toggleSet(prev, id))}
+                />}
           </div>
         )}
 
@@ -264,7 +239,7 @@ function EmptyState({ msg }: { msg: string }) {
 }
 
 function ItemList({ items, selected, onToggle }: {
-  items: { id: string; name: string; sub?: string; avatarUrl?: string; color: string }[]
+  items: { id: string; name: string; sub?: string; avatarUrl?: string; color: string; disabled?: boolean }[]
   selected: Set<string>
   onToggle: (id: string) => void
 }) {
@@ -273,12 +248,15 @@ function ItemList({ items, selected, onToggle }: {
       {items.map(item => {
         const isSel = selected.has(item.id)
         return (
-          <div
+          <button
             key={item.id}
+            type="button"
+            disabled={item.disabled}
+            aria-pressed={isSel}
             onClick={() => onToggle(item.id)}
             style={{
               display: 'flex', alignItems: 'center', gap: 12,
-              padding: '10px 14px', borderRadius: 10, cursor: 'pointer',
+              padding: '10px 14px', borderRadius: 10, cursor: item.disabled ? 'not-allowed' : 'pointer', textAlign: 'left', color: 'inherit', opacity: item.disabled ? 0.6 : 1,
               background: isSel ? 'rgba(124,110,255,0.08)' : '#1e1e22',
               border: `1px solid ${isSel ? 'rgba(124,110,255,0.4)' : 'rgba(255,255,255,0.07)'}`,
               userSelect: 'none',
@@ -297,7 +275,7 @@ function ItemList({ items, selected, onToggle }: {
             <div style={{ width: 20, height: 20, borderRadius: '50%', border: `1.5px solid ${isSel ? '#7c6eff' : 'rgba(255,255,255,0.2)'}`, background: isSel ? '#7c6eff' : 'transparent', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
               {isSel && <span style={{ color: 'white', fontSize: 11, fontWeight: 700 }}>✓</span>}
             </div>
-          </div>
+          </button>
         )
       })}
     </div>

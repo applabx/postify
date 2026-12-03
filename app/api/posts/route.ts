@@ -5,15 +5,17 @@ import { prisma } from '@/lib/prisma'
 import { publishPost } from '@/lib/publisher'
 import { z } from 'zod'
 import { rateLimitAsync, rateLimitKey, RATE_LIMITS } from '@/lib/rate-limit'
-import { validateMediaUrls, validateMediaUrlsDns, isTrustedManagedMedia } from '@/lib/media-url'
+import { getManagedImageSize, validateManagedImages } from '@/lib/managed-media'
 import { formatValidationError } from '@/lib/validation-error'
+import { safeError } from '@/lib/safe-error'
+import { detectMediaType, effectiveDestinationText, validateDestinationContent } from '@/lib/platforms'
 
-const POST_STATUSES = ['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED'] as const
+const POST_STATUSES = ['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED', 'CANCELLED'] as const
 
 const CreatePostSchema = z.object({
-  text: z.string().min(1).max(63206),
+  text: z.string().max(63206),
   mediaUrls: z.array(z.string().url()).max(10).default([]),
-  targetAccountIds: z.array(z.string()).min(1),
+  targetAccountIds: z.array(z.string().min(1).max(128)).max(50),
   scheduledAt: z.string().datetime().optional(), // ISO string if scheduling
   // Per-destination overrides: accountId -> text
   overrides: z.record(z.string(), z.string().max(63206)).optional(),
@@ -21,7 +23,7 @@ const CreatePostSchema = z.object({
   isDraft: z.boolean().optional(),
   // Durable owner-scoped idempotency key: repeated submits of the same click
   // resolve to the same post instead of creating duplicates.
-  submissionKey: z.string().min(8).max(128).optional(),
+  submissionKey: z.string().trim().min(8).max(128).optional(),
 })
 
 const ListPostsQuery = z.object({
@@ -35,11 +37,6 @@ const ListPostsQuery = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(20),
   page: z.coerce.number().int().min(1).default(1),
 })
-
-function detectMediaType(url: string): 'image' | 'video' {
-  const ext = url.split('.').pop()?.toLowerCase() || ''
-  return /^(mp4|mov|avi|webm|mkv|quicktime)$/.test(ext) ? 'video' : 'image'
-}
 
 // ─── POST /api/posts ──────────────────────────────────────────────────────────
 export async function POST(req: NextRequest) {
@@ -71,32 +68,45 @@ export async function POST(req: NextRequest) {
 
   const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, isDraft, submissionKey } = parsed.data
 
-  // SSRF guard: media URLs are fetched server-side at publish time
-  // (Bluesky), so only public HTTPS URLs may be accepted. Layer 1: syntax.
-  const mediaErr = validateMediaUrls(mediaUrls)
-  if (mediaErr) {
-    return NextResponse.json({ error: `Invalid media URL: ${mediaErr[0]} (${mediaErr[1]})` }, { status: 400 })
+  if ((!isDraft && targetAccountIds.length === 0) || new Set(targetAccountIds).size !== targetAccountIds.length) {
+    return NextResponse.json({ error: 'Select valid, distinct destinations.' }, { status: 400 })
   }
-  // Launch policy: only media uploaded through Postify is accepted. Remote
-  // ingestion stays disabled until connection-time pinning is implemented.
-  const untrusted = mediaUrls.find((u) => !isTrustedManagedMedia(u))
-  if (untrusted) {
-    return NextResponse.json(
-      {
-        error:
-          'Only media uploaded through Postify can be published. Re-upload the attachment (external media URLs are disabled for security).',
-      },
-      { status: 400 }
-    )
+  if (isDraft && scheduledAt) return NextResponse.json({ error: 'A draft cannot be scheduled during creation.' }, { status: 400 })
+
+  const submission = {
+    userId: session.user.id,
+    submissionKey,
+    text,
+    mediaUrls,
+    mediaTypes: mediaUrls.map(detectMediaType),
+    status: isDraft ? 'DRAFT' as const : scheduledAt ? 'SCHEDULED' as const : 'PUBLISHING' as const,
+    scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
+    targets: targetAccountIds.map((accountId) => ({
+      socialAccountId: accountId,
+      content: overrides?.[accountId]?.trim() ? overrides[accountId] : null,
+    })),
+  }
+  const { createPostIdempotent, findPostSubmission, SubmissionConflictError, SubmissionKeyRequiredError } =
+    await import('@/lib/post-idempotency')
+  const duplicate = (postId: string) => NextResponse.json({ postId, status: 'duplicate-ignored', duplicate: true })
+  const conflict = () => NextResponse.json(
+    { error: 'This submission key was already used with different content. Refresh and try again.' },
+    { status: 409 },
+  )
+
+  try {
+    const existing = await findPostSubmission(submission)
+    if (existing) return duplicate(existing.id)
+  } catch (error) {
+    if (error instanceof SubmissionKeyRequiredError) {
+      return NextResponse.json({ error: error.message }, { status: 400 })
+    }
+    if (error instanceof SubmissionConflictError) return conflict()
+    throw error
   }
 
-  // Layer 2: DNS resolution must not land on private/reserved ranges.
-  if (mediaUrls.length > 0) {
-    const mediaDnsErr = await validateMediaUrlsDns(mediaUrls)
-    if (mediaDnsErr) {
-      return NextResponse.json({ error: `Invalid media URL: ${mediaDnsErr[0]} (${mediaDnsErr[1]})` }, { status: 400 })
-    }
-  }
+  const mediaError = validateManagedImages(mediaUrls, { ownerId: session.user.id })
+  if (mediaError) return NextResponse.json({ error: mediaError }, { status: 400 })
 
   // Validate schedule is in the future
   if (scheduledAt && new Date(scheduledAt) <= new Date()) {
@@ -122,56 +132,43 @@ export async function POST(req: NextRequest) {
     )
   }
 
+  const mediaTypes = mediaUrls.map(detectMediaType)
+  if (!isDraft) {
+    for (const account of accounts) {
+      const error = validateDestinationContent({
+        platform: account.platform,
+        accountType: account.accountType,
+        text: effectiveDestinationText(text, overrides?.[account.id]),
+        mediaUrls,
+        mediaTypes,
+        mediaSizesBytes: mediaUrls.map(getManagedImageSize),
+      })
+      if (error) return NextResponse.json({ error, accountId: account.id }, { status: 400 })
+    }
+  }
+
   // Create the post + all target rows, idempotently per submission key.
-  const { createPostIdempotent, SubmissionConflictError } = await import('@/lib/post-idempotency')
   let createdResult
   try {
-    createdResult = await createPostIdempotent({
-    userId: session.user.id,
-    submissionKey: submissionKey ?? null,
-    text,
-    mediaUrls,
-    mediaTypes: mediaUrls.map(detectMediaType),
-    status: isDraft ? 'DRAFT' : scheduledAt ? 'SCHEDULED' : 'PUBLISHING',
-    scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
-    targets: targetAccountIds.map((accountId) => ({
-      socialAccountId: accountId,
-      content: overrides?.[accountId]?.trim() ? overrides[accountId] : null,
-    })),
-    })
-  } catch (err) {
-    if (err instanceof SubmissionConflictError) {
-      return NextResponse.json(
-        { error: 'This submission key was already used with different content. Refresh and try again.' },
-        { status: 409 }
-      )
-    }
-    throw err
+    createdResult = await createPostIdempotent(submission)
+  } catch (error) {
+    if (error instanceof SubmissionConflictError) return conflict()
+    throw error
   }
   const { post, created } = createdResult
-
-  if (!created) {
-    // Duplicate submit (double click / retry) — return the original submission.
-    return NextResponse.json({ postId: post.id, status: 'duplicate-ignored', duplicate: true })
-  }
+  if (!created) return duplicate(post.id)
 
   // ─── Draft ────────────────────────────────────────────────────────────────
   if (isDraft) {
-    return NextResponse.json({ postId: post.id, status: 'draft' })
+    return NextResponse.json({ postId: post.id, status: 'draft', updatedAt: post.updatedAt })
   }
 
   // ─── Scheduled post ───────────────────────────────────────────────────────
   if (scheduledAt) {
-    const { schedulePost } = await import('@/lib/scheduler')
-    const current = await prisma.post.findUniqueOrThrow({ where: { id: post.id }, select: { scheduleRevision: true } })
-    const bullJobId = await schedulePost(post.id, new Date(scheduledAt), current.scheduleRevision)
-    await prisma.scheduledJob.create({
-      data: {
-        postId: post.id,
-        userId: session.user.id,
-        bullJobId,
-        runAt: new Date(scheduledAt),
-      },
+    const { queueScheduledPost } = await import('@/lib/scheduler')
+    const bullJobId = await queueScheduledPost({ ...post, scheduledAt: new Date(scheduledAt) }).catch((error) => {
+      console.warn('Scheduled post saved. Queue recovery will retry the enqueue:', safeError(error))
+      return null
     })
     return NextResponse.json({ postId: post.id, status: 'scheduled', bullJobId })
   }
@@ -181,7 +178,7 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({
     postId: post.id,
-    status: result.failCount === 0 ? 'published' : result.successCount === 0 ? 'failed' : 'partial',
+    status: result.status.toLowerCase(),
     successCount: result.successCount,
     failCount: result.failCount,
     totalTargets: result.totalTargets,
@@ -243,7 +240,7 @@ export async function GET(req: NextRequest) {
       targets: {
         include: {
           socialAccount: {
-            select: { id: true, platform: true, name: true, avatarUrl: true },
+            select: { id: true, platform: true, name: true, avatarUrl: true, isActive: true, updatedAt: true },
           },
         },
       },

@@ -24,6 +24,7 @@ export const RATE_LIMITS = {
   oauth: { windowMs: 5 * 60_000, max: 5 },
   // Upload: max 20 files per minute
   upload: { windowMs: 60_000, max: 20 },
+  readiness: { windowMs: 60_000, max: 5 },
   // API general: max 100 requests per minute
   api: { windowMs: 60_000, max: 100 },
 } satisfies Record<string, RateLimitConfig>

@@ -17,7 +17,7 @@ export async function DELETE(
   // Soft-delete (mark inactive) — preserves post history
   const account = await prisma.socialAccount.updateMany({
     where: { id, userId: session.user.id },
-    data: { isActive: false },
+    data: { isActive: false, accessToken: '', pageToken: null, refreshToken: null, tokenExpiry: null },
   })
 
   if (!account.count) {
