@@ -84,11 +84,9 @@ export async function publishPost(postId: string): Promise<PublishResult> {
 
   const results = await Promise.allSettled(
     pendingTargets.map(async (target: any) => {
-      const claim = await prisma.postTarget.updateMany({
-        where: { id: target.id, status: 'PENDING' },
-        data: { status: 'PUBLISHING' },
-      })
-      if (claim.count === 0) {
+      const { claimTarget, finalizeTarget } = await import('@/lib/target-fencing')
+      const attemptId = await claimTarget(target.id)
+      if (!attemptId) {
         // Lost the claim (concurrent worker or prior finalization) — skip.
         return { skipped: true, targetId: target.id }
       }
@@ -103,10 +101,14 @@ export async function publishPost(postId: string): Promise<PublishResult> {
           ;(ambiguous as { ambiguous?: boolean }).ambiguous = true
           throw ambiguous
         }
-        await prisma.postTarget.update({
-          where: { id: target.id },
-          data: { status: 'SUCCESS', externalPostId: externalId, publishedAt: new Date() },
+        const finalized = await finalizeTarget(target.id, attemptId, {
+          status: 'SUCCESS',
+          externalPostId: externalId,
         })
+        if (!finalized) {
+          // Another attempt owns this row now; never overwrite it.
+          return { skipped: true, targetId: target.id }
+        }
         publishTargets.inc({ platform: target.socialAccount.platform, result: 'success' })
         return { ok: true, targetId: target.id }
       } catch (err: unknown) {
@@ -124,12 +126,9 @@ export async function publishPost(postId: string): Promise<PublishResult> {
         })
         const ambiguous = (err as { ambiguous?: boolean })?.ambiguous === true
         const message = reason?.message || 'Unknown error'
-        await prisma.postTarget.update({
-          where: { id: target.id },
-          data: {
-            status: 'FAILED',
-            errorMessage: ambiguous ? markUncertain(message) : message,
-          },
+        await finalizeTarget(target.id, attemptId, {
+          status: 'FAILED',
+          errorMessage: ambiguous ? markUncertain(message) : message,
         })
         return { ok: false, targetId: target.id, error: err as Error }
       }

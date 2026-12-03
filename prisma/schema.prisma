@@ -135,6 +135,10 @@ model PostTarget {
   socialAccount   SocialAccount @relation(fields: [socialAccountId], references: [id])
 
   status          TargetStatus  @default(PENDING)
+  // Dispatch fencing: the worker that claims a target records an attempt id and
+  // may only finalize the row while it still owns that id.
+  dispatchAttemptId String?
+  attemptStartedAt  DateTime?
   // Per-destination content override; falls back to Post.text when null.
   content         String?
   externalPostId  String?       // ID returned by the platform after posting
