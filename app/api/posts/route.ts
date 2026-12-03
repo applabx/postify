@@ -5,7 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { publishPost } from '@/lib/publisher'
 import { z } from 'zod'
 import { rateLimitAsync, rateLimitKey, RATE_LIMITS } from '@/lib/rate-limit'
-import { validateMediaUrls, validateMediaUrlsDns } from '@/lib/media-url'
+import { validateMediaUrls, validateMediaUrlsDns, isTrustedManagedMedia } from '@/lib/media-url'
 import { formatValidationError } from '@/lib/validation-error'
 
 const POST_STATUSES = ['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED'] as const
@@ -77,6 +77,19 @@ export async function POST(req: NextRequest) {
   if (mediaErr) {
     return NextResponse.json({ error: `Invalid media URL: ${mediaErr[0]} (${mediaErr[1]})` }, { status: 400 })
   }
+  // Launch policy: only media uploaded through Postify is accepted. Remote
+  // ingestion stays disabled until connection-time pinning is implemented.
+  const untrusted = mediaUrls.find((u) => !isTrustedManagedMedia(u))
+  if (untrusted) {
+    return NextResponse.json(
+      {
+        error:
+          'Only media uploaded through Postify can be published. Re-upload the attachment (external media URLs are disabled for security).',
+      },
+      { status: 400 }
+    )
+  }
+
   // Layer 2: DNS resolution must not land on private/reserved ranges.
   if (mediaUrls.length > 0) {
     const mediaDnsErr = await validateMediaUrlsDns(mediaUrls)

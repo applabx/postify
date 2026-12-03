@@ -97,7 +97,7 @@ test('Facebook Page: single image goes to /{pageId}/photos with the URL', { skip
     })
     const post = await prisma.post.create({
       data: {
-        userId: user.id, text: 'image post', mediaUrls: ['https://cdn.example.com/a.jpg'],
+        userId: user.id, text: 'image post', mediaUrls: ['https://res.cloudinary.com/demo/a.jpg'],
         mediaTypes: ['image'], status: 'PUBLISHING',
         targets: { create: [{ socialAccountId: acc.id }] },
       },
@@ -105,7 +105,7 @@ test('Facebook Page: single image goes to /{pageId}/photos with the URL', { skip
     const r = await publishPost(post.id)
     assert.equal(r.successCount, 1)
     assert.equal(calls[0].url, `${GRAPH}/page-2/photos`)
-    assert.equal(body(calls[0].data).url, 'https://cdn.example.com/a.jpg')
+    assert.equal(body(calls[0].data).url, 'https://res.cloudinary.com/demo/a.jpg')
     assert.equal(body(calls[0].data).caption, 'image post')
   } finally {
     http.defaults.adapter = original
@@ -140,7 +140,7 @@ test('Instagram: container then publish, uses the professional account id', { sk
     })
     const post = await prisma.post.create({
       data: {
-        userId: user.id, text: 'ig caption', mediaUrls: ['https://cdn.example.com/b.jpg'],
+        userId: user.id, text: 'ig caption', mediaUrls: ['https://res.cloudinary.com/demo/b.jpg'],
         mediaTypes: ['image'], status: 'PUBLISHING',
         targets: { create: [{ socialAccountId: acc.id }] },
       },
@@ -366,7 +366,7 @@ test('P0 capability gate: X attachments and LinkedIn multi-image are rejected be
         name: 'li', accessToken: encryptSecret('t'), tokenExpiry: new Date(Date.now() + 86_400_000),
       },
     })
-    const images = ['https://cdn.example.com/a.jpg', 'https://cdn.example.com/b.jpg']
+    const images = ['https://res.cloudinary.com/demo/a.jpg', 'https://res.cloudinary.com/demo/b.jpg']
 
     const xPost = await prisma.post.create({
       data: {
