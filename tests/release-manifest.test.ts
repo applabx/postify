@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 test('release manifest serializes multiline tags and preserves the immutable digest', () => {
   const script = fileURLToPath(new URL('../scripts/release-manifest.mjs', import.meta.url))
   const env = {
+    NODE_ENV: 'test' as const,
     GITHUB_REPOSITORY: 'example/postify',
     GITHUB_SHA: 'a'.repeat(40),
     GITHUB_WORKFLOW: 'Release',

@@ -13,9 +13,9 @@ import { detectMediaType, effectiveDestinationText, validateDestinationContent }
 const POST_STATUSES = ['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED', 'CANCELLED'] as const
 
 const CreatePostSchema = z.object({
-  text: z.string().min(1).max(63206),
+  text: z.string().max(63206),
   mediaUrls: z.array(z.string().url()).max(10).default([]),
-  targetAccountIds: z.array(z.string()).min(1),
+  targetAccountIds: z.array(z.string().min(1).max(128)).max(50),
   scheduledAt: z.string().datetime().optional(), // ISO string if scheduling
   // Per-destination overrides: accountId -> text
   overrides: z.record(z.string(), z.string().max(63206)).optional(),
@@ -67,6 +67,11 @@ export async function POST(req: NextRequest) {
   }
 
   const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, isDraft, submissionKey } = parsed.data
+
+  if ((!isDraft && targetAccountIds.length === 0) || new Set(targetAccountIds).size !== targetAccountIds.length) {
+    return NextResponse.json({ error: 'Select valid, distinct destinations.' }, { status: 400 })
+  }
+  if (isDraft && scheduledAt) return NextResponse.json({ error: 'A draft cannot be scheduled during creation.' }, { status: 400 })
 
   const submission = {
     userId: session.user.id,
@@ -155,7 +160,7 @@ export async function POST(req: NextRequest) {
 
   // ─── Draft ────────────────────────────────────────────────────────────────
   if (isDraft) {
-    return NextResponse.json({ postId: post.id, status: 'draft' })
+    return NextResponse.json({ postId: post.id, status: 'draft', updatedAt: post.updatedAt })
   }
 
   // ─── Scheduled post ───────────────────────────────────────────────────────

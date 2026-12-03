@@ -69,7 +69,7 @@ export async function findPostSubmission(input: Submission): Promise<{ id: strin
   return { id: existing.id }
 }
 
-export async function createPostIdempotent(input: Submission): Promise<{ post: { id: string }; created: boolean }> {
+export async function createPostIdempotent(input: Submission): Promise<{ post: { id: string }; created: false } | { post: { id: string; userId: string; updatedAt: Date; scheduleRevision: number }; created: true }> {
   const existing = await findPostSubmission(input)
   if (existing) return { post: existing, created: false }
 
@@ -95,7 +95,7 @@ export async function createPostIdempotent(input: Submission): Promise<{ post: {
           })),
         },
       },
-      select: { id: true },
+      select: { id: true, userId: true, updatedAt: true, scheduleRevision: true },
     })
     return { post, created: true }
   } catch (err) {

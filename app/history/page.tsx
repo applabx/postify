@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { PLATFORMS } from '@/lib/platforms'
+import { publicationLink } from '@/lib/publication-link'
 import { classifyRetryable, isTargetUncertain, uncertainDisplayMessage } from '@/lib/publishing-outcome'
 
 interface PostTarget {
@@ -39,6 +40,7 @@ const STATUS_COLORS: Record<string, string> = {
   PARTIAL: '#f5a623',
   FAILED: '#ff5f5f',
   SCHEDULED: '#7c6eff',
+  CANCELLED: '#777790',
 }
 
 export default function HistoryPage() {
@@ -107,7 +109,7 @@ export default function HistoryPage() {
       timeZone: 'Asia/Ho_Chi_Minh',
     })
 
-  const filters = ['ALL', 'DRAFT', 'SCHEDULED', 'PUBLISHED', 'PARTIAL', 'FAILED']
+  const filters = ['ALL', 'DRAFT', 'SCHEDULED', 'PUBLISHED', 'PARTIAL', 'FAILED', 'CANCELLED']
 
   return (
     <div style={s.page}>
@@ -230,6 +232,7 @@ export default function HistoryPage() {
                         {post.targets.map(target => {
                           const p = PLATFORMS[target.socialAccount.platform as keyof typeof PLATFORMS]
                           const isSuccess = target.status === 'SUCCESS'
+                          const externalUrl = isSuccess ? publicationLink(target.socialAccount.platform, target.externalPostId) : null
                           const isFailed = target.status === 'FAILED'
                           const uncertain = isTargetUncertain(target)
                           return (
@@ -250,8 +253,12 @@ export default function HistoryPage() {
                                     <div style={{ fontSize: 11, color: '#d94040', marginTop: 2 }}>{target.errorMessage}</div>
                                   )
                                 )}
-                                {isSuccess && target.externalPostId && (
-                                  <div style={{ fontSize: 11, color: '#888899', marginTop: 2 }}>ID: {target.externalPostId}</div>
+                                {externalUrl ? (
+                                  <a href={externalUrl} target="_blank" rel="noopener noreferrer" style={{ fontSize: 11 }}>
+                                    View publication
+                                  </a>
+                                ) : isSuccess && target.externalPostId && (
+                                  <div style={{ fontSize: 11, color: '#888899', marginTop: 2 }}>Publication ID {target.externalPostId}</div>
                                 )}
                               </div>
                               <div style={{ flexShrink: 0 }}>

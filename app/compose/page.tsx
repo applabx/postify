@@ -184,7 +184,10 @@ export default function ComposePage() {
 
   const handleSaveDraft = async () => {
     if (uploadPending.current || publishing || draftBusy) return
-    if (!text.trim()) { setResult({ type: 'error', msg: 'Write something before saving a draft.' }); return }
+    if (!text.trim() && !mediaUrls.length && !Object.values(overrides).some(value => value.trim())) {
+      setResult({ type: 'error', msg: 'Add text or an image before saving a draft.' })
+      return
+    }
     setDraftBusy(true)
     try {
       const body = {
@@ -202,7 +205,7 @@ export default function ComposePage() {
         setResult({ type: 'error', msg: data.conflict ? 'This draft changed elsewhere — reload before saving.' : (data.error || 'Could not save the draft.') })
         return
       }
-      if (data.post?.updatedAt) setDraftUpdatedAt(data.post.updatedAt)
+      if (data.post?.updatedAt || data.updatedAt) setDraftUpdatedAt(data.post?.updatedAt || data.updatedAt)
       if (!draftId && data.postId) setDraftId(data.postId)
       setResult({ type: 'success', msg: 'Draft saved. Find it in History → Drafts.' })
     } catch {

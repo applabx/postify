@@ -4,8 +4,9 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { updatePostBeforeDispatch } from '@/lib/schedule-fence'
 import { safeError } from '@/lib/safe-error'
+import { getManagedImageSize, validateManagedImages } from '@/lib/managed-media'
 import { z } from 'zod'
-import { effectiveDestinationText, validateDestinationContent } from '@/lib/platforms'
+import { detectMediaType, effectiveDestinationText, validateDestinationContent } from '@/lib/platforms'
 
 // GET /api/posts/[id]
 export async function GET(
@@ -99,6 +100,8 @@ export async function DELETE(
 
 const EditPostSchema = z.object({
   text: z.string().max(63206).optional(),
+  mediaUrls: z.array(z.string().url()).max(10).optional(),
+  targetAccountIds: z.array(z.string().min(1).max(128)).max(50).optional(),
   overrides: z.record(z.string(), z.string().max(63206)).optional(),
   scheduledAt: z.string().datetime({ offset: true }).nullable().optional(),
   expectedUpdatedAt: z.string().datetime().optional(),
@@ -146,9 +149,6 @@ export async function PATCH(
   }
 
   const text = body.text?.trim()
-  if (text !== undefined && (text.length === 0 || text.length > 63206)) {
-    return NextResponse.json({ error: 'Text must be between 1 and 63206 characters' }, { status: 400 })
-  }
 
   let scheduledAt: Date | null = post.scheduledAt
   if (body.scheduledAt !== undefined) {
@@ -166,44 +166,84 @@ export async function PATCH(
     }
   }
 
+  const mediaUrls = body.mediaUrls ?? post.mediaUrls
+  const mediaTypes = body.mediaUrls ? mediaUrls.map(detectMediaType) : post.mediaTypes
+  if (body.mediaUrls || scheduledAt) {
+    const mediaError = validateManagedImages(mediaUrls, { ownerId: session.user.id })
+    if (mediaError) return NextResponse.json({ error: mediaError }, { status: 400 })
+  }
+
+  const originalTargets = new Map(post.targets.map(target => [target.socialAccountId, target]))
+  const targetIds = body.targetAccountIds ?? Array.from(originalTargets.keys())
+  const targetIdSet = new Set(targetIds)
+  if (targetIdSet.size !== targetIds.length) {
+    return NextResponse.json({ error: 'Select distinct destinations.' }, { status: 400 })
+  }
+
+  const newIds = targetIds.filter(id => !originalTargets.has(id))
+  const newAccounts = await prisma.socialAccount.findMany({
+    where: { id: { in: newIds }, userId: session.user.id, isActive: true },
+    select: { id: true, userId: true, isActive: true, platform: true, accountType: true },
+  })
+  if (newAccounts.length !== newIds.length) {
+    return NextResponse.json({ error: 'One or more accounts are unavailable.' }, { status: 403 })
+  }
+  const accounts = new Map(newAccounts.map(account => [account.id, account]))
+  const targets = targetIds.map(accountId => {
+    const original = originalTargets.get(accountId)
+    return {
+      accountId,
+      original,
+      account: original?.socialAccount ?? accounts.get(accountId),
+      content: body.overrides?.[accountId]?.trim() ?? original?.content ?? null,
+    }
+  })
+
   if (scheduledAt) {
-    if (post.targets.length === 0) {
+    if (targets.length === 0) {
       return NextResponse.json({ error: 'Select at least one destination before scheduling' }, { status: 400 })
     }
-    for (const target of post.targets) {
-      const account = target.socialAccount
-      if (!account.isActive || account.userId !== session.user.id) {
+    const mediaSizesBytes = mediaUrls.map(getManagedImageSize)
+    for (const { accountId, account, content } of targets) {
+      if (!account?.isActive || account.userId !== session.user.id) {
         return NextResponse.json({ error: 'Reconnect or remove the unavailable destination' }, { status: 400 })
       }
-      const override = body.overrides?.[target.socialAccountId] ?? target.content
       const error = validateDestinationContent({
         platform: account.platform,
         accountType: account.accountType,
-        text: effectiveDestinationText(text ?? post.text, override),
-        mediaUrls: post.mediaUrls,
-        mediaTypes: post.mediaTypes,
+        text: effectiveDestinationText(text ?? post.text, content),
+        mediaUrls,
+        mediaTypes,
+        mediaSizesBytes,
       })
-      if (error) return NextResponse.json({ error, accountId: target.socialAccountId }, { status: 400 })
+      if (error) return NextResponse.json({ error, accountId }, { status: 400 })
     }
   }
 
   const updated = await prisma.$transaction(async (tx) => {
     const changed = await updatePostBeforeDispatch(tx, post, {
       ...(text !== undefined && { text }),
+      ...(body.mediaUrls && { mediaUrls, mediaTypes }),
+      updatedAt: new Date(Math.max(Date.now(), post.updatedAt.getTime() + 1)),
       scheduledAt,
       status: scheduledAt ? 'SCHEDULED' : 'DRAFT',
       ...((scheduledAt || post.status === 'SCHEDULED') && { scheduleRevision: { increment: 1 } }),
     })
     if (!changed) return null
 
-    if (body.overrides) {
-      for (const target of post.targets) {
-        const override = body.overrides[target.socialAccountId]
-        if (override === undefined) continue
-        await tx.postTarget.update({
-          where: { id: target.id },
-          data: { content: override.trim() ? override : null },
-        })
+    if (body.targetAccountIds) {
+      await tx.postTarget.deleteMany({ where: { postId: id, socialAccountId: { notIn: targetIds } } })
+      await tx.postTarget.createMany({
+        data: targets.filter(target => !target.original).map(target => ({
+          postId: id,
+          socialAccountId: target.accountId,
+          content: target.content || null,
+        })),
+      })
+    }
+    for (const { original, content } of targets) {
+      if (original && original.content !== (content || null)) {
+        await tx.postTarget.update({ where: { id: original.id }, data: { content: content || null } })
       }
     }
 
