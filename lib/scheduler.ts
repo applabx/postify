@@ -248,13 +248,13 @@ export async function queueScheduledPost(
     // Lock the parent only during the metadata write. Concurrent edits and
     // cancellation use the same parent row, so a stale Redis enqueue cannot
     // replace the new revision's metadata or resurrect a cancelled schedule.
-    const current = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM "Post"
-      WHERE id = ${post.id} AND status = 'SCHEDULED'
-        AND "scheduleRevision" = ${post.scheduleRevision} AND "scheduledAt" = ${post.scheduledAt}
+    const [current] = await tx.$queryRaw<{ scheduledAt: Date | null }[]>`
+      SELECT "scheduledAt" FROM "Post"
+      WHERE id = ${post.id} AND "userId" = ${post.userId} AND status = 'SCHEDULED'
+        AND "scheduleRevision" = ${post.scheduleRevision}
       FOR UPDATE
     `
-    if (current.length === 0) return null
+    if (current?.scheduledAt?.getTime() !== post.scheduledAt.getTime()) return null
     await tx.scheduledJob.upsert({
       where: { postId: post.id },
       update: { runAt: post.scheduledAt, bullJobId },
