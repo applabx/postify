@@ -278,10 +278,12 @@ export default function ComposePage() {
       } else if (schedule) {
         setResult({ type: 'success', msg: `Scheduled for ${formatInZone(zonedTimeToUtc(scheduledAt, scheduledTime))} (${APP_TZ_LABEL})` })
         setText('')
+        setSubmissionKey(globalThis.crypto?.randomUUID?.() ?? String(Date.now()))
       } else if (data.status === 'published') {
         setResult({ type: 'success', msg: `Published to all ${data.successCount} destination${data.successCount !== 1 ? 's' : ''} successfully.` })
         setText('')
         setMediaUrls([])
+        setSubmissionKey(globalThis.crypto?.randomUUID?.() ?? String(Date.now()))
       } else if (data.status === 'partial') {
         setResult({ type: 'partial', msg: `Published to ${data.successCount} of ${data.totalTargets} destinations. ${data.failCount} failed.` })
       } else {
