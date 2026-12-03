@@ -1,3 +1,4 @@
+import type { Post, Prisma } from '@prisma/client'
 import { prisma } from './prisma'
 
 /**
@@ -23,4 +24,16 @@ export async function claimDueScheduledPost(
     data: { status: 'PUBLISHING' },
   })
   return claimed.count === 1
+}
+
+// Editing and cancellation must lose to a worker that has claimed this snapshot,
+// as well as to a different edit made after the caller read it.
+export async function updatePostBeforeDispatch(
+  tx: Prisma.TransactionClient,
+  snapshot: Pick<Post, 'id' | 'userId' | 'status' | 'scheduleRevision' | 'updatedAt'>,
+  data: Prisma.PostUpdateManyMutationInput,
+): Promise<boolean> {
+  const { id, userId, status, scheduleRevision, updatedAt } = snapshot
+  const updated = await tx.post.updateMany({ where: { id, userId, status, scheduleRevision, updatedAt }, data })
+  return updated.count === 1
 }

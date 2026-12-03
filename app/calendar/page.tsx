@@ -10,6 +10,7 @@ interface CalendarPost {
   text: string
   status: string
   scheduledAt: string | null
+  updatedAt: string
   publishedAt: string | null
   createdAt: string
   targets: Array<{
@@ -26,6 +27,7 @@ const STATUS_COLOR: Record<string, string> = {
   PUBLISHED: '#1a9e65',
   PARTIAL: '#f5a623',
   FAILED: '#ff5f5f',
+  CANCELLED: '#75758a',
   DRAFT: '#8888a0',
 }
 
@@ -118,7 +120,7 @@ export default function CalendarPage() {
 
   const reschedule = async (postId: string, targetDay: string) => {
     const post = dayPosts.find((x) => x.id === postId)
-    if (!post?.scheduledAt) { setNotice({ kind: 'err', text: 'Only scheduled posts can be moved' }); return }
+    if (!post?.scheduledAt || post.status !== 'SCHEDULED') { setNotice({ kind: 'err', text: 'Only scheduled posts can be moved' }); return }
     // Preserve the wall-clock time of day, move the date.
     const hhmm = new Intl.DateTimeFormat('en-GB', { timeZone: APP_TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(post.scheduledAt))
     const when = zonedTimeToUtc(targetDay, hhmm).toISOString()
@@ -129,9 +131,11 @@ export default function CalendarPage() {
       const res = await fetch(`/api/posts/${postId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scheduledAt: when }),
+        body: JSON.stringify({ scheduledAt: when, expectedUpdatedAt: post.updatedAt }),
       })
-      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Reschedule failed')
+      const result = await res.json().catch(() => null)
+      if (!res.ok) throw new Error(result?.error || 'Reschedule failed')
+      setDayPosts(prev => prev.map(x => (x.id === postId ? { ...x, updatedAt: result.post.updatedAt } : x)))
       setNotice({ kind: 'ok', text: `Moved to ${targetDay}` })
       await load()
     } catch (e) {
@@ -145,7 +149,9 @@ export default function CalendarPage() {
   const cancelPost = async (postId: string) => {
     const previous = dayPosts
     setBusyId(postId)
-    setDayPosts(prev => prev.filter(x => x.id !== postId))
+    setDayPosts(prev => statusFilter
+      ? prev.filter(x => x.id !== postId)
+      : prev.map(x => (x.id === postId ? { ...x, status: 'CANCELLED' } : x)))
     try {
       const res = await fetch(`/api/posts/${postId}`, { method: 'DELETE' })
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Cancel failed')
@@ -195,7 +201,7 @@ export default function CalendarPage() {
       <div style={s.filters}>
         <select style={s.select} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Filter by status">
           <option value="">All statuses</option>
-          {['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED'].map((st) => (
+          {['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED', 'CANCELLED'].map((st) => (
             <option key={st} value={st}>{st}</option>
           ))}
         </select>

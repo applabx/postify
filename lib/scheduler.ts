@@ -5,20 +5,27 @@ import { safeCaptureException, safeCaptureMessage } from './sentry'
 import './env'  // startup env validation (runs on import)
 import { safeError } from './safe-error'
 import { refreshExpiringTokens } from './token-refresh'
-import { markUncertain } from './publishing-outcome'
+import { claimDueScheduledPost } from './schedule-fence'
 
 // ─── Queue setup ─────────────────────────────────────────────────────────────
 let publishQueue: Bull.Queue | null = null
 
-function initQueue(): Bull.Queue {
-  const queue = new Bull('postify:publish', {
+export function createPublishQueue(name = 'postify:publish'): Bull.Queue {
+  return new Bull(name, {
     redis: process.env.REDIS_URL || 'redis://localhost:6379',
     // A multi-platform publish can take longer than Bull's default 30s job
     // lock (image uploads, slow platform APIs). With the default lock, the
     // stalled-job checker re-processes a still-running job -> duplicate
     // publishes. 5 minutes comfortably covers a full multi-platform run
     // while still surfacing genuinely hung jobs.
-    settings: { lockDuration: 300000 },
+    settings: {
+      lockDuration: 300000,
+      backoffStrategies: {
+        [SCHEDULE_BACKOFF]: (attempts, err) => err instanceof EarlyScheduledJob
+          ? err.delay
+          : 5000 * (2 ** (attempts - 1)),
+      },
+    },
     defaultJobOptions: {
       // 5 attempts × exponential backoff 5s/10s/20s/40s/80s covers short
       // PostgreSQL/Redis restarts (transient DB errors during the outage
@@ -30,8 +37,6 @@ function initQueue(): Bull.Queue {
       removeOnFail: 200,
     },
   })
-
-  return queue
 }
 
 // ─── Processing mode ─────────────────────────────────────────────────────────
@@ -47,35 +52,22 @@ export function queueShouldProcessLocally(): boolean {
 // Registers the publish processor + queue event handlers. Called exactly once
 // by the process that owns processing (worker entry or web instrumentation).
 export function registerPublishProcessor(queue: Bull.Queue): void {
-  // ─── Process jobs ─────────────────────────────────────────────────────
-  queue.process(async (job) => {
-    const { postId, revision } = job.data as { postId: string; revision?: number }
-    if (!TOKEN_REFRESH_JOB || job.name === 'publish') {
-      // fine
-    }
-    if (revision !== undefined) {
-      // Atomic gate: only the current revision of a still-SCHEDULED, due post
-      // may dispatch. A cancelled/rescheduled/duplicate job is rejected here,
-      // before any provider call.
-      const { claimDueScheduledPost } = await import('./schedule-fence')
-      const due = await claimDueScheduledPost(postId, revision)
-      const claimed = { count: due ? 1 : 0 }
-      if (claimed.count === 0) {
-        console.log(`[Scheduler] Obsolete job ignored for post ${postId} (revision ${revision})`)
-        return { skipped: true }
-      }
-    }
-    console.log(`[Scheduler] Publishing post ${postId}`)
-    const result = await publishPost(postId)
-    console.log(`[Scheduler] Done: ${result.successCount}/${result.totalTargets} succeeded`)
-    return result
-  })
+  queue.process((job) => dispatchScheduledJob(queue, job))
+
+  queue.process('schedule-recovery', () => reconcileScheduledJobs(queue))
+  void queue.add('schedule-recovery', {}, {
+    repeat: { cron: '*/5 * * * *' },
+    jobId: 'postify-schedule-recovery',
+    attempts: 1,
+    removeOnComplete: true,
+    removeOnFail: 10,
+  }).catch((err) => console.error('[Scheduler] Could not register recovery:', safeError(err)))
 
   // ─── Daily token refresh (replaces the external cron) ──────────────────
   // Coolify has no scheduled task for this deployment and no host cron exists,
   // so platform tokens (X, Bluesky, Meta, Pinterest) were never refreshed.
   // A Bull repeatable job keeps it inside the existing queue infrastructure.
-  registerTokenRefreshSchedule(queue)
+  void registerTokenRefreshSchedule(queue)
 
   // ─── Event handlers ───────────────────────────────────────────────────
   queue.on('completed', (job, result) => {
@@ -83,6 +75,7 @@ export function registerPublishProcessor(queue: Bull.Queue): void {
   })
 
   queue.on('failed', (job, err) => {
+    if (err instanceof EarlyScheduledJob) return
     console.error(`[Queue] Job ${job.id} failed:`, safeError(err))
     safeCaptureException(err, { phase: 'queue-job-failed', jobId: String(job.id) })
   })
@@ -124,165 +117,151 @@ export async function registerTokenRefreshSchedule(queue: Bull.Queue): Promise<v
 
 export function getPublishQueue(): Bull.Queue {
   if (!publishQueue) {
-    publishQueue = initQueue()
+    publishQueue = createPublishQueue()
   }
   return publishQueue
 }
 
-// ─── Scheduled-job reconciliation ────────────────────────────────────────────
-// Recreates BullMQ jobs for SCHEDULED posts that are missing from Redis.
-// Recovers posts stuck in PUBLISHING state for more than 30 minutes.
-// Safe to run on every startup: uses deterministic jobIds (post:<postId>),
-// so duplicate jobs are never created.
-//
-// NOTE: invoked explicitly from instrumentation.ts at server startup.
-// Must NOT run as a module-load side effect — the route handlers import this
-// module dynamically, and a fire-and-forget reconciliation there races with
-// the route's own scheduledJob.create() (causing P2002 / HTTP 500).
-
-const STUCK_PUBLISH_TIMEOUT_MS = 30 * 60 * 1000
-
-export async function reconcileScheduledJobs(): Promise<void> {
-  // Re-enqueue scheduled posts whose Redis job vanished (restart, Redis loss).
-  try {
-    const recovered = await (await import('./schedule-recovery')).recoverMissingScheduledJobs()
-    if (recovered.enqueued > 0) console.log(`[Scheduler] Re-enqueued ${recovered.enqueued} scheduled posts with missing jobs`)
-  } catch (err) {
-    console.error('[Scheduler] schedule recovery failed:', safeError(err))
-  }
-  const queue = getPublishQueue()
-  const now = new Date()
-
-  try {
-    const posts = await prisma.post.findMany({
-      where: {
-        status: 'SCHEDULED',
-        scheduledAt: { gt: now },
-      },
-      include: { scheduledJob: true },
-    })
-
-    console.log(`[Scheduler] Reconciliation: found ${posts.length} future scheduled posts`)
-
-    let recovered = 0
-    let skipped = 0
-    let failed = 0
-
-    for (const post of posts) {
-      try {
-        const scheduledJob = post.scheduledJob
-        const existingJobId = scheduledJob?.bullJobId
-        if (existingJobId) {
-          const existingJob = await queue.getJob(existingJobId)
-          if (existingJob) {
-            skipped++
-            continue
-          }
-        }
-
-        // Recreate the Bull job (deterministic jobId prevents duplicates)
-        const jobId = await schedulePost(post.id, post.scheduledAt!)
-
-        // If the ScheduledJob DB row is missing (edge case), create it
-        if (!scheduledJob) {
-          await prisma.scheduledJob.create({
-            data: {
-              postId: post.id,
-              userId: post.userId,
-              bullJobId: jobId,
-              runAt: post.scheduledAt!,
-            },
-          })
-        }
-        recovered++
-      } catch (err) {
-        failed++
-        console.error(`[Scheduler] Reconciliation failed for post ${post.id}:`, safeError(err))
-      }
-    }
-
-    console.log(
-      `[Scheduler] Reconciliation done: ${recovered} recovered, ${skipped} skipped, ${failed} failed`
-    )
-
-    // ─── Recover stuck PUBLISHING posts ────────────────────────────────────
-    const stuckThreshold = new Date(Date.now() - STUCK_PUBLISH_TIMEOUT_MS)
-    const stuckPosts = await prisma.post.findMany({
-      where: {
-        status: 'PUBLISHING',
-        updatedAt: { lt: stuckThreshold },
-      },
-      include: {
-        targets: {
-          where: { status: { in: ['PENDING', 'PUBLISHING'] } },
-        },
-      },
-    })
-
-    for (const post of stuckPosts) {
-      try {
-        // Mark stuck PENDING/PUBLISHING targets as FAILED. PUBLISHING targets
-        // mean the platform call may already have succeeded (crash between
-        // claim and finalize) — never auto-republish them; require manual
-        // verification. PENDING targets never started, so they are simply
-        // failed.
-        for (const target of post.targets) {
-          const interrupted = target.status === 'PUBLISHING'
-          await prisma.postTarget.update({
-            where: { id: target.id },
-            data: {
-              status: 'FAILED',
-              errorMessage: interrupted
-                ? markUncertain(
-                    'Publish interrupted — the platform may have received this post. Verify on the platform before retrying.'
-                  )
-                : 'Publish timed out — container may have restarted',
-            },
-          })
-        }
-
-        // Update post status: PARTIAL if some targets succeeded, FAILED otherwise
-        const successCount = await prisma.postTarget.count({
-          where: { postId: post.id, status: 'SUCCESS' },
-        })
-        const finalStatus = successCount > 0 ? 'PARTIAL' : 'FAILED'
-        await prisma.post.update({
-          where: { id: post.id },
-          data: { status: finalStatus },
-        })
-
-        console.log(`[Scheduler] Recovered stuck PUBLISHING post ${post.id} → ${finalStatus} (${successCount} succeeded)`)
-      } catch (err) {
-        console.error(`[Scheduler] Failed to recover stuck post ${post.id}:`, safeError(err))
-      }
-    }
-
-    if (stuckPosts.length > 0) {
-      console.log(`[Scheduler] Recovered ${stuckPosts.length} stuck PUBLISHING posts`)
-    }
-  } catch (err) {
-    // Redis or DB unavailable — log and continue without crashing the app
-    console.error('[Scheduler] Reconciliation skipped (Redis or DB unavailable):', safeError(err))
+const SCHEDULE_BACKOFF = 'postify-schedule'
+class EarlyScheduledJob extends Error {
+  constructor(readonly delay: number) {
+    super('Scheduled job arrived before its due time')
   }
 }
 
-// NOTE: queue initialization and reconciliation are invoked explicitly from
-// instrumentation.ts at server startup. Do NOT re-add a module-load side
-// effect here — it races with the dynamic import in the route handlers.
+type Schedule = { id: string; userId: string; scheduledAt: Date; scheduleRevision: number }
+type ScheduleCandidate = Schedule & { scheduledJob?: { bullJobId: string | null; runAt: Date } | null }
 
-// ─── Schedule a post ─────────────────────────────────────────────────────────
-export async function schedulePost(postId: string, runAt: Date, revision = 0): Promise<string> {
-  const queue = getPublishQueue()
-  const delay = Math.max(0, runAt.getTime() - Date.now())
+export async function dispatchScheduledJob(queue: Bull.Queue, job: Bull.Job) {
+  const { postId, revision } = job.data ?? {}
+  if (typeof postId !== 'string') return { skipped: true }
 
-  // Revision-aware job identity: a cancelled/rescheduled post gets a new
-  // revision, so the old job can never be mistaken for the current one.
-  const job = await queue.add(
-    { postId, revision },
-    { delay, jobId: `post:${postId}:${revision}` }
-  )
+  // Pre-revision Bull jobs represent revision zero only. The identity check
+  // excludes any old or malformed job whose revision cannot be determined.
+  const scheduledRevision = revision === undefined && job.id === `post:${postId}` ? 0 : revision
+  if (typeof scheduledRevision !== 'number' || !Number.isSafeInteger(scheduledRevision) || scheduledRevision < 0) {
+    return { skipped: true }
+  }
 
+  const now = new Date()
+  const claimed = await claimDueScheduledPost(postId, scheduledRevision, now)
+  if (!claimed) {
+    const post = await prisma.post.findUnique({
+      where: { id: postId },
+      select: { id: true, userId: true, scheduledAt: true, scheduleRevision: true, status: true },
+    })
+    if (!post?.scheduledAt || post.scheduleRevision !== scheduledRevision) return { skipped: true }
+
+    if (post.status === 'SCHEDULED') {
+      const remaining = post.scheduledAt.getTime() - now.getTime()
+      if (remaining <= 0) return { skipped: true }
+
+      if (typeof job.opts.backoff === 'object' && job.opts.backoff.type === SCHEDULE_BACKOFF) {
+        throw new EarlyScheduledJob(remaining)
+      }
+
+      // Earlier releases used exponential retries that could expire well
+      // before the due time. Replace an early legacy job with a delayed job.
+      await queueScheduledPost(
+        { ...post, scheduledAt: post.scheduledAt },
+        queue,
+        `post:${post.id}:${post.scheduleRevision}:at:${post.scheduledAt.getTime()}`,
+      )
+      return { deferred: true }
+    }
+
+    // Bull retries can resume after the parent claim but before any target
+    // claim. Target attempt fencing prevents replay of started targets.
+    if (post.status !== 'PUBLISHING' || post.scheduledAt > now) return { skipped: true }
+  }
+
+  return publishPost(postId, { expectedScheduleRevision: scheduledRevision })
+}
+
+export async function reconcileScheduledJobs(queue: Bull.Queue = getPublishQueue()): Promise<void> {
+  try {
+    const recovered = await (await import('./schedule-recovery')).recoverMissingScheduledJobs(50, queue)
+    if (recovered.enqueued > 0) {
+      console.log(`[Scheduler] Re-enqueued ${recovered.enqueued} scheduled posts with missing jobs`)
+    }
+  } catch (err) {
+    console.error('[Scheduler] Schedule recovery failed:', safeError(err))
+  }
+
+  try {
+    await (await import('./publisher-recovery')).reconcileInterruptedPublications()
+  } catch (err) {
+    console.error('[Scheduler] Interrupted publication recovery failed:', safeError(err))
+  }
+}
+
+function scheduleJobId(postId: string, revision: number): string {
+  return `post:${postId}:${revision}`
+}
+
+export async function schedulePost(
+  postId: string,
+  runAt: Date,
+  revision = 0,
+  queue: Bull.Queue = getPublishQueue(),
+  baseId = scheduleJobId(postId, revision),
+): Promise<string> {
+  // Bull retains completed and failed job IDs. Use deterministic successor IDs
+  // without deleting a job another recovery process might already have re-added.
+  let id = baseId
+  for (let attempt = 1; ; attempt++) {
+    const existing = await queue.getJob(id)
+    if (!existing) break
+    if (await isRunnable(existing)) return id
+    id = `${baseId}:recovery:${attempt}`
+  }
+
+  const job = await queue.add({ postId, revision }, {
+    delay: Math.max(0, runAt.getTime() - Date.now()),
+    jobId: id,
+    backoff: { type: SCHEDULE_BACKOFF },
+  })
   return String(job.id)
+}
+
+async function isRunnable(job: Bull.Job): Promise<boolean> {
+  const state = await job.getState()
+  return state === 'active' || state === 'delayed' || state === 'waiting' || state === 'paused'
+}
+
+export async function hasLiveScheduledJob(post: ScheduleCandidate, queue: Bull.Queue): Promise<boolean> {
+  const row = post.scheduledJob
+  if (!row?.bullJobId || row.runAt.getTime() !== post.scheduledAt.getTime()) return false
+  const job = await queue.getJob(row.bullJobId)
+  if (!job || job.data.postId !== post.id) return false
+  const legacy = post.scheduleRevision === 0 && job.id === `post:${post.id}` && job.data.revision === undefined
+  return (legacy || job.data.revision === post.scheduleRevision) && await isRunnable(job)
+}
+
+export async function queueScheduledPost(
+  post: Schedule,
+  queue: Bull.Queue = getPublishQueue(),
+  baseId?: string,
+): Promise<string | null> {
+  const bullJobId = await schedulePost(post.id, post.scheduledAt, post.scheduleRevision, queue, baseId)
+  return prisma.$transaction(async (tx) => {
+    // Lock the parent only during the metadata write. Concurrent edits and
+    // cancellation use the same parent row, so a stale Redis enqueue cannot
+    // replace the new revision's metadata or resurrect a cancelled schedule.
+    const current = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM "Post"
+      WHERE id = ${post.id} AND status = 'SCHEDULED'
+        AND "scheduleRevision" = ${post.scheduleRevision} AND "scheduledAt" = ${post.scheduledAt}
+      FOR UPDATE
+    `
+    if (current.length === 0) return null
+    await tx.scheduledJob.upsert({
+      where: { postId: post.id },
+      update: { runAt: post.scheduledAt, bullJobId },
+      create: { postId: post.id, userId: post.userId, runAt: post.scheduledAt, bullJobId },
+    })
+    return bullJobId
+  })
 }
 
 // ─── Cancel a scheduled post ─────────────────────────────────────────────────

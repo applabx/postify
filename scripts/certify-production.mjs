@@ -69,7 +69,7 @@ function killWorker(name, signal) {
   execSync(`docker kill -s ${signal} ${name} 2>/dev/null || true`, { stdio: 'ignore' })
 }
 
-async function seed(nPosts, targetsPerPost) {
+async function seed(nPosts, targetsPerPost, scheduledAt = new Date()) {
   const email = `cert-${Date.now()}@test.local`
   const user = await prisma.user.create({ data: { email, name: 'Certification' } })
   const platforms = ['TWITTER', 'FACEBOOK', 'PINTEREST', 'THREADS']
@@ -98,6 +98,7 @@ async function seed(nPosts, targetsPerPost) {
           mediaUrls: [],
           mediaTypes: [],
           status: 'SCHEDULED',
+          scheduledAt,
           targets: { create: accounts.map((a) => ({ socialAccountId: a.id, status: 'PENDING' })) },
         },
       })
@@ -183,10 +184,11 @@ async function s1Immediate() {
 }
 
 async function s2Scheduled() {
-  const { user, posts } = await seed(5, 2)
+  const runAt = new Date(Date.now() + 60_000)
+  const { user, posts } = await seed(5, 2, runAt)
   const w = spawnWorker(50)
   await sleep(3000)
-  await enqueue(posts, new Date(Date.now() + 60_000))
+  await enqueue(posts, runAt)
   await sleep(5000)
   const delayed = await prisma.postTarget.count({ where: { post: { userId: user.id }, status: 'PENDING' } })
   if (delayed !== 10) { fail('S2 scheduled publish', `expected 10 PENDING pre-run, got ${delayed}`); await cleanup(user); return }

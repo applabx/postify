@@ -1,42 +1,56 @@
+import type Bull from 'bull'
 import { prisma } from './prisma'
-import { schedulePost } from './scheduler'
+import { getPublishQueue, hasLiveScheduledJob, queueScheduledPost } from './scheduler'
+import { safeError } from './safe-error'
 
-/**
- * Idempotent recovery for SCHEDULED posts whose Bull job is missing.
- *
- * The database row is authoritative; recovery re-enqueues with the CURRENT
- * scheduleRevision, so concurrent passes and restarts can only create jobs for
- * the same revision and the atomic dispatch gate still permits one claim.
- * Bounded to 200 due/upcoming posts per pass.
- */
-export async function recoverMissingScheduledJobs(limit = 200): Promise<{ checked: number; enqueued: number }> {
-  const horizon = new Date(Date.now() + 7 * 24 * 3600 * 1000)
-  const candidates = await prisma.post.findMany({
-    where: { status: 'SCHEDULED', scheduledAt: { lte: horizon } },
-    select: {
-      id: true,
-      userId: true,
-      scheduleRevision: true,
-      scheduledAt: true,
-      scheduledJob: { select: { bullJobId: true } },
-    },
-    orderBy: { scheduledAt: 'asc' },
-    take: limit,
-  })
+const RECOVERY_HORIZON_MS = 7 * 24 * 60 * 60 * 1000
 
+export async function recoverMissingScheduledJobs(
+  pageSize = 50,
+  queue: Bull.Queue = getPublishQueue(),
+  now = new Date(),
+): Promise<{ checked: number; enqueued: number }> {
+  const horizon = new Date(now.getTime() + RECOVERY_HORIZON_MS)
+  let after: { id: string; scheduledAt: Date } | undefined
+  let checked = 0
   let enqueued = 0
-  for (const post of candidates) {
-    if (!post.scheduledAt) continue
-    if (post.scheduledJob?.bullJobId) continue // a job row exists; the gate decides
-    const bullJobId = await schedulePost(post.id, post.scheduledAt, post.scheduleRevision)
-    await prisma.scheduledJob.upsert({
-      where: { postId: post.id },
-      update: { runAt: post.scheduledAt, bullJobId },
-      create: { postId: post.id, userId: post.userId, runAt: post.scheduledAt, bullJobId },
-    })
-    enqueued++
-  }
 
-  await prisma.scheduledJob.deleteMany({ where: { post: { status: { not: 'SCHEDULED' } } } })
-  return { checked: candidates.length, enqueued }
+  // Advance past healthy rows and errors so either cannot starve later posts.
+  for (;;) {
+    const candidates = await prisma.post.findMany({
+      where: {
+        status: 'SCHEDULED',
+        scheduledAt: { lte: horizon },
+        ...(after && { OR: [
+          { scheduledAt: { gt: after.scheduledAt } },
+          { scheduledAt: after.scheduledAt, id: { gt: after.id } },
+        ] }),
+      },
+      select: {
+        id: true,
+        userId: true,
+        scheduleRevision: true,
+        scheduledAt: true,
+        scheduledJob: { select: { bullJobId: true, runAt: true } },
+      },
+      orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }],
+      take: pageSize,
+    })
+    if (!candidates.length) break
+
+    for (const candidate of candidates) {
+      if (!candidate.scheduledAt) continue
+      const post = { ...candidate, scheduledAt: candidate.scheduledAt }
+      after = post
+      checked++
+      try {
+        if (await hasLiveScheduledJob(post, queue)) continue
+        if (await queueScheduledPost(post, queue)) enqueued++
+      } catch (err) {
+        console.error(`[Scheduler] Could not recover schedule ${post.id}:`, safeError(err))
+      }
+    }
+    if (candidates.length < pageSize) break
+  }
+  return { checked, enqueued }
 }

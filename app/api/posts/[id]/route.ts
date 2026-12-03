@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { updatePostBeforeDispatch } from '@/lib/schedule-fence'
+import { safeError } from '@/lib/safe-error'
 
 // GET /api/posts/[id]
 export async function GET(
@@ -16,7 +18,7 @@ export async function GET(
   const { id } = await params
 
   const post = await prisma.post.findFirst({
-    where: { id, userId: (session.user as any).id },
+    where: { id, userId: session.user.id },
     include: {
       targets: {
         include: {
@@ -49,7 +51,7 @@ export async function DELETE(
   const { id } = await params
 
   const post = await prisma.post.findFirst({
-    where: { id, userId: (session.user as any).id },
+    where: { id, userId: session.user.id },
     include: { scheduledJob: true },
   })
 
@@ -57,46 +59,40 @@ export async function DELETE(
     return NextResponse.json({ error: 'Post not found' }, { status: 404 })
   }
 
-  // Drafts are deleted outright (ownership already enforced above); scheduled
-  // posts are cancelled. Published/publishing posts are never deleted here.
   if (post.status === 'DRAFT') {
-    await prisma.post.delete({ where: { id: post.id } })
+    const deleted = await prisma.post.deleteMany({
+      where: { id, userId: session.user.id, status: 'DRAFT', updatedAt: post.updatedAt },
+    })
+    if (!deleted.count) return NextResponse.json({ error: 'The draft changed. Reload before deleting.' }, { status: 409 })
     return NextResponse.json({ deleted: true, status: 'draft-removed' })
   }
 
   if (post.status !== 'SCHEDULED') {
-    return NextResponse.json({ error: 'Only drafts and scheduled posts can be removed' }, { status: 400 })
+    return NextResponse.json({ error: 'Only drafts and scheduled posts can be removed' }, { status: 409 })
   }
 
-  // Atomic cancel: bump the revision and only transition a still-SCHEDULED post.
-  const cancelled = await prisma.post.updateMany({
-    where: { id: post.id, status: 'SCHEDULED' },
-    data: {
-      status: 'FAILED',
+  const cancelled = await prisma.$transaction(async (tx) => {
+    const changed = await updatePostBeforeDispatch(tx, post, {
+      status: 'CANCELLED',
       scheduleRevision: { increment: 1 },
-    },
+    })
+    if (changed) await tx.scheduledJob.deleteMany({ where: { postId: id } })
+    return changed
   })
-  if (cancelled.count === 0) {
+  if (!cancelled) {
     return NextResponse.json(
-      { error: 'This post is already publishing or no longer scheduled — cancellation did not prevent publication.' },
-      { status: 409 }
+      { error: 'The schedule changed or publication already started. Cancellation did not prevent publication.' },
+      { status: 409 },
     )
   }
 
-  // Remove from BullMQ queue
   if (post.scheduledJob?.bullJobId) {
-    try {
-      const { cancelScheduledPost } = await import('@/lib/scheduler')
-      await cancelScheduledPost(post.scheduledJob.bullJobId)
-    } catch (err) {
-      console.warn('Could not remove BullMQ job:', err)
-    }
+    const { cancelScheduledPost } = await import('@/lib/scheduler')
+    await cancelScheduledPost(post.scheduledJob.bullJobId).catch((err) => {
+      console.warn('Could not remove obsolete Bull job:', safeError(err))
+    })
   }
-
-  // Delete post + cascade deletes targets and scheduledJob
-  await prisma.post.delete({ where: { id } })
-
-  return NextResponse.json({ success: true })
+  return NextResponse.json({ success: true, status: 'CANCELLED' })
 }
 
 // PATCH /api/posts/[id] — edit a draft or reschedule a scheduled post.
@@ -124,6 +120,10 @@ export async function PATCH(
   if (!post) return NextResponse.json({ error: 'Post not found' }, { status: 404 })
   if (post.status !== 'DRAFT' && post.status !== 'SCHEDULED') {
     return NextResponse.json({ error: 'Only drafts and scheduled posts can be edited' }, { status: 409 })
+  }
+
+  if ((post.status === 'SCHEDULED' || body.scheduledAt != null) && !body.expectedUpdatedAt) {
+    return NextResponse.json({ error: 'The current post version is required to edit its schedule.' }, { status: 400 })
   }
 
   // Optimistic concurrency: a stale editor must not overwrite newer content.
@@ -155,48 +155,46 @@ export async function PATCH(
     }
   }
 
-  const updated = await prisma.post.update({
-    where: { id: post.id },
-    data: {
+  const updated = await prisma.$transaction(async (tx) => {
+    const changed = await updatePostBeforeDispatch(tx, post, {
       ...(text !== undefined && { text }),
       scheduledAt,
       status: scheduledAt ? 'SCHEDULED' : 'DRAFT',
-      // Bump the revision so any job already queued for the old time is obsolete.
-      ...(scheduledAt && post.status === 'SCHEDULED' && { scheduleRevision: { increment: 1 } }),
-    },
+      ...((scheduledAt || post.status === 'SCHEDULED') && { scheduleRevision: { increment: 1 } }),
+    })
+    if (!changed) return null
+
+    if (body.overrides) {
+      for (const target of post.targets) {
+        const override = body.overrides[target.socialAccountId]
+        if (override === undefined) continue
+        await tx.postTarget.update({
+          where: { id: target.id },
+          data: { content: override.trim() ? override : null },
+        })
+      }
+    }
+
+    await tx.scheduledJob.deleteMany({ where: { postId: id } })
+    return tx.post.findUniqueOrThrow({ where: { id } })
   })
 
-  if (body.overrides) {
-    for (const target of post.targets) {
-      const override = body.overrides[target.socialAccountId]
-      if (override === undefined) continue
-      await prisma.postTarget.update({
-        where: { id: target.id },
-        data: { content: override.trim() ? override : null },
-      })
-    }
+  if (!updated) {
+    return NextResponse.json({ error: 'The post changed or publication already started. Reload before editing.', conflict: true }, { status: 409 })
   }
 
-  // Rescheduling must never leave the old job alive.
-  if (post.scheduledJob) {
-    const { cancelScheduledPost, schedulePost } = await import('@/lib/scheduler')
-    if (post.scheduledJob.bullJobId) {
-      await cancelScheduledPost(post.scheduledJob.bullJobId).catch(() => {})
+  if (updated.scheduledAt || post.scheduledJob?.bullJobId) {
+    const { cancelScheduledPost, queueScheduledPost } = await import('@/lib/scheduler')
+    if (updated.scheduledAt) {
+      await queueScheduledPost({ ...updated, scheduledAt: updated.scheduledAt }).catch((err) => {
+        console.warn('Scheduled post saved. Queue recovery will retry the enqueue:', safeError(err))
+      })
     }
-    if (scheduledAt) {
-      const fresh = await prisma.post.findUniqueOrThrow({ where: { id: post.id }, select: { scheduleRevision: true } })
-      const bullJobId = await schedulePost(post.id, scheduledAt, fresh.scheduleRevision)
-      await prisma.scheduledJob.update({ where: { postId: post.id }, data: { bullJobId, runAt: scheduledAt } })
-    } else {
-      await prisma.scheduledJob.delete({ where: { postId: post.id } })
+    if (post.scheduledJob?.bullJobId) {
+      await cancelScheduledPost(post.scheduledJob.bullJobId).catch((err) => {
+        console.warn('Could not remove obsolete Bull job:', safeError(err))
+      })
     }
-  } else if (scheduledAt) {
-    const { schedulePost } = await import('@/lib/scheduler')
-    const fresh = await prisma.post.findUniqueOrThrow({ where: { id: post.id }, select: { scheduleRevision: true } })
-    const bullJobId = await schedulePost(post.id, scheduledAt, fresh.scheduleRevision)
-    await prisma.scheduledJob.create({
-      data: { postId: post.id, userId: session.user.id, bullJobId, runAt: scheduledAt },
-    })
   }
 
   return NextResponse.json({ post: updated, status: updated.status })
