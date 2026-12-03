@@ -15,7 +15,7 @@ import {
   postToThreads,
 } from '@/lib/oauth/meta'
 import { postTweet, postToBluesky, postToPinterest, postToTumblr, uploadBlueskyBlob } from "@/lib/oauth/platforms"
-import { validateMediaUrlDns } from "@/lib/media-url"
+import { validateMediaUrlDns, isTrustedManagedMedia } from "@/lib/media-url"
 import { validateDestinationContent } from '@/lib/platforms'
 import { publishPosts, publishTargets } from '@/lib/metrics'
 import { safeCaptureException } from '@/lib/sentry'
@@ -191,6 +191,13 @@ async function publishToTarget(
   }
   if (acc.tokenExpiry && acc.tokenExpiry.getTime() <= Date.now() && acc.platform !== 'LINKEDIN') {
     throw new ReauthRequiredError('[REAUTH_REQUIRED] The access token expired — reconnect this account.')
+  }
+
+  // Defence in depth: legacy posts may still carry external media URLs. Never
+  // fetch them — publishing stops with an actionable message instead.
+  const untrustedMedia = (mediaUrls ?? []).find((u) => !isTrustedManagedMedia(u))
+  if (untrustedMedia) {
+    throw new Error('Attachment is not a managed upload — re-upload the media through Postify before publishing.')
   }
 
   // ─── Capability gate (never silently drop media) ─────────────────────────

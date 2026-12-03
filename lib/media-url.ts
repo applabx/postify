@@ -123,3 +123,24 @@ export async function validateMediaUrlsDns(urls: string[]): Promise<string[] | n
   }
   return null
 }
+
+/**
+ * Launch policy: publishing media must come from Postify's own upload pipeline
+ * (the Cloudinary proxy). Arbitrary remote URLs are refused outright, which
+ * removes the SSRF surface (connection-time pinning, rebinding, redirects and
+ * unbounded downloads) without needing to fetch them at all.
+ */
+export const TRUSTED_MEDIA_HOSTS = ['res.cloudinary.com']
+
+export function isTrustedManagedMedia(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'https:') return false
+    if (parsed.username || parsed.password) return false
+    return TRUSTED_MEDIA_HOSTS.some(
+      (host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`)
+    )
+  } catch {
+    return false
+  }
+}
