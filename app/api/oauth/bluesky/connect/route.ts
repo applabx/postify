@@ -1,3 +1,4 @@
+import { blueskyAccessExpiry } from '@/lib/oauth/bluesky-expiry'
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
@@ -25,7 +26,7 @@ export async function POST(req: NextRequest) {
     // accessToken stores the AT Protocol access JWT (used directly as accessJwt at publish time).
     // refreshToken stores the AT Protocol refresh JWT for session renewal.
     // Bluesky access JWTs last ~2 hours; set expiry so the refresh cron picks it up
-    const tokenExpiry = new Date(Date.now() + 2 * 60 * 60 * 1000)
+    const tokenExpiry = blueskyAccessExpiry(profile.accessJwt)
 
     await prisma.socialAccount.upsert({
       where: {
