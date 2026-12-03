@@ -123,8 +123,10 @@ export async function POST(req: NextRequest) {
   }
 
   // Create the post + all target rows, idempotently per submission key.
-  const { createPostIdempotent } = await import('@/lib/post-idempotency')
-  const { post, created } = await createPostIdempotent({
+  const { createPostIdempotent, SubmissionConflictError } = await import('@/lib/post-idempotency')
+  let createdResult
+  try {
+    createdResult = await createPostIdempotent({
     userId: session.user.id,
     submissionKey: submissionKey ?? null,
     text,
@@ -136,7 +138,17 @@ export async function POST(req: NextRequest) {
       socialAccountId: accountId,
       content: overrides?.[accountId]?.trim() ? overrides[accountId] : null,
     })),
-  })
+    })
+  } catch (err) {
+    if (err instanceof SubmissionConflictError) {
+      return NextResponse.json(
+        { error: 'This submission key was already used with different content. Refresh and try again.' },
+        { status: 409 }
+      )
+    }
+    throw err
+  }
+  const { post, created } = createdResult
 
   if (!created) {
     // Duplicate submit (double click / retry) — return the original submission.

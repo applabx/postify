@@ -97,6 +97,9 @@ model Post {
   userId      String
   // Owner-scoped idempotency key for submissions (nullable for legacy rows).
   submissionKey String?
+  // Hash of the submission payload bound to the key: same key + different
+  // payload is a client bug and must be rejected, not silently merged.
+  submissionHash String?
   user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   text        String     @db.Text
