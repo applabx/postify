@@ -51,4 +51,3 @@ export function validateManagedImages(urls: string[], scope: ManagedMediaScope):
     ? 'Only image attachments uploaded through your Postify account are supported. Upload the attachment again.'
     : null
 }
-

@@ -2,6 +2,13 @@
 
 Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). Detail and file:line refs: `QA/Phase-14-VPS-Migration-and-Recovery-Audit.md`.
 
+## Launch remediation acceptance (2026-12-04)
+
+- [x] Integrate the media, publishing, scheduling, capability, account and composer remediation on top of dispatch-gate release `98f8381`.
+- [x] Rehearse existing migrations and legacy delayed jobs on isolated PostgreSQL and Redis.
+- [ ] Verify the integrated release SHA, source fingerprint, manifest, migration state and completed worker recovery on production.
+- [ ] Verify production provider permissions with an authorized account session, then obtain explicit authorization for each real publishing canary.
+
 ## Owner actions (blocking)
 
 - [ ] Merge PR `recovery/phase-0-1` → master, then verify `/api/health.commit`
