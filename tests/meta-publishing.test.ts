@@ -341,3 +341,59 @@ test('drafts are storage-only: publishing a draft never calls a provider', { ski
     await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
   }
 })
+
+test('P0 capability gate: X attachments and LinkedIn multi-image are rejected before any provider call', { skip }, async () => {
+  const { prisma } = await import('../lib/prisma')
+  const { encryptSecret } = await import('../lib/secrets')
+  const { http } = await import('../lib/oauth/http')
+  const { publishPost } = await import('../lib/publisher')
+
+  let calls = 0
+  const original = http.defaults.adapter
+  http.defaults.adapter = (async () => { calls++; throw new Error('provider must not be called') }) as any
+
+  const user = await prisma.user.create({ data: { email: `p0-cap-${Date.now()}@test.invalid` } })
+  try {
+    const x = await prisma.socialAccount.create({
+      data: {
+        userId: user.id, platform: 'TWITTER', accountType: 'PERSONAL', externalId: 'x-cap',
+        name: 'x', accessToken: encryptSecret('ok'),
+      },
+    })
+    const li = await prisma.socialAccount.create({
+      data: {
+        userId: user.id, platform: 'LINKEDIN', accountType: 'PERSONAL', externalId: 'li-cap',
+        name: 'li', accessToken: encryptSecret('t'), tokenExpiry: new Date(Date.now() + 86_400_000),
+      },
+    })
+    const images = ['https://cdn.example.com/a.jpg', 'https://cdn.example.com/b.jpg']
+
+    const xPost = await prisma.post.create({
+      data: {
+        userId: user.id, text: 'x with image', mediaUrls: [images[0]], mediaTypes: ['image'], status: 'PUBLISHING',
+        targets: { create: [{ socialAccountId: x.id }] },
+      },
+    })
+    const liPost = await prisma.post.create({
+      data: {
+        userId: user.id, text: 'li with two', mediaUrls: images, mediaTypes: ['image', 'image'], status: 'PUBLISHING',
+        targets: { create: [{ socialAccountId: li.id }] },
+      },
+    })
+
+    const rx = await publishPost(xPost.id)
+    const rl = await publishPost(liPost.id)
+    assert.equal(rx.failCount, 1)
+    assert.equal(rl.failCount, 1)
+    assert.equal(calls, 0, 'unsupported media must be rejected before the provider is contacted')
+
+    const tx = await prisma.postTarget.findFirst({ where: { postId: xPost.id } })
+    assert.match(String(tx?.errorMessage), /media publishing is not available/i)
+    const tl = await prisma.postTarget.findFirst({ where: { postId: liPost.id } })
+    assert.match(String(tl?.errorMessage), /single image/i)
+  } finally {
+    http.defaults.adapter = original
+    await prisma.post.deleteMany({ where: { userId: user.id } })
+    await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
+  }
+})

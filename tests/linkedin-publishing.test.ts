@@ -370,3 +370,76 @@ test('LinkedIn page accounts still use the organization UGC endpoint', { skip },
     await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
   }
 })
+
+test('P0: inactive accounts and expired tokens make zero provider calls', { skip }, async () => {
+  const { prisma } = await import('../lib/prisma')
+  const { encryptSecret } = await import('../lib/secrets')
+  const { http } = await import('../lib/oauth/http')
+  const { publishPost } = await import('../lib/publisher')
+
+  let calls = 0
+  const original = http.defaults.adapter
+  http.defaults.adapter = (async () => { calls++; throw new Error('no provider call expected') }) as any
+
+  const user = await prisma.user.create({ data: { email: `p0-inactive-${Date.now()}@test.invalid` } })
+  try {
+    const inactive = await prisma.socialAccount.create({
+      data: {
+        userId: user.id, platform: 'LINKEDIN', accountType: 'PERSONAL', externalId: 'inactive-1',
+        name: 'inactive', accessToken: encryptSecret('t'), isActive: false,
+        tokenExpiry: new Date(Date.now() + 86_400_000),
+      },
+    })
+    const post = await prisma.post.create({
+      data: {
+        userId: user.id, text: 'must not publish', mediaUrls: [], mediaTypes: [], status: 'PUBLISHING',
+        targets: { create: [{ socialAccountId: inactive.id }] },
+      },
+    })
+    const r = await publishPost(post.id)
+    assert.equal(r.failCount, 1)
+    assert.equal(calls, 0, 'an inactive account must never reach the provider')
+    const t = await prisma.postTarget.findFirst({ where: { postId: post.id } })
+    assert.match(String(t?.errorMessage), /reconnect|expired/i)
+  } finally {
+    http.defaults.adapter = original
+    await prisma.post.deleteMany({ where: { userId: user.id } })
+    await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
+  }
+})
+
+test('P0: a 2xx without an external id is recorded as uncertain, never success', { skip }, async () => {
+  const { prisma } = await import('../lib/prisma')
+  const { encryptSecret } = await import('../lib/secrets')
+  const { http } = await import('../lib/oauth/http')
+  const { publishPost } = await import('../lib/publisher')
+
+  const original = http.defaults.adapter
+  http.defaults.adapter = (async (config: any) => ({ data: {}, status: 201, headers: {}, config })) as any
+
+  const user = await prisma.user.create({ data: { email: `p0-noid-${Date.now()}@test.invalid` } })
+  try {
+    const acc = await prisma.socialAccount.create({
+      data: {
+        userId: user.id, platform: 'LINKEDIN', accountType: 'PERSONAL', externalId: 'member-noid',
+        name: 'noid', accessToken: encryptSecret('t'),
+        tokenExpiry: new Date(Date.now() + 86_400_000),
+      },
+    })
+    const post = await prisma.post.create({
+      data: {
+        userId: user.id, text: 'no id', mediaUrls: [], mediaTypes: [], status: 'PUBLISHING',
+        targets: { create: [{ socialAccountId: acc.id }] },
+      },
+    })
+    await publishPost(post.id)
+    const t = await prisma.postTarget.findFirst({ where: { postId: post.id } })
+    assert.equal(t?.status, 'FAILED')
+    assert.equal(t?.externalPostId, null)
+    assert.ok(String(t?.errorMessage).startsWith('[UNCERTAIN]'), String(t?.errorMessage))
+  } finally {
+    http.defaults.adapter = original
+    await prisma.post.deleteMany({ where: { userId: user.id } })
+    await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
+  }
+})
