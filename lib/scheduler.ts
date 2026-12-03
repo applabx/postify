@@ -72,9 +72,16 @@ export function registerPublishProcessor(queue: Bull.Queue): void {
   // An owner-side timer restores the recovery job after Redis data loss.
   // Recovery itself stays on Bull so shutdown drains it like any other job.
   requestRecovery()
+  // During a rolling deploy the previous consumer can take the first job
+  // before it has drained, including when it lacks this named handler.
+  const startupRetry = setTimeout(requestRecovery, 30_000)
+  startupRetry.unref()
   const recoveryTimer = setInterval(requestRecovery, 5 * 60 * 1000)
   recoveryTimer.unref()
-  queue.once('close', () => clearInterval(recoveryTimer))
+  queue.once('close', () => {
+    clearTimeout(startupRetry)
+    clearInterval(recoveryTimer)
+  })
 
   // ─── Daily token refresh (replaces the external cron) ──────────────────
   // Coolify has no scheduled task for this deployment and no host cron exists,
@@ -192,20 +199,24 @@ export async function dispatchScheduledJob(queue: Bull.Queue, job: Bull.Job) {
 }
 
 export async function reconcileScheduledJobs(queue: Bull.Queue = getPublishQueue()): Promise<void> {
+  const failures: unknown[] = []
   try {
     const recovered = await (await import('./schedule-recovery')).recoverMissingScheduledJobs(50, queue)
     if (recovered.enqueued > 0) {
       console.log(`[Scheduler] Re-enqueued ${recovered.enqueued} scheduled posts with missing jobs`)
     }
   } catch (err) {
+    failures.push(err)
     console.error('[Scheduler] Schedule recovery failed:', safeError(err))
   }
 
   try {
     await (await import('./publisher-recovery')).reconcileInterruptedPublications()
   } catch (err) {
+    failures.push(err)
     console.error('[Scheduler] Interrupted publication recovery failed:', safeError(err))
   }
+  if (failures.length) throw new AggregateError(failures, 'Schedule recovery did not complete')
 }
 
 function scheduleJobId(postId: string, revision: number): string {
