@@ -149,6 +149,13 @@ export function getPublishQueue(): Bull.Queue {
 const STUCK_PUBLISH_TIMEOUT_MS = 30 * 60 * 1000
 
 export async function reconcileScheduledJobs(): Promise<void> {
+  // Re-enqueue scheduled posts whose Redis job vanished (restart, Redis loss).
+  try {
+    const recovered = await (await import('./schedule-recovery')).recoverMissingScheduledJobs()
+    if (recovered.enqueued > 0) console.log(`[Scheduler] Re-enqueued ${recovered.enqueued} scheduled posts with missing jobs`)
+  } catch (err) {
+    console.error('[Scheduler] schedule recovery failed:', safeError(err))
+  }
   const queue = getPublishQueue()
   const now = new Date()
 
