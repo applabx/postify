@@ -1,3 +1,7 @@
+export function isInstagramMediaId(id: string | null | undefined): id is string {
+  return typeof id === 'string' && /^[0-9]{1,30}$/.test(id)
+}
+
 export function publicationLink(platform: string, id: string | null | undefined): string | null {
   if (!id) return null
   switch (platform) {

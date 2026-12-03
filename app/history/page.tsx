@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { PLATFORMS } from '@/lib/platforms'
-import { publicationLink } from '@/lib/publication-link'
+import { isInstagramMediaId, publicationLink } from '@/lib/publication-link'
 import { classifyRetryable, isTargetUncertain, uncertainDisplayMessage } from '@/lib/publishing-outcome'
 
 interface PostTarget {
@@ -233,7 +233,11 @@ export default function HistoryPage() {
                         {post.targets.map(target => {
                           const p = PLATFORMS[target.socialAccount.platform as keyof typeof PLATFORMS]
                           const isSuccess = target.status === 'SUCCESS'
-                          const externalUrl = isSuccess ? publicationLink(target.socialAccount.platform, target.externalPostId) : null
+                          const providerLink = publicationLink(target.socialAccount.platform, target.externalPostId)
+                          const instagramLink = target.socialAccount.platform === 'INSTAGRAM' && isInstagramMediaId(target.externalPostId)
+                            ? `/api/posts/${encodeURIComponent(post.id)}/publication?target=${encodeURIComponent(target.id)}`
+                            : null
+                          const externalUrl = isSuccess ? providerLink ?? instagramLink : null
                           const isFailed = target.status === 'FAILED'
                           const uncertain = isTargetUncertain(target)
                           return (
