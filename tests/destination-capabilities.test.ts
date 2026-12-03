@@ -43,3 +43,20 @@ test('attachment limits enforce count, image formats and verified sizes', () => 
   const blueskyLimit = PLATFORMS.BLUESKY.mediaSupport.maxImageSizeBytes
   assert.match(validateDestinationContent({ ...destination, platform: 'BLUESKY', mediaUrls: [jpeg], mediaSizesBytes: [blueskyLimit + 1] }) ?? '', /1 MB/)
 })
+
+test('X applies provider weights to CJK, joined emoji, and t.co links', () => {
+  const x = { ...destination, platform: 'TWITTER' }
+  const joinedEmoji = '👩‍🚀'
+  const link = `https://example.com/${'a'.repeat(360)}`
+
+  assert.equal(countDestinationCharacters('TWITTER', '漢'.repeat(140)), 280)
+  assert.equal(validateDestinationContent({ ...x, text: '漢'.repeat(140) }), null)
+  assert.match(validateDestinationContent({ ...x, text: '漢'.repeat(141) }) ?? '', /280 weighted characters.*282/)
+  assert.equal(countDestinationCharacters('TWITTER', joinedEmoji.repeat(140)), 280)
+  assert.equal(validateDestinationContent({ ...x, text: joinedEmoji.repeat(140) }), null)
+  assert.match(validateDestinationContent({ ...x, text: joinedEmoji.repeat(141) }) ?? '', /280 weighted characters.*282/)
+  assert.equal(countDestinationCharacters('TWITTER', link), 23)
+  assert.equal(validateDestinationContent({ ...x, text: `${'a'.repeat(256)} ${link}` }), null)
+  assert.match(validateDestinationContent({ ...x, text: `${'a'.repeat(257)} ${link}` }) ?? '', /280 weighted characters.*281/)
+  assert.match(validateDestinationContent({ ...x, text: 'Hello\uffff' }) ?? '', /does not accept some characters/)
+})

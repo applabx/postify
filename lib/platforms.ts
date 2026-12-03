@@ -1,3 +1,5 @@
+import parseTweet from 'twitter-text/dist/parseTweet'
+
 export const MANAGED_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 
 export const PLATFORMS = {
@@ -123,6 +125,7 @@ export function detectMediaType(url: string): 'image' | 'video' {
 const blueskySegmenter = new Intl.Segmenter('en', { granularity: 'grapheme' })
 
 export function countDestinationCharacters(platform: string, text: string): number {
+  if (platform === 'TWITTER') return parseTweet(text).weightedLength
   if (platform === 'BLUESKY') return Array.from(blueskySegmenter.segment(text)).length
   return text.length
 }
@@ -141,8 +144,13 @@ export function validateDestinationContent(content: DestinationContent): string 
   }
   if (!text.trim() && mediaUrls.length === 0) return `${name} requires text or an image.`
 
-  const characters = countDestinationCharacters(platform, text)
-  if (characters > charLimit) return `${name} allows ${charLimit} characters. This post has ${characters}.`
+  const parsedXText = platform === 'TWITTER' ? parseTweet(text) : null
+  const characters = parsedXText?.weightedLength ?? countDestinationCharacters(platform, text)
+  if (characters > charLimit) {
+    const unit = parsedXText ? 'weighted characters' : 'characters'
+    return `${name} allows ${charLimit} ${unit}. This post has ${characters}.`
+  }
+  if (parsedXText && text.trim() && !parsedXText.valid) return `${name} does not accept some characters in this post.`
   if (platform === 'BLUESKY' && new TextEncoder().encode(text).byteLength > 3000) {
     return 'Bluesky allows up to 3,000 bytes of text.'
   }
