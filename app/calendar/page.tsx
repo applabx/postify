@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
-import { APP_TZ_LABEL, dayKeyInZone, formatInZone, zonedTimeToUtc } from '@/lib/time'
+import { APP_TZ, APP_TZ_LABEL, dayKeyInZone, formatInZone, zonedTimeToUtc } from '@/lib/time'
 import { PLATFORMS } from '@/lib/platforms'
 
 interface CalendarPost {
@@ -54,6 +54,12 @@ export default function CalendarPage() {
   const [summary, setSummary] = useState<{ byDay: Record<string, Record<string, number>>; byStatus: Record<string, number>; total: number; truncated: boolean }>({ byDay: {}, byStatus: {}, total: 0, truncated: false })
   const [dayPosts, setDayPosts] = useState<CalendarPost[]>([])
   const [dayLoading, setDayLoading] = useState(false)
+  const [dayPage, setDayPage] = useState(1)
+  const [hasMoreDay, setHasMoreDay] = useState(false)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [moveDate, setMoveDate] = useState('')
+  const [dragId, setDragId] = useState<string | null>(null)
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
@@ -89,18 +95,69 @@ export default function CalendarPage() {
       from: zonedTimeToUtc(selectedDay, '00:00').toISOString(),
       to: zonedTimeToUtc(selectedDay, '23:59').toISOString(),
       limit: '100',
+      page: String(dayPage),
     })
     if (statusFilter) qs.set('status', statusFilter)
     if (platformFilter) qs.set('platform', platformFilter)
     fetch(`/api/posts?${qs.toString()}`)
       .then(r => (r.ok ? r.json() : { posts: [] }))
-      .then(d => { if (!cancelled) setDayPosts(d.posts || []) })
+      .then(d => {
+        if (cancelled) return
+        const list = d.posts || []
+        setDayPosts(prev => (dayPage === 1 ? list : [...prev, ...list]))
+        setHasMoreDay(list.length === 100)
+      })
       .catch(() => { if (!cancelled) setDayPosts([]) })
       .finally(() => { if (!cancelled) setDayLoading(false) })
     return () => { cancelled = true }
-  }, [selectedDay, statusFilter, platformFilter])
+  }, [selectedDay, statusFilter, platformFilter, dayPage])
+
+  useEffect(() => { setDayPage(1) }, [selectedDay, statusFilter, platformFilter])
 
   useEffect(() => { load() }, [load])
+
+  const reschedule = async (postId: string, targetDay: string) => {
+    const post = dayPosts.find((x) => x.id === postId)
+    if (!post?.scheduledAt) { setNotice({ kind: 'err', text: 'Only scheduled posts can be moved' }); return }
+    // Preserve the wall-clock time of day, move the date.
+    const hhmm = new Intl.DateTimeFormat('en-GB', { timeZone: APP_TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(post.scheduledAt))
+    const when = zonedTimeToUtc(targetDay, hhmm).toISOString()
+    const previous = dayPosts
+    setBusyId(postId)
+    setDayPosts(prev => prev.map(x => (x.id === postId ? { ...x, scheduledAt: when } : x)))
+    try {
+      const res = await fetch(`/api/posts/${postId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scheduledAt: when }),
+      })
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Reschedule failed')
+      setNotice({ kind: 'ok', text: `Moved to ${targetDay}` })
+      await load()
+    } catch (e) {
+      setDayPosts(previous) // restore the previous UI state
+      setNotice({ kind: 'err', text: e instanceof Error ? e.message : 'Reschedule failed' })
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const cancelPost = async (postId: string) => {
+    const previous = dayPosts
+    setBusyId(postId)
+    setDayPosts(prev => prev.filter(x => x.id !== postId))
+    try {
+      const res = await fetch(`/api/posts/${postId}`, { method: 'DELETE' })
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Cancel failed')
+      setNotice({ kind: 'ok', text: 'Post cancelled' })
+      await load()
+    } catch (e) {
+      setDayPosts(previous)
+      setNotice({ kind: 'err', text: e instanceof Error ? e.message : 'Cancel failed' })
+    } finally {
+      setBusyId(null)
+    }
+  }
 
   const move = (delta: number) => {
     setCursor((c) => {
@@ -176,6 +233,13 @@ export default function CalendarPage() {
                 background: isToday ? '#f3f1ff' : '#fff',
               }}
               aria-label={`${day}, ${count} posts`}
+              onDragOver={(e) => { e.preventDefault() }}
+              onDrop={(e) => {
+                e.preventDefault()
+                const id = e.dataTransfer.getData('text/postify-id') || dragId
+                setDragId(null)
+                if (id) reschedule(id, day)
+              }}
             >
               <div style={s.cellTop}>
                 <span style={{ fontWeight: isToday ? 700 : 500 }}>{Number(day.slice(-2))}</span>
@@ -196,8 +260,22 @@ export default function CalendarPage() {
         {dayPosts.length === 0 && !dayLoading && (
           <p style={s.empty}>Nothing on this day. <Link href={`/compose?date=${selectedDay}`} style={{ color: '#7c6eff' }}>Create a post →</Link></p>
         )}
+        {hasMoreDay && (
+          <button style={{ ...s.btn, marginBottom: 8 }} onClick={() => setDayPage(p => p + 1)} disabled={dayLoading}>
+            {dayLoading ? 'Loading…' : 'Load more'}
+          </button>
+        )}
+        {notice && (
+          <div style={{ fontSize: 12, color: notice.kind === 'ok' ? '#1a9e65' : '#d94040', marginBottom: 6 }}>{notice.text}</div>
+        )}
         {dayPosts.map((p) => (
-          <div key={p.id} style={s.postRow}>
+          <div
+            key={p.id}
+            style={{ ...s.postRow, opacity: busyId === p.id ? 0.5 : 1 }}
+            draggable={p.status === 'SCHEDULED'}
+            onDragStart={(e) => { e.dataTransfer.setData('text/postify-id', p.id); setDragId(p.id) }}
+            onDragEnd={() => setDragId(null)}
+          >
             <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
               {[...new Set(p.targets.map((t) => t.socialAccount.platform))].slice(0, 5).map((pid) => (
                 <span key={pid} style={{ fontSize: 10, fontWeight: 700, color: PLATFORMS[pid as keyof typeof PLATFORMS]?.color || '#666' }}>
@@ -212,6 +290,31 @@ export default function CalendarPage() {
               <div style={{ fontSize: 11, color: '#888899' }}>
                 {(p.scheduledAt || p.publishedAt) ? formatInZone(p.scheduledAt || p.publishedAt!) : ''} · {p.status.toLowerCase()}
               </div>
+              {p.status === 'SCHEDULED' && (
+                <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <input
+                    type="date"
+                    aria-label={`Move post to date`}
+                    value={moveDate}
+                    onChange={(e) => setMoveDate(e.target.value)}
+                    style={{ ...s.select, padding: '4px 8px' }}
+                  />
+                  <button
+                    style={{ ...s.btn, padding: '4px 10px', minHeight: 34 }}
+                    disabled={!moveDate || busyId === p.id}
+                    onClick={() => moveDate && reschedule(p.id, moveDate)}
+                  >
+                    Move
+                  </button>
+                  <button
+                    style={{ ...s.btn, padding: '4px 10px', minHeight: 34 }}
+                    disabled={busyId === p.id}
+                    onClick={() => cancelPost(p.id)}
+                  >
+                    Cancel post
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         ))}

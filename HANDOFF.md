@@ -28,6 +28,16 @@ Update at the end of every session (keep it short).
 
 
 
+
+## Phase 2F.2 increment 2a — calendar rescheduling, cancel, pagination (2026-12-03)
+
+- **Reschedule**: drag a scheduled post onto another day (HTML5 drag, desktop) or use the accessible “Move to date” control; time-of-day is preserved in the workspace timezone and the change is persisted through `PATCH /api/posts/{id}`.
+- **Cancel** from the day panel (`DELETE`), with optimistic UI and automatic rollback to the previous state if the mutation fails.
+- **Day details paginate** (“Load more”, 100/page) — the previous single page can no longer hide posts.
+- Tests 83/83, lint 29/29, build OK; deployed via the certified pipeline.
+
+**Still outstanding for 2F.2**: database-side aggregation (replacing the 20k application cap), per-user timezone preferences, recurring queues, CSV bulk import, saved templates, per-platform media selection, first-comment scheduling, week/day/list views.
+
 ## Phase 2F.2 increment 1 — calendar scalability + draft safety (2026-12-03)
 
 - **Calendar counts are now accurate and bounded**: new `GET /api/posts/summary` aggregates per-status and per-day counts from a narrow projection (no text/media), returns `truncated` explicitly (20k cap, never silent), and day details are fetched on demand (`limit=100`). The 200-row cap can no longer hide scheduled content in day counts.
