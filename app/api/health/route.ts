@@ -43,7 +43,7 @@ export async function GET() {
   const migration = await safe(() => prisma.$queryRaw<Array<{ name: string }>>`
     SELECT migration_name AS name FROM "_prisma_migrations"
     WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
-    ORDER BY finished_at DESC LIMIT 1
+    ORDER BY migration_name DESC, finished_at DESC LIMIT 1
   `)
   let linkedInVersion: string | null = null
   try { linkedInVersion = linkedInApiVersion() } catch { /* Invalid version is reported as null. */ }
