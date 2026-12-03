@@ -7,6 +7,7 @@ const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL
 if (dbUrl) process.env.DATABASE_URL = dbUrl
 process.env.PUBLISH_DRY_RUN = 'false'
 process.env.TOKEN_ENCRYPTION_KEY ||= 'test-only-encryption-key'
+if (process.env.CI === 'true') process.env.REDIS_URL ||= 'redis://127.0.0.1:6379'
 const skip = !dbUrl || !process.env.REDIS_URL ? 'no local PostgreSQL or Redis test URL' : false
 const recoveryTime = new Date('2020-01-01T00:00:00Z')
 
