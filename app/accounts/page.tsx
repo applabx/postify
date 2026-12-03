@@ -148,9 +148,6 @@ function AccountsContent() {
                     <div style={s.platformName}>{p.name}</div>
                     <div style={s.platformSub}>{platformAccounts.length} connected</div>
                   </div>
-                  {platformId === 'TWITTER' && (
-                    <span style={s.warningBadge}>$100/mo plan needed</span>
-                  )}
                 </div>
 
                 {/* Account list */}
@@ -232,7 +229,6 @@ const s: Record<string, React.CSSProperties> = {
   cardHeader: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 },
   platformName: { fontSize: 14, fontWeight: 600, color: '#1a1a2e' },
   platformSub: { fontSize: 11, color: '#888899', marginTop: 1 },
-  warningBadge: { fontSize: 10, background: 'rgba(196,125,0,0.08)', color: '#c47d00', padding: '3px 7px', borderRadius: 5, fontWeight: 500 },
   accountRow: { display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px', borderRadius: 8, background: '#f0f0f5', border: '1px solid rgba(0,0,0,0.07)' },
   emptySlot: { padding: '10px 12px', borderRadius: 8, background: '#f5f5f8', border: '1px dashed rgba(0,0,0,0.09)', fontSize: 12, color: '#aaaabc', textAlign: 'center' },
   disconnectBtn: { background: 'none', border: 'none', color: '#aaaabc', cursor: 'pointer', fontSize: 12, padding: '2px 4px', borderRadius: 3, transition: 'color 0.15s', flexShrink: 0 },

@@ -46,7 +46,7 @@ export const PLATFORMS = {
     supportsMultiAccount: false,
     accountTypes: ['PERSONAL'],
     mediaSupport: { image: false, video: false, maxImages: 0, imageFormats: [], maxImageSizeBytes: 0 },
-    note: 'Requires X Basic plan ($100/mo) for write access',
+    note: 'Text publishing requires write access for the connected X app.',
     docsUrl: 'https://developer.twitter.com/en/docs/twitter-api/tweets/manage-tweets/api-reference/post-tweets',
   },
   THREADS: {
