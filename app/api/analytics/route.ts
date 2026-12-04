@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { formatDayLabel } from '@/lib/day-label'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -77,9 +78,13 @@ export async function GET(req: NextRequest) {
     }),
 
     // Daily post volume (last 14 days)
-    prisma.$queryRaw<Array<{ day: Date; count: bigint }>>`
+    prisma.$queryRaw<Array<{ day: string; count: bigint }>>`
       SELECT
-        DATE_TRUNC('day', "publishedAt" AT TIME ZONE 'Asia/Ho_Chi_Minh') AS day,
+        -- Resolve the local calendar day as a string: converting back to a JS
+        -- Date re-applied the server zone and shifted buckets by days.
+        -- publishedAt is a timestamp (no zone) holding UTC instants: declare it
+        -- UTC first, then convert to the workspace zone, then format.
+        to_char(("publishedAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS day,
         COUNT(*) AS count
       FROM "Post"
       WHERE "userId" = ${userId}
@@ -118,8 +123,8 @@ export async function GET(req: NextRequest) {
     : 100
 
   // Format daily volume for chart
-  const chartData = (dailyVolume as Array<{ day: Date; count: bigint }>).map(row => ({
-    day: new Date(row.day).toLocaleDateString('en-GB', { month: 'short', day: 'numeric', timeZone: 'UTC' }),
+  const chartData = (dailyVolume as Array<{ day: string; count: bigint }>).map(row => ({
+    day: formatDayLabel(String(row.day)),
     count: Number(row.count),
   }))
 
