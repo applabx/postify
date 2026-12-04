@@ -99,7 +99,15 @@ jobs:
             -X PUT "$GITHUB_API_URL/repos/$REPO/pulls/$PR_NUMBER/merge" \
             -d "{\"merge_method\":\"merge\",\"sha\":\"$SHA\"}")
           echo "fallback merge -> $code"
-          case "$code" in 200|405) exit 0;; *) head -c 300 /tmp/merge2.json; exit 1;; esac
+          if [ "$code" = "200" ]; then exit 0; fi
+          # Any non-200 (including 405 "not mergeable") is only accepted when the
+          # PR is verifiably merged.
+          state=$(curl -s --max-time 20 -H "Authorization: Bearer $GITHUB_TOKEN" "$GITHUB_API_URL/repos/$REPO/pulls/$PR_NUMBER")
+          merged=$(printf '%s' "$state" | python3 -c "import json,sys;print(json.load(sys.stdin).get('merged'))")
+          merge_sha=$(printf '%s' "$state" | python3 -c "import json,sys;print(json.load(sys.stdin).get('merge_commit_sha') or '')")
+          echo "verified merged=$merged merge_commit_sha=$merge_sha"
+          if [ "$merged" = "True" ]; then exit 0; fi
+          head -c 300 /tmp/merge2.json; exit 1
 
       - name: Fallback merge (only when native auto-merge is unavailable)
         if: steps.automerge.outputs.native != 'true'
