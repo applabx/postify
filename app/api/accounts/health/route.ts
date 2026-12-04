@@ -17,7 +17,7 @@ export async function GET() {
   const session = await getServerSession(authOptions)
   if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const limit = await rateLimitAsync(`conn-health:${session.user.id}`, { windowMs: 60_000, max: 3 })
+  const limit = await rateLimitAsync(`conn-health:${session.user.id}`, { windowMs: 60_000, max: 12 })
   if (!limit.allowed) {
     return NextResponse.json(
       { error: 'Too many diagnostic requests. Try again in a minute.' },
