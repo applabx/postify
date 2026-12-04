@@ -33,4 +33,21 @@ if (!fs.existsSync(lock)) {
   process.exit(1)
 }
 
-console.log(`[check-deps] ${declared.length} declared dependencies present`)
+// Version drift: compare the installed version with the lockfile entry.
+const lockFile = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'))
+const drift = []
+for (const dep of declared) {
+  const installedPath = path.join(root, 'node_modules', dep, 'package.json')
+  if (!fs.existsSync(installedPath)) continue
+  const installed = JSON.parse(fs.readFileSync(installedPath, 'utf8')).version
+  const locked = lockFile.packages?.[`node_modules/${dep}`]?.version
+  if (locked && installed !== locked) drift.push(`${dep}: installed ${installed}, lockfile ${locked}`)
+}
+if (drift.length > 0) {
+  console.error(`[check-deps] ${drift.length} dependency version mismatch(es):`)
+  for (const d of drift.slice(0, 10)) console.error(`  - ${d}`)
+  console.error('[check-deps] Run `npm ci` to restore the locked versions.')
+  process.exit(1)
+}
+
+console.log(`[check-deps] ${declared.length} declared dependencies present and at lockfile versions`)

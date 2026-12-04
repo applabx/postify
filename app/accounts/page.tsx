@@ -41,6 +41,35 @@ function AccountsContent() {
   const [loading, setLoading] = useState(true)
   const [toast, setToast] = useState('')
   const [disconnecting, setDisconnecting] = useState<string | null>(null)
+  // Connection health diagnostics (owner-scoped, sanitized, non-destructive)
+  const [health, setHealth] = useState<Record<string, {
+    identity: string; error: string | null; reconnectRequired: boolean; tokenExpired: boolean;
+    apiVersion: string | null; publishingCapability: string; checkedAt: string; accountType: string;
+  }>>({})
+  const [healthBusy, setHealthBusy] = useState(false)
+  const [healthAt, setHealthAt] = useState<string | null>(null)
+  const [healthError, setHealthError] = useState('')
+
+  const checkHealth = async () => {
+    setHealthBusy(true)
+    setHealthError('')
+    try {
+      const res = await fetch('/api/accounts/health')
+      const data = await res.json()
+      if (!res.ok) {
+        setHealthError(data.error || 'Could not check connections')
+        return
+      }
+      const map: Record<string, any> = {}
+      for (const r of data.results || []) map[r.accountId] = r
+      setHealth(map)
+      setHealthAt(data.checkedAt || new Date().toISOString())
+    } catch {
+      setHealthError('Could not check connections')
+    } finally {
+      setHealthBusy(false)
+    }
+  }
 
   useEffect(() => {
     // Show success/error toasts from OAuth callbacks
@@ -131,6 +160,26 @@ function AccountsContent() {
         <div style={{ color: '#777790', fontSize: 14, padding: 40, textAlign: 'center' }}>Loading accounts...</div>
       ) : (
         <div style={s.grid}>
+          {/* Connection health */}
+          <div style={{ border: '1px solid #ececf3', borderRadius: 12, padding: 14, marginBottom: 16, background: '#fff' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div>
+                <div style={{ fontSize: 14, fontWeight: 600, color: '#1c1c2e' }}>Connection health</div>
+                <div style={{ fontSize: 11, color: '#8888a0' }}>
+                  Non-destructive identity checks. Publishing permission is not inferred from identity alone.
+                  {healthAt && ` Last checked ${new Date(healthAt).toLocaleTimeString('en-GB')}.`}
+                </div>
+              </div>
+              <button onClick={checkHealth} disabled={healthBusy} style={{ padding: '8px 14px', minHeight: 38, borderRadius: 8, border: '1px solid #7c6eff', background: '#7c6eff', color: '#fff', cursor: 'pointer', fontSize: 12 }}>
+                {healthBusy ? 'Checking…' : 'Check all connections'}
+              </button>
+            </div>
+            {healthError && <div style={{ marginTop: 8, fontSize: 12, color: '#d94040' }}>{healthError}</div>}
+            {!healthBusy && healthAt && Object.values(health).every((h) => h.identity === 'confirmed') && (
+              <div style={{ marginTop: 8, fontSize: 12, color: '#1a9e65' }}>All connected accounts answered their identity check.</div>
+            )}
+          </div>
+
           {platformOrder.map(platformId => {
             const p = PLATFORMS[platformId as keyof typeof PLATFORMS] as any
             if (!p) return null

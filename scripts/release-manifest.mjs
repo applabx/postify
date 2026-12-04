@@ -6,6 +6,14 @@ if (!GITHUB_REPOSITORY || !/^[a-f0-9]{40}$/.test(GITHUB_SHA ?? '') ||
   throw new Error('Release manifest is missing required build metadata')
 }
 
+// Tags arrive as a newline-separated string from the build metadata step;
+// publish them as a proper JSON array (downstream consumers get a list).
+const tags = (MANIFEST_TAGS ?? '')
+  .split(/\r?\n/)
+  .map((t) => t.trim())
+  .filter(Boolean)
+if (tags.length === 0) throw new Error('Release manifest has no image tags')
+
 const manifest = {
   repository: GITHUB_REPOSITORY,
   sha: GITHUB_SHA,
@@ -13,7 +21,7 @@ const manifest = {
   workflow_run_id: GITHUB_RUN_ID,
   image: MANIFEST_IMAGE,
   digest: MANIFEST_DIGEST,
-  tags: MANIFEST_TAGS,
+  tags,
   published_at: new Date().toISOString(),
   trivy: 'passed (HIGH,CRITICAL, exit-code=1, ignore-unfixed)',
   signature: 'cosign keyless (sigstore)',
