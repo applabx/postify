@@ -518,14 +518,20 @@ export default function ComposePage() {
             onClick={() => handlePublish(true)}
             disabled={publishing || publishBlocked || draftBusy || uploading}
           >
-            📅 Schedule
+            {uploading ? 'Uploading media…' : publishing ? 'Scheduling…' : '📅 Schedule'}
           </button>
           <button
             style={{ ...s.btnPrimary, flex: 2, justifyContent: 'center', opacity: publishing || publishBlocked ? 0.5 : 1, cursor: publishBlocked ? 'not-allowed' : 'pointer' }}
             onClick={() => handlePublish(false)}
             disabled={publishing || publishBlocked || draftBusy || uploading}
           >
-            {publishing ? 'Publishing...' : publishBlocked ? 'Fix issues above first' : `Publish Now → ${totalSelected} account${totalSelected !== 1 ? 's' : ''}`}
+            {uploading
+              ? 'Uploading media…'
+              : publishing
+                ? 'Publishing...'
+                : publishBlocked
+                  ? 'Fix issues above first'
+                  : `Publish Now → ${totalSelected} account${totalSelected !== 1 ? 's' : ''}`}
           </button>
         </div>
 
