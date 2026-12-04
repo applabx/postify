@@ -58,7 +58,7 @@ export default function ComposePage() {
   const [mediaUrls, setMediaUrls] = useState<string[]>([])
   const [accounts, setAccounts] = useState<GroupedAccounts>({})
   const [selectedAccountIds, setSelectedAccountIds] = useState<Set<string>>(new Set())
-  const [expandedPlatforms, setExpandedPlatforms] = useState<Set<string>>(new Set(['LINKEDIN', 'FACEBOOK']))
+  const [expandedPlatforms, setExpandedPlatforms] = useState<Set<string>>(new Set())
   const [scheduledAt, setScheduledAt] = useState('')
   const [scheduledTime, setScheduledTime] = useState('')
   const [publishing, setPublishing] = useState(false)
@@ -164,7 +164,11 @@ export default function ComposePage() {
     fetch('/api/accounts')
       .then(r => r.json())
       .then(data => {
-        setAccounts(data.grouped || {})
+        const grouped = data.grouped || {}
+        setAccounts(grouped)
+        // Every platform with a connected account starts expanded so all
+        // destinations are immediately discoverable.
+        setExpandedPlatforms(new Set(Object.keys(grouped).filter((k) => (grouped[k] || []).length > 0)))
       })
       .catch(console.error)
   }, [status])
