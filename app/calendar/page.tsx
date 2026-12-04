@@ -118,6 +118,21 @@ export default function CalendarPage() {
 
   useEffect(() => { load() }, [load])
 
+  // Keep statuses fresh: a scheduled post that executes should not stay
+  // "scheduled" on the calendar until a manual reload. Lightweight: refresh on
+  // focus and once a minute (no websockets, no polling storm).
+  useEffect(() => {
+    const tick = () => { if (document.visibilityState === 'visible') load() }
+    const timer = setInterval(tick, 60_000)
+    window.addEventListener('focus', tick)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', tick)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [load])
+
   const reschedule = async (postId: string, targetDay: string) => {
     const post = dayPosts.find((x) => x.id === postId)
     if (!post?.scheduledAt || post.status !== 'SCHEDULED') { setNotice({ kind: 'err', text: 'Only scheduled posts can be moved' }); return }
