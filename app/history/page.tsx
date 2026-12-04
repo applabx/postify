@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { PLATFORMS } from '@/lib/platforms'
 import { isInstagramMediaId, publicationLink } from '@/lib/publication-link'
 import { classifyRetryable, isTargetUncertain, uncertainDisplayMessage } from '@/lib/publishing-outcome'
+import { externalPostUrl } from '@/lib/external-link'
 
 interface PostTarget {
   id: string
