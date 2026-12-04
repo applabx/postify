@@ -146,6 +146,11 @@ export async function checkRateLimitAsync(
   return checkRateLimit(key, max)
 }
 
+/** Canonical form of a login email: trimmed and lowercased. */
+export function normalizeLoginEmail(value: string): string {
+  return value.trim().toLowerCase()
+}
+
 export async function clearRateLimit(key: string): Promise<void> {
   const redis = getRedis()
   if (redis) {
@@ -199,7 +204,7 @@ export const authOptions: NextAuthOptions = {
             return value ?? null
           },
         })
-        const emailKey = String(creds.email).trim().toLowerCase()
+        const emailKey = normalizeLoginEmail(String(creds.email))
         const rlKeys = [
           { key: `login-pair:${ip}:${emailKey}`, max: 20, bucket: 'pair' },
           { key: `login-ip:${ip}`, max: 60, bucket: 'ip' },
@@ -253,8 +258,11 @@ export const authOptions: NextAuthOptions = {
 
         // ── Real credentials auth (production) ────────────────────────────────
         try {
+          // Normalise: the stored address is lowercase, so a differently-cased
+          // or padded input must still resolve (otherwise the lookup misses and
+          // the failure counter never moves — observed in production).
           const user = await prisma.user.findUnique({
-            where: { email: creds.email },
+            where: { email: emailKey },
           })
 
           if (!user || !user.passwordHash) {
