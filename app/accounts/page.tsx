@@ -175,6 +175,22 @@ function AccountsContent() {
               </button>
             </div>
             {healthError && <div style={{ marginTop: 8, fontSize: 12, color: '#d94040' }}>{healthError}</div>}
+            {Object.keys(health).length > 0 && (
+              <div style={{ marginTop: 10, display: 'grid', gap: 6 }}>
+                {Object.values(accounts).flat().filter((a) => health[a.id]).map((a) => {
+                  const h = health[a.id]
+                  const label = h.identity === 'confirmed' ? 'Healthy' : h.reconnectRequired ? 'Reconnect required' : h.identity === 'failed' ? 'Check failed' : 'Unverified'
+                  const color = h.identity === 'confirmed' ? '#1a9e65' : h.reconnectRequired ? '#d94040' : '#b26a00'
+                  return (
+                    <div key={a.id} style={{ display: 'flex', gap: 8, alignItems: 'baseline', fontSize: 12, flexWrap: 'wrap' }}>
+                      <span style={{ fontWeight: 600, color: '#2a2a3e' }}>{a.name}</span>
+                      <span style={{ color }}>{label}</span>
+                      {h.error && <span style={{ color: '#8888a0' }}>· {h.error}</span>}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
             {!healthBusy && healthAt && Object.values(health).every((h) => h.identity === 'confirmed') && (
               <div style={{ marginTop: 8, fontSize: 12, color: '#1a9e65' }}>All connected accounts answered their identity check.</div>
             )}
