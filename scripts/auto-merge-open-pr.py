@@ -46,6 +46,16 @@ if not isinstance(open_prs, list):
     print(f"::error::could not list pull requests ({status}): {open_prs}")
     sys.exit(1)
 
+if not open_prs:
+    # A previously merged/closed PR for this branch means the work is already
+    # released: succeed idempotently instead of failing to recreate it.
+    status_all, all_prs = call(f"{API}/pulls?state=all&head={OWNER}:{BRANCH}&per_page=5")
+    if isinstance(all_prs, list) and any(p.get("merged_at") for p in all_prs):
+        print("PR already merged for this branch — nothing to do")
+        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
+            fh.write("ALREADY_MERGED=1\n")
+        raise SystemExit(0)
+
 if open_prs:
     pr = open_prs[0]
     print(f"reusing PR #{pr['number']}")

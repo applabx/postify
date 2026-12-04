@@ -47,6 +47,7 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        if: env.ALREADY_MERGED != '1'
 
       - name: Wait for mandatory checks on the pushed SHA
         run: python3 scripts/auto-merge-wait-checks.py
@@ -78,8 +79,12 @@ jobs:
 
       - name: Wait for native auto-merge to complete
         if: steps.automerge.outputs.native == 'true'
+        # Native auto-merge can sit queued (observed on PR #62); fall back to the
+        # merge API after five minutes instead of waiting the full 30.
+        timeout-minutes: 6
         run: |
           deadline=$((SECONDS + 1800))
+          deadline=$((SECONDS + 300))
           while [ $SECONDS -lt $deadline ]; do
             state=$(curl -s --max-time 20 -H "Authorization: Bearer $GITHUB_TOKEN" \
               "$GITHUB_API_URL/repos/$REPO/pulls/$PR_NUMBER")
@@ -88,8 +93,21 @@ jobs:
             echo "waiting for auto-merge…"
             sleep 20
           done
-          echo "::error::auto-merge did not complete within 30 minutes"
-          exit 1
+          echo "native auto-merge did not complete in 5 minutes — falling back to the merge API"
+          code=$(curl -s -o /tmp/merge2.json -w '%{http_code}' --max-time 30 \
+            -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Content-Type: application/json' \
+            -X PUT "$GITHUB_API_URL/repos/$REPO/pulls/$PR_NUMBER/merge" \
+            -d "{\"merge_method\":\"merge\",\"sha\":\"$SHA\"}")
+          echo "fallback merge -> $code"
+          if [ "$code" = "200" ]; then exit 0; fi
+          # Any non-200 (including 405 "not mergeable") is only accepted when the
+          # PR is verifiably merged.
+          state=$(curl -s --max-time 20 -H "Authorization: Bearer $GITHUB_TOKEN" "$GITHUB_API_URL/repos/$REPO/pulls/$PR_NUMBER")
+          merged=$(printf '%s' "$state" | python3 -c "import json,sys;print(json.load(sys.stdin).get('merged'))")
+          merge_sha=$(printf '%s' "$state" | python3 -c "import json,sys;print(json.load(sys.stdin).get('merge_commit_sha') or '')")
+          echo "verified merged=$merged merge_commit_sha=$merge_sha"
+          if [ "$merged" = "True" ]; then exit 0; fi
+          head -c 300 /tmp/merge2.json; exit 1
 
       - name: Fallback merge (only when native auto-merge is unavailable)
         if: steps.automerge.outputs.native != 'true'
