@@ -98,6 +98,21 @@ export default function HistoryPage() {
     }
   }
 
+  const deleteDraft = async (postId: string) => {
+    setRetrying(postId)
+    setRetryMsg(null)
+    try {
+      const res = await fetch(`/api/posts/${postId}`, { method: 'DELETE' })
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Delete failed')
+      setRetryMsg('Draft deleted')
+      load(1, true)
+    } catch (e) {
+      setRetryMsg(e instanceof Error ? e.message : 'Delete failed')
+    } finally {
+      setRetrying(null)
+    }
+  }
+
   const loadMore = () => {
     const next = page + 1
     setPage(next)
@@ -196,6 +211,15 @@ export default function HistoryPage() {
                       >
                         {post.status === 'DRAFT' ? 'Edit draft' : 'Duplicate'}
                       </a>
+                      {post.status === 'DRAFT' && (
+                        <button
+                          onClick={(e) => { e.stopPropagation(); deleteDraft(post.id) }}
+                          disabled={retrying === post.id}
+                          style={{ marginTop: 6, marginLeft: 6, fontSize: 11, padding: '4px 10px', borderRadius: 6, border: '1px solid #f0c9c9', background: '#fff', color: '#c33', cursor: 'pointer' }}
+                        >
+                          {retrying === post.id ? 'Deleting…' : 'Delete draft'}
+                        </button>
+                      )}
                       {retryMsg && <div style={{ fontSize: 11, color: '#666680', marginTop: 4 }}>{retryMsg}</div>}
                     </div>
 
