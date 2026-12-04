@@ -459,7 +459,7 @@ export default function ComposePage() {
         </div>
 
         {/* Readiness warnings */}
-        {publishBlocked && (
+        {publishBlocked && result?.type !== 'success' && (
           <div style={{
             padding: '10px 14px', borderRadius: 10, fontSize: 12,
             background: 'rgba(217,64,64,0.06)',
