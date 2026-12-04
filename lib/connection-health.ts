@@ -1,0 +1,138 @@
+import { http } from './oauth/http'
+import { decryptSecret } from './secrets'
+
+/**
+ * Non-destructive connection diagnostics.
+ *
+ * Uses the account's own encrypted credentials inside the application runtime,
+ * performs a single read-only identity request per platform and returns only
+ * sanitized facts. Raw tokens, headers and provider bodies are never returned.
+ */
+
+export type ProbeState = 'confirmed' | 'failed' | 'unsupported'
+
+export interface AccountLike {
+  id: string
+  platform: string
+  accountType: string
+  name: string
+  externalId: string
+  handle?: string | null
+  accessToken: string
+  pageToken?: string | null
+  pageId?: string | null
+  tokenExpiry?: Date | null
+  isActive?: boolean
+}
+
+export interface HealthResult {
+  accountId: string
+  platform: string
+  accountType: string
+  name: string
+  externalId: string
+  isActive: boolean
+  tokenExpiry: string | null
+  tokenExpired: boolean
+  identity: ProbeState
+  identityDetail: string | null
+  apiVersion: string | null
+  publishingCapability: 'implemented' | 'unsupported'
+  reconnectRequired: boolean
+  checkedAt: string
+  error: string | null
+}
+
+function isExpired(account: AccountLike, now = Date.now()): boolean {
+  return !!account.tokenExpiry && account.tokenExpiry.getTime() <= now
+}
+
+export function baseHealth(account: AccountLike, now = Date.now()): HealthResult {
+  const expired = isExpired(account, now)
+  return {
+    accountId: account.id,
+    platform: account.platform,
+    accountType: account.accountType,
+    name: account.name,
+    externalId: account.externalId,
+    isActive: account.isActive !== false,
+    tokenExpiry: account.tokenExpiry ? account.tokenExpiry.toISOString() : null,
+    tokenExpired: expired,
+    identity: 'unsupported',
+    identityDetail: null,
+    apiVersion: null,
+    publishingCapability: [
+      'LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'TWITTER', 'BLUESKY', 'PINTEREST', 'TUMBLR',
+    ].includes(account.platform) ? 'implemented' : 'unsupported',
+    reconnectRequired: account.isActive === false || expired,
+    checkedAt: new Date(now).toISOString(),
+    error: null,
+  }
+}
+
+/** One read-only identity request. Never logs or returns the credential. */
+export async function probeIdentity(account: AccountLike): Promise<HealthResult> {
+  const result = baseHealth(account)
+  if (account.isActive === false) {
+    return { ...result, identity: 'failed', error: 'Account is disconnected — reconnect required' }
+  }
+  if (result.tokenExpired) {
+    return { ...result, identity: 'failed', error: 'Access token expired — reconnect required' }
+  }
+
+  const token = decryptSecret(account.accessToken)
+  const headers = { Authorization: `Bearer ${token}` }
+  const timeout = 8000
+
+  try {
+    switch (account.platform) {
+      case 'LINKEDIN': {
+        const res = await http.get('https://api.linkedin.com/v2/userinfo', { headers, timeout })
+        return {
+          ...result,
+          identity: 'confirmed',
+          identityDetail: String(res.data?.name ?? res.data?.sub ?? ''),
+          apiVersion: process.env.LINKEDIN_API_VERSION || '202603',
+        }
+      }
+      case 'BLUESKY': {
+        const res = await http.get('https://bsky.social/xrpc/com.atproto.server.getSession', { headers, timeout })
+        return { ...result, identity: 'confirmed', identityDetail: String(res.data?.handle ?? '') }
+      }
+      case 'FACEBOOK':
+      case 'INSTAGRAM': {
+        const pageToken = account.pageToken ? decryptSecret(account.pageToken) : token
+        const res = await http.get('https://graph.facebook.com/v23.0/me', {
+          headers: { Authorization: `Bearer ${pageToken}` },
+          params: { fields: 'id,name' },
+          timeout,
+        })
+        return {
+          ...result,
+          identity: 'confirmed',
+          identityDetail: String(res.data?.name ?? res.data?.id ?? ''),
+          apiVersion: process.env.META_GRAPH_VERSION || 'v23.0',
+        }
+      }
+      case 'TWITTER': {
+        const res = await http.get('https://api.twitter.com/2/users/me', { headers, timeout })
+        return { ...result, identity: 'confirmed', identityDetail: String(res.data?.data?.username ?? '') }
+      }
+      case 'PINTEREST': {
+        const res = await http.get('https://api.pinterest.com/v5/user_account', { headers, timeout })
+        return { ...result, identity: 'confirmed', identityDetail: String(res.data?.username ?? '') }
+      }
+      default:
+        return { ...result, identity: 'unsupported', error: 'No non-destructive identity probe for this platform' }
+    }
+  } catch (err) {
+    // sanitize: status only, never a body or header
+    const status = (err as { response?: { status?: number } })?.response?.status
+    return {
+      ...result,
+      identity: 'failed',
+      error: status ? `Provider rejected the identity request (HTTP ${status})` : 'Provider unreachable or timed out',
+      reconnectRequired: status === 401 || status === 403 || result.reconnectRequired,
+    }
+  }
+}
