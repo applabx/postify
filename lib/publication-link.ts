@@ -2,7 +2,7 @@ export function isInstagramMediaId(id: string | null | undefined): id is string 
   return typeof id === 'string' && /^[0-9]{1,30}$/.test(id)
 }
 
-export function publicationLink(platform: string, id: string | null | undefined): string | null {
+export function publicationLink(platform: string, id: string | null | undefined, handle?: string | null): string | null {
   if (!id) return null
   switch (platform) {
     case 'LINKEDIN':
@@ -15,6 +15,14 @@ export function publicationLink(platform: string, id: string | null | undefined)
     case 'BLUESKY': {
       const match = id.match(/^at:\/\/(did:[a-z0-9]+:[a-zA-Z0-9._:%-]+)\/app\.bsky\.feed\.post\/([a-zA-Z0-9_-]+)$/)
       return match ? `https://bsky.app/profile/${encodeURIComponent(match[1])}/post/${match[2]}` : null
+    }
+    case 'TELEGRAM': {
+      // Public channels only: t.me/<username>/<message_id>. Private channels
+      // and dry-run identifiers have no reliable permalink, so return null.
+      const username = (handle ?? '').replace(/^@/, '')
+      return /^\d{1,20}$/.test(id) && /^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(username)
+        ? `https://t.me/${username}/${id}`
+        : null
     }
     default:
       return null

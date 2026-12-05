@@ -44,6 +44,12 @@ export function externalPostUrl(
       if (!blog || !/^\d{3,25}$/.test(id)) return null
       return `https://${blog}.tumblr.com/post/${id}`
     }
+    case 'TELEGRAM': {
+      // Only public channels expose a stable t.me permalink.
+      const username = (handle ?? '').replace(/^@/, '')
+      if (!/^\d{1,20}$/.test(id) || !/^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(username)) return null
+      return `https://t.me/${username}/${id}`
+    }
     case 'INSTAGRAM':
       // The API returns a numeric media id; permalinks need the shortcode, so no
       // reliable link can be built from what we store.

@@ -1,5 +1,6 @@
 import { http } from './oauth/http'
 import { decryptSecret } from './secrets'
+import { inspectTelegramChannel } from './oauth/telegram'
 
 /**
  * Non-destructive connection diagnostics.
@@ -62,7 +63,7 @@ export function baseHealth(account: AccountLike, now = Date.now()): HealthResult
     identityDetail: null,
     apiVersion: null,
     publishingCapability: [
-      'LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'TWITTER', 'BLUESKY', 'PINTEREST', 'TUMBLR',
+      'LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'TWITTER', 'BLUESKY', 'PINTEREST', 'TUMBLR', 'TELEGRAM',
     ].includes(account.platform) ? 'implemented' : 'unsupported',
     reconnectRequired: account.isActive === false || expired,
     checkedAt: new Date(now).toISOString(),
@@ -121,6 +122,28 @@ export async function probeIdentity(account: AccountLike): Promise<HealthResult>
       case 'PINTEREST': {
         const res = await http.get('https://api.pinterest.com/v5/user_account', { headers, timeout })
         return { ...result, identity: 'confirmed', identityDetail: String(res.data?.username ?? '') }
+      }
+      case 'TELEGRAM': {
+        // Telegram is token-based: verify the bot token, the channel, and the
+        // bot's posting rights in one non-destructive check.
+        try {
+          const connection = await inspectTelegramChannel(token, account.externalId, timeout)
+          return {
+            ...result,
+            identity: 'confirmed',
+            identityDetail: connection.bot.username ? `@${connection.bot.username}` : String(connection.bot.id),
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'Telegram check failed'
+          const status = (error as { response?: { status?: number } })?.response?.status
+          return {
+            ...result,
+            identity: 'failed',
+            error: message,
+            // A rejected token needs reconnecting; missing channel rights do not.
+            reconnectRequired: status === 401 || result.reconnectRequired,
+          }
+        }
       }
       default:
         return { ...result, identity: 'unsupported', error: 'No non-destructive identity probe for this platform' }

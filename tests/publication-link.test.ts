@@ -10,4 +10,8 @@ test('publication links accept provider IDs and stay on provider origins', () =>
   assert.equal(publicationLink('FACEBOOK', 'http://example.test/x'), null)
   assert.equal(publicationLink('INSTAGRAM', '123'), null)
   assert.equal(publicationLink('TWITTER', 'dry-run:example'), null)
+  assert.equal(publicationLink('TELEGRAM', '42', '@postify_channel'), 'https://t.me/postify_channel/42')
+  assert.equal(publicationLink('TELEGRAM', '42', null), null)
+  assert.equal(publicationLink('TELEGRAM', '42', '-1001234567890'), null)
+  assert.equal(publicationLink('TELEGRAM', 'dry-run:TELEGRAM:x', '@postify_channel'), null)
 })

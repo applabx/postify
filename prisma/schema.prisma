@@ -82,6 +82,7 @@ enum Platform {
   BLUESKY
   PINTEREST
   TUMBLR
+  TELEGRAM
 }
 
 enum AccountType {
@@ -90,6 +91,7 @@ enum AccountType {
   GROUP
   BLOG
   BOARD
+  CHANNEL
 }
 
 model Post {
