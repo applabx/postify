@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { updatePostBeforeDispatch } from '@/lib/schedule-fence'
 import { safeError } from '@/lib/safe-error'
-import { getManagedImageSize, validateManagedImages } from '@/lib/managed-media'
+import { getManagedImageSize, validateManagedMedia } from '@/lib/managed-media'
 import { z } from 'zod'
 import { detectMediaType, effectiveDestinationText } from '@/lib/platforms'
 import { validateServerDestinationContent } from '@/lib/platform-validation'
@@ -170,7 +170,7 @@ export async function PATCH(
   const mediaUrls = body.mediaUrls ?? post.mediaUrls
   const mediaTypes = body.mediaUrls ? mediaUrls.map(detectMediaType) : post.mediaTypes
   if (body.mediaUrls || scheduledAt) {
-    const mediaError = validateManagedImages(mediaUrls, { ownerId: session.user.id })
+    const mediaError = validateManagedMedia(mediaUrls, mediaTypes, { ownerId: session.user.id })
     if (mediaError) return NextResponse.json({ error: mediaError }, { status: 400 })
   }
 

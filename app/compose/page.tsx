@@ -4,8 +4,17 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import styles from './compose.module.css'
-import { countDestinationCharacters, effectiveDestinationText, PLATFORMS, validateDestinationContent, type XTextParser } from '@/lib/platforms'
+import { countDestinationCharacters, detectMediaType, effectiveDestinationText, PLATFORMS, validateDestinationContent, type XTextParser } from '@/lib/platforms'
 import { APP_TZ, APP_TZ_LABEL, dayKeyInZone, formatInZone, validateSchedule, zonedTimeToUtc } from '@/lib/time'
+import { formatMiB, MAX_IMAGE_UPLOAD_BYTES, MAX_VIDEO_UPLOAD_BYTES } from '@/lib/upload-limits'
+
+type MediaKind = 'image' | 'video'
+
+const MAX_MEDIA_ATTACHMENTS = 4
+
+function mediaKindOf(url: string): MediaKind {
+  return detectMediaType(url) === 'video' ? 'video' : 'image'
+}
 
 interface SocialAccount {
   id: string
@@ -208,7 +217,7 @@ export default function ComposePage() {
   const handleSaveDraft = async () => {
     if (uploadPending.current || publishing || draftBusy) return
     if (!text.trim() && !mediaUrls.length && !Object.values(overrides).some(value => value.trim())) {
-      setResult({ type: 'error', msg: 'Add text or an image before saving a draft.' })
+      setResult({ type: 'error', msg: 'Add text, an image or a video before saving a draft.' })
       return
     }
     setDraftBusy(true)
@@ -305,10 +314,29 @@ export default function ComposePage() {
     }
   }
 
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleMediaUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
-    if (!file || uploadPending.current || publishing || draftBusy || mediaUrls.length >= 4) return
+    if (!file || uploadPending.current || publishing || draftBusy) return
     e.target.value = ''
+
+    const kind: MediaKind = file.type.startsWith('video/') ? 'video' : 'image'
+    const hasVideo = mediaUrls.some(url => mediaKindOf(url) === 'video')
+    if (kind === 'video') {
+      if (hasVideo) { setResult({ type: 'error', msg: 'Remove the current video before adding another.' }); return }
+      if (mediaUrls.length > 0) { setResult({ type: 'error', msg: 'A video is posted on its own. Remove the images first.' }); return }
+      if (file.size > MAX_VIDEO_UPLOAD_BYTES) {
+        setResult({ type: 'error', msg: `That video is ${formatMiB(file.size)}. Videos are limited to ${formatMiB(MAX_VIDEO_UPLOAD_BYTES)}.` })
+        return
+      }
+    } else {
+      if (hasVideo) { setResult({ type: 'error', msg: 'A video is posted on its own. Remove the video first.' }); return }
+      if (mediaUrls.length >= MAX_MEDIA_ATTACHMENTS) return
+      if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
+        setResult({ type: 'error', msg: `That image is ${formatMiB(file.size)}. Images are limited to ${formatMiB(MAX_IMAGE_UPLOAD_BYTES)}.` })
+        return
+      }
+    }
+
     uploadPending.current = true
     setUploadProgress(0)
     setResult(null)
@@ -318,7 +346,7 @@ export default function ComposePage() {
       const url = await new Promise<string>((resolve, reject) => {
         const request = new XMLHttpRequest()
         request.open('POST', '/api/upload')
-        request.timeout = 60_000
+        request.timeout = kind === 'video' ? 600_000 : 60_000
         request.responseType = 'json'
         request.upload.onprogress = event => {
           if (event.lengthComputable) setUploadProgress(Math.round(event.loaded / event.total * 100))
@@ -382,23 +410,48 @@ export default function ComposePage() {
         <div style={s.card}>
           <div style={s.cardLabel}>Media</div>
           <label style={s.mediaZone}>
-            <input type="file" accept="image/jpeg,image/png,image/gif,image/webp" style={{ display: 'none' }} onChange={handleImageUpload} disabled={uploading || publishing || draftBusy || mediaUrls.length >= 4} />
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/quicktime"
+              style={{ display: 'none' }}
+              onChange={handleMediaUpload}
+              disabled={uploading || publishing || draftBusy || mediaUrls.length >= MAX_MEDIA_ATTACHMENTS}
+            />
             {uploading
-              ? <span role="status" style={{ color: '#7c6eff', fontSize: 13 }}>
-                  {uploadProgress === 100 ? 'Processing image…' : `Uploading… ${uploadProgress}%`}
+              ? <span role="status" aria-live="polite" style={{ color: '#7c6eff', fontSize: 13, width: '100%' }}>
+                  {uploadProgress === 100 ? 'Processing upload…' : `Uploading… ${uploadProgress}%`}
+                  <span style={{ display: 'block', height: 4, marginTop: 8, borderRadius: 2, background: 'rgba(124,110,255,0.18)', overflow: 'hidden' }}>
+                    <span style={{ display: 'block', height: '100%', width: `${uploadProgress}%`, background: '#7c6eff', transition: 'width 120ms linear' }} />
+                  </span>
                 </span>
               : <span style={{ fontSize: 13, color: '#777790' }}>
-                  {mediaUrls.length >= 4 ? 'Max 4 files reached' : 'Choose an image'}
-                  <div style={{ fontSize: 11, color: '#aaaabc', marginTop: 4 }}>JPEG, PNG, GIF, WebP · Max 8 MiB</div>
+                  {mediaUrls.length >= MAX_MEDIA_ATTACHMENTS
+                    ? `Max ${MAX_MEDIA_ATTACHMENTS} files reached`
+                    : mediaUrls.length > 0
+                      ? 'Add another or replace'
+                      : 'Choose an image or video'}
+                  <div style={{ fontSize: 11, color: '#aaaabc', marginTop: 4 }}>
+                    JPEG, PNG, GIF, WebP · max {formatMiB(MAX_IMAGE_UPLOAD_BYTES)} — MP4, MOV · max {formatMiB(MAX_VIDEO_UPLOAD_BYTES)}
+                  </div>
+                  <div style={{ fontSize: 11, color: '#aaaabc', marginTop: 2 }}>
+                    A video is published on its own; images can be combined.
+                  </div>
                 </span>
             }
           </label>
           {mediaUrls.length > 0 && (
             <div style={s.mediaGrid}>
               {mediaUrls.map((url, i) => (
-                <div key={i} style={s.mediaThumb}>
-                  <img src={url} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                  <button style={s.mediaRemove} onClick={() => setMediaUrls(prev => prev.filter((_, j) => j !== i))}>✕</button>
+                <div key={url} style={s.mediaThumb}>
+                  {mediaKindOf(url) === 'video'
+                    ? <video src={url} controls muted playsInline preload="metadata" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    : <img src={url} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
+                  <button
+                    type="button"
+                    aria-label={mediaKindOf(url) === 'video' ? 'Remove video' : 'Remove image'}
+                    style={s.mediaRemove}
+                    onClick={() => setMediaUrls(prev => prev.filter((_, j) => j !== i))}
+                  >✕</button>
                 </div>
               ))}
             </div>
@@ -572,6 +625,12 @@ export default function ComposePage() {
                 const allSelected = platformAccounts.every(a => selectedAccountIds.has(a.id))
                 const someSelected = platformAccounts.some(a => selectedAccountIds.has(a.id))
                 const isExpanded = expandedPlatforms.has(platformId)
+                const hasVideo = mediaUrls.some(url => mediaKindOf(url) === 'video')
+                const mediaHint = mediaUrls.length === 0
+                  ? null
+                  : hasVideo
+                    ? (p.mediaSupport.video ? 'video ✓' : 'no video')
+                    : (p.mediaSupport.image ? 'image ✓' : 'no image')
 
                 return (
                   <div key={platformId}>
@@ -590,8 +649,9 @@ export default function ComposePage() {
                       </div>
                       <div style={{ flex: 1 }}>
                         <div style={{ fontSize: 13, fontWeight: 500, color: '#1a1a2e' }}>{p.name}</div>
-                        <div style={{ fontSize: 11, color: '#777790' }}>
+                        <div style={{ fontSize: 11, color: mediaHint && !mediaHint.endsWith('✓') ? '#c0392b' : '#777790' }}>
                           {platformAccounts.filter(a => selectedAccountIds.has(a.id)).length}/{platformAccounts.length} selected
+                          {mediaHint ? ` · ${mediaHint}` : ''}
                         </div>
                       </div>
                       {/* Expand toggle for multi-account platforms */}
@@ -693,9 +753,11 @@ export default function ComposePage() {
             {previewText || <span style={{ color: '#aaaabc', fontStyle: 'italic' }}>Start typing to preview...</span>}
           </div>
           {mediaUrls.length > 0 && (
-            <div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
+            <div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: mediaUrls.length === 1 ? '1fr' : 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
               {mediaUrls.map((url, i) => (
-                <img key={i} src={url} alt="" style={{ width: '100%', aspectRatio: '16/9', objectFit: 'cover', borderRadius: 6 }} />
+                mediaKindOf(url) === 'video'
+                  ? <video key={url} src={url} controls muted playsInline preload="metadata" style={{ width: '100%', aspectRatio: '16/9', objectFit: 'cover', borderRadius: 6, background: '#000' }} />
+                  : <img key={url} src={url} alt="" style={{ width: '100%', aspectRatio: '16/9', objectFit: 'cover', borderRadius: 6 }} />
               ))}
             </div>
           )}

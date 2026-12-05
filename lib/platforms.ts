@@ -117,7 +117,7 @@ function mediaFormat(url: string): string {
 }
 
 export function detectMediaType(url: string): 'image' | 'video' {
-  return /^(mp4|mov|avi|webm|mkv|quicktime)$/.test(mediaFormat(url)) ? 'video' : 'image'
+  return /^(mp4|mov|m4v|avi|webm|mkv|quicktime)$/.test(mediaFormat(url)) ? 'video' : 'image'
 }
 
 const blueskySegmenter = new Intl.Segmenter('en', { granularity: 'grapheme' })
