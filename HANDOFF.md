@@ -2,6 +2,17 @@
 
 Update at the end of every session (keep it short).
 
+## Facebook native video + shared video uploads (2026-12-05)
+
+- Release PR #70 merged as `6b56cf6a85eeaf94232e10f547f4585f65b2c353`; live `/api/health` reports that commit and fingerprint `de9f42bb1db5d2c7…`, all components healthy (`check-health.py` SMOKE PASS).
+- Shared media pipeline: `lib/upload-limits.ts` (8 MiB images / 90 MiB videos), `detectVideoMime()` ISO-BMFF sniffing, and `lib/cloudinary-upload.ts` (one signed upload path for `image` and `video`, canonical `postify/<owner>` URL re-validated before trust). `app/api/upload/route.ts` is now a thin session/rate-limit/size wrapper.
+- Publishing: API create/edit routes use the type-aware `validateManagedMedia`, so video posts survive validation; Facebook Page video posts to `POST /{pageId}/videos` with `file_url` + `description`. Reels, and every other platform video, remain out of scope.
+- Composer: single picker for images/videos, upload progress bar, playable video preview, removal/replacement, refusal of video+image mixes, and a per-platform "video ✓ / no video" badge; unsupported destinations block Publish/Schedule before submit.
+- CSP now allows `media-src` (Cloudinary video previews were blocked by `default-src 'self'` — a real defect found during browser acceptance).
+- Verified locally (154 tests, tsc, build) and in Chromium at 1440 px and 390 px: upload, preview playback, immediate dry-run publish, History target detail, removal/replacement, image regression, scheduled publish executed by the worker (queue + calendar updated). Upload→preview ≈0.9 s, publish round-trip ≈0.5 s on a local fixture.
+- NOT verified: a real Cloudinary account upload (local credentials are empty; the E2E used `CLOUDINARY_UPLOAD_ORIGIN` against `scripts/fake-cloudinary.mjs`) and a real Facebook publish (dry-run only, no owner approval). The upload route still buffers the file in memory (≤90 MiB per request) — streaming would be the next hardening step.
+
+
 ## Production remediation checkpoint (2026-12-04)
 
 - Baseline production and GitHub master matched `98f8381976ce52c44e1b96abc4222115f39db12d` with fingerprint `72c6b9dd1ca5fa5754f438964bbc0c83098b0d56be03e28b10f919413a4f8aa9`. PR #50 deployed dispatch gate `fb17712`. Release run `47168987641` succeeded, but its manifest failed JSON parsing.

@@ -77,9 +77,19 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [ ] Retry 429/5xx with backoff; keep target PUBLISHING ("verify") if finalize DB write fails
 - [ ] Rate-limit forgot-password/register; cron secret via header + timing-safe compare; stop logging axios errors with tokens
 - [ ] Protect `/api/metrics`; add HSTS; tighten CSP
-- [ ] Upload: check Content-Length before buffering; lower limit
+- [x] Upload: check Content-Length before buffering (image + video caps, `lib/upload-limits.ts`)
+- [ ] Upload: stream large videos to Cloudinary instead of buffering up to 90 MiB in the web process
 - [ ] Production `postify_redis_up 0` while health says healthy — investigate metric
 - [ ] CI: run `build:worker`; dependabot action bumps
+
+## Facebook video (2026-12-05)
+
+- [x] Shared video upload (MP4/QuickTime), canonical managed-video URLs, Cloudinary `resource_type: video`
+- [x] Composer video preview/removal/replacement + per-platform media compatibility feedback
+- [x] Facebook Page native video (`/{pageId}/videos`, `file_url` + `description`) with single-video validation
+- [ ] Verify one real Cloudinary video upload against the production account, then one authorized Facebook video publish
+- [ ] Facebook Reels (separate endpoint/unlock) — out of scope for now
+- [ ] Other platform video (YouTube, TikTok, Instagram, LinkedIn) can reuse `lib/cloudinary-upload.ts` + managed-video validation
 
 ## P3 / features
 
