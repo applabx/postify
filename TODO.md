@@ -100,6 +100,16 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [ ] Verify one real bot token + channel publish on production (owner action)
 - [ ] Optional: stream media to Telegram (multipart) to lift the 5/20 MB URL limits
 
+## WordPress (2026-12-05)
+
+- [x] Application Password connection with site/identity/`publish_posts` verification, multiple sites, reconnection
+- [x] Articles: title, long-form content (Markdown-lite/HTML), excerpt, slug, featured image, existing categories/tags, draft/publish
+- [x] Immediate + scheduled publishing, provider id and canonical URL in History, draft never shown as public
+- [x] Composer article fields only for WordPress; social caption and article content stay separate; per-site overrides
+- [x] Connection health and actionable provider/permission errors
+- [ ] Verify one real site + Application Password on production (owner action)
+- [ ] Optional: verify featured-image delivery against a real Cloudinary account/site
+
 ## P3 / features
 
 - [ ] Drafts, edit/reschedule, retry failed targets, content calendar

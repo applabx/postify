@@ -71,6 +71,24 @@ test('Telegram enforces text, caption, album, format and URL-fetch size limits',
   assert.match(validateDestinationContent({ ...telegram, accountType: 'PERSONAL' }) ?? '', /unavailable/)
 })
 
+test('WordPress validates the article fields instead of the social caption', () => {
+  const wp = { platform: 'WORDPRESS', accountType: 'BLOG', text: '', mediaUrls: [] as string[] }
+  const article = { title: 'Article title', content: 'Long-form body' }
+
+  assert.equal(validateDestinationContent({ ...wp, article }), null)
+  // The social caption is irrelevant to a WordPress article.
+  assert.equal(validateDestinationContent({ ...wp, text: 'social caption', mediaUrls: [jpeg], article }), null)
+  assert.match(validateDestinationContent({ ...wp }) ?? '', /article title/)
+  assert.match(validateDestinationContent({ ...wp, article: { title: 'T' } }) ?? '', /article content/)
+  assert.match(validateDestinationContent({ ...wp, article: { ...article, title: 'a'.repeat(201) } }) ?? '', /200 characters/)
+  assert.match(validateDestinationContent({ ...wp, article: { ...article, slug: 'Not A Slug' } }) ?? '', /lowercase slug/)
+  assert.match(
+    validateDestinationContent({ ...wp, article: { ...article, categories: Array.from({ length: 21 }, (_, i) => i + 1) } }) ?? '',
+    /categories/,
+  )
+  assert.match(validateDestinationContent({ ...wp, accountType: 'PAGE', article }) ?? '', /Reconnect this WordPress site/)
+})
+
 test('X applies provider weights to CJK, joined emoji, and t.co links', () => {
   const x = { ...destination, platform: 'TWITTER' }
   const joinedEmoji = '👩‍🚀'

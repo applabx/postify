@@ -1,6 +1,7 @@
 import { http } from './oauth/http'
 import { decryptSecret } from './secrets'
 import { inspectTelegramChannel } from './oauth/telegram'
+import { inspectWordPressSite, splitBasicCredential } from './oauth/wordpress'
 
 /**
  * Non-destructive connection diagnostics.
@@ -44,6 +45,10 @@ export interface HealthResult {
   error: string | null
 }
 
+class WordPressCredentialError extends Error {
+  constructor() { super('WordPress credentials are invalid — reconnect the site.') }
+}
+
 function isExpired(account: AccountLike, now = Date.now()): boolean {
   return !!account.tokenExpiry && account.tokenExpiry.getTime() <= now
 }
@@ -63,7 +68,7 @@ export function baseHealth(account: AccountLike, now = Date.now()): HealthResult
     identityDetail: null,
     apiVersion: null,
     publishingCapability: [
-      'LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'TWITTER', 'BLUESKY', 'PINTEREST', 'TUMBLR', 'TELEGRAM',
+      'LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'TWITTER', 'BLUESKY', 'PINTEREST', 'TUMBLR', 'TELEGRAM', 'WORDPRESS',
     ].includes(account.platform) ? 'implemented' : 'unsupported',
     reconnectRequired: account.isActive === false || expired,
     checkedAt: new Date(now).toISOString(),
@@ -122,6 +127,32 @@ export async function probeIdentity(account: AccountLike): Promise<HealthResult>
       case 'PINTEREST': {
         const res = await http.get('https://api.pinterest.com/v5/user_account', { headers, timeout })
         return { ...result, identity: 'confirmed', identityDetail: String(res.data?.username ?? '') }
+      }
+      case 'WORDPRESS': {
+        try {
+          const credential = splitBasicCredential(token)
+          if (!credential) throw new WordPressCredentialError()
+          const identity = await inspectWordPressSite({
+            siteUrl: account.externalId,
+            username: credential.username,
+            applicationPassword: credential.password,
+            requestTimeoutMs: timeout,
+          })
+          return {
+            ...result,
+            identity: 'confirmed',
+            identityDetail: `${identity.site.name} · ${identity.user.name}`,
+            apiVersion: 'wp/v2',
+          }
+        } catch (error) {
+          const status = (error as { response?: { status?: number } })?.response?.status
+          return {
+            ...result,
+            identity: 'failed',
+            error: error instanceof Error ? error.message : 'WordPress check failed',
+            reconnectRequired: status === 401 || status === 403 || result.reconnectRequired,
+          }
+        }
       }
       case 'TELEGRAM': {
         // Telegram is token-based: verify the bot token, the channel, and the

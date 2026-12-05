@@ -2,6 +2,19 @@
 
 Update at the end of every session (keep it short).
 
+## WordPress publishing (2026-12-05)
+
+- Self-hosted WordPress via Application Passwords (no OAuth): `POST /api/oauth/wordpress/connect` verifies site `/wp-json/`, identity (`users/me?context=edit`), the REST namespace and `publish_posts` before storing an encrypted `user:app-password` pair. Reconnecting upserts per site; multiple sites supported.
+- Site URLs are normalized and private/loopback/link-local hosts are refused (`WORDPRESS_ALLOW_PRIVATE_HOSTS` is a local fixture switch only). Redirects are not followed.
+- Articles: title, long-form content, excerpt, slug, featured image, existing categories/tags (read-only, never created), draft or publish status. Content accepts Markdown-lite (headings, lists, quotes, bold/italic, links, images, code) or pasted HTML (tables/embeds preserved).
+- Featured images are uploaded to the site media library through `/wp/v2/media` using the managed Cloudinary pipeline; the post then references `featured_media`.
+- Composer shows article fields only when a WordPress site is selected; social caption and article stay separate, so an article is never sent to a short-form destination. Per-site article fields allow multiple WordPress destinations with different titles/categories/tags.
+- History stores the provider post id and canonical `link` (`PostTarget.externalUrl`), shows "Draft" for draft articles (never "Published", no public link), and a "View article" action for published ones. Queue/calendar/History fall back to the article title when there is no social caption.
+- Schema: `Platform.WORDPRESS` + additive `PostTarget` article columns (`articleTitle/Excerpt/Slug/Status/Categories/Tags`, `featuredImageUrl`, `externalUrl`).
+- Verified: 179 tests, tsc, lint, build; Chromium desktop + mobile acceptance (22 checks) against a fixture WordPress REST API and Telegram/Cloudinary fixtures: bad credentials, insufficient role, REST disabled, health, category/tag retrieval, formatting, immediate publish, draft, two sites, mixed social + article, featured-image preview/removal, provider 403 in History, scheduled worker execution, canonical links, mobile.
+- Gaps: no real WordPress site/Application Password was available, so real delivery is unverified; the featured-image *delivery* path is unit-tested with an injected downloader (the browser run verified upload/preview/removal only). Mixed-destination browser run used the local Telegram fixture.
+
+
 ## Telegram publishing (2026-12-05)
 
 - Telegram Bot API integration: bot-token + channel connection (no OAuth), `getMe` / `getChat` / `getChatMember` verification before storing, multiple channels per user, upsert-based reconnection and configuration updates.

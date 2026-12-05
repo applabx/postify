@@ -14,6 +14,9 @@ interface PostTarget {
   externalPostId?: string
   errorMessage?: string
   publishedAt?: string
+  externalUrl?: string | null
+  articleStatus?: string | null
+  articleTitle?: string | null
   socialAccount: {
     id: string
     platform: string
@@ -28,6 +31,7 @@ interface PostTarget {
 interface Post {
   id: string
   text: string
+  articleTitle?: string | null
   mediaUrls: string[]
   status: string
   publishedAt?: string
@@ -168,6 +172,11 @@ export default function HistoryPage() {
               const successCount = post.targets.filter(t => t.status === 'SUCCESS').length
               const failCount = post.targets.filter(t => t.status === 'FAILED').length
               const totalCount = post.targets.length
+              // A WordPress-only post has no social caption; show its article title.
+              const displayText = post.text?.trim() || post.targets.find(t => t.articleTitle)?.articleTitle || '(no caption)'
+              const draftCount = post.targets.filter(t =>
+                t.status === 'SUCCESS' && t.socialAccount.platform === 'WORDPRESS' && t.articleStatus === 'draft').length
+              const draftsOnly = totalCount > 0 && successCount === draftCount
               const statusColor = STATUS_COLORS[post.status] || '#9999aa'
 
               return (
@@ -185,13 +194,15 @@ export default function HistoryPage() {
                     {/* Text preview */}
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={s.postText}>
-                        {post.text.substring(0, 120)}{post.text.length > 120 ? '…' : ''}
+                        {displayText.substring(0, 120)}{displayText.length > 120 ? '…' : ''}
                       </div>
                       <div style={s.postMeta}>
                         {post.publishedAt ? formatDate(post.publishedAt) : post.scheduledAt ? `Scheduled ${formatDate(post.scheduledAt)}` : formatDate(post.createdAt)}
                         {' · '}
                         <span style={{ color: statusColor }}>
-                          {post.status === 'PUBLISHED' ? `Published to ${successCount}` : post.status === 'PARTIAL' ? `${successCount}/${totalCount} succeeded` : post.status === 'FAILED' ? 'Failed' : post.status.toLowerCase()}
+                          {post.status === 'PUBLISHED'
+                            ? (draftsOnly ? 'Draft saved to WordPress' : `Published to ${successCount}`)
+                            : post.status === 'PARTIAL' ? `${successCount}/${totalCount} succeeded` : post.status === 'FAILED' ? 'Failed' : post.status.toLowerCase()}
                         </span>
                         {post.mediaUrls.length > 0 && ` · ${post.mediaUrls.length} media`}
                       </div>
@@ -242,7 +253,7 @@ export default function HistoryPage() {
                   {isExpanded && (
                     <div style={s.expanded}>
                       {/* Full text */}
-                      <div style={s.fullText}>{post.text}</div>
+                      <div style={s.fullText}>{displayText}</div>
 
                       {/* Media */}
                       {post.mediaUrls.length > 0 && (
@@ -258,7 +269,7 @@ export default function HistoryPage() {
                         {post.targets.map(target => {
                           const p = PLATFORMS[target.socialAccount.platform as keyof typeof PLATFORMS]
                           const isSuccess = target.status === 'SUCCESS'
-                          const providerLink = publicationLink(target.socialAccount.platform, target.externalPostId, target.socialAccount.handle)
+                          const providerLink = target.externalUrl || publicationLink(target.socialAccount.platform, target.externalPostId, target.socialAccount.handle)
                           const instagramLink = target.socialAccount.platform === 'INSTAGRAM' && isInstagramMediaId(target.externalPostId)
                             ? `/api/posts/${encodeURIComponent(post.id)}/publication?target=${encodeURIComponent(target.id)}`
                             : null
@@ -285,14 +296,19 @@ export default function HistoryPage() {
                                 )}
                                 {externalUrl ? (
                                   <a href={externalUrl} target="_blank" rel="noopener noreferrer" style={{ fontSize: 11 }}>
-                                    View publication
+                                    {target.socialAccount.platform === 'WORDPRESS' ? 'View article' : 'View publication'}
                                   </a>
                                 ) : isSuccess && target.externalPostId && (
                                   <div style={{ fontSize: 11, color: '#888899', marginTop: 2 }}>Publication ID {target.externalPostId}</div>
                                 )}
                               </div>
                               <div style={{ flexShrink: 0 }}>
-                                {isSuccess && <span style={{ fontSize: 11, color: '#1a9e65', background: 'rgba(26,158,101,0.08)', padding: '2px 7px', borderRadius: 4 }}>✓ Published</span>}
+                                {isSuccess && target.socialAccount.platform === 'WORDPRESS' && target.articleStatus === 'draft' && (
+                                  <span style={{ fontSize: 11, color: '#b26a00', background: 'rgba(196,125,0,0.10)', padding: '2px 7px', borderRadius: 4 }}>Draft</span>
+                                )}
+                                {isSuccess && !(target.socialAccount.platform === 'WORDPRESS' && target.articleStatus === 'draft') && (
+                                  <span style={{ fontSize: 11, color: '#1a9e65', background: 'rgba(26,158,101,0.08)', padding: '2px 7px', borderRadius: 4 }}>✓ Published</span>
+                                )}
                                 {isFailed && <span style={{ fontSize: 11, color: '#d94040', background: 'rgba(217,64,64,0.08)', padding: '2px 7px', borderRadius: 4 }}>✕ Failed</span>}
                                 {target.status === 'PENDING' && <span style={{ fontSize: 11, color: '#777790', background: 'rgba(0,0,0,0.05)', padding: '2px 7px', borderRadius: 4 }}>Pending</span>}
                               </div>

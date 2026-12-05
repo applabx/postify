@@ -5,6 +5,8 @@ import { prisma } from '@/lib/prisma'
 import { updatePostBeforeDispatch } from '@/lib/schedule-fence'
 import { safeError } from '@/lib/safe-error'
 import { getManagedImageSize, validateManagedMedia } from '@/lib/managed-media'
+import { ArticleMapSchema } from '@/lib/article-schema'
+import { articleStorageColumns, normalizeArticle, type ArticleFields } from '@/lib/wordpress-article'
 import { z } from 'zod'
 import { detectMediaType, effectiveDestinationText } from '@/lib/platforms'
 import { validateServerDestinationContent } from '@/lib/platform-validation'
@@ -104,6 +106,7 @@ const EditPostSchema = z.object({
   mediaUrls: z.array(z.string().url()).max(10).optional(),
   targetAccountIds: z.array(z.string().min(1).max(128)).max(50).optional(),
   overrides: z.record(z.string(), z.string().max(63206)).optional(),
+  articles: ArticleMapSchema,
   scheduledAt: z.string().datetime({ offset: true }).nullable().optional(),
   expectedUpdatedAt: z.string().datetime().optional(),
 })
@@ -181,6 +184,15 @@ export async function PATCH(
     return NextResponse.json({ error: 'Select distinct destinations.' }, { status: 400 })
   }
 
+  // Normalize WordPress article payloads for the destinations being edited.
+  const articleByAccount = new Map<string, ArticleFields>()
+  for (const [accountId, input] of Object.entries(body.articles ?? {})) {
+    if (!targetIdSet.has(accountId)) continue
+    const normalized = normalizeArticle(input)
+    if (!normalized.ok) return NextResponse.json({ error: normalized.error, accountId }, { status: 400 })
+    articleByAccount.set(accountId, normalized.article)
+  }
+
   const newIds = targetIds.filter(id => !originalTargets.has(id))
   const newAccounts = await prisma.socialAccount.findMany({
     where: { id: { in: newIds }, userId: session.user.id, isActive: true },
@@ -190,13 +202,28 @@ export async function PATCH(
     return NextResponse.json({ error: 'One or more accounts are unavailable.' }, { status: 403 })
   }
   const accounts = new Map(newAccounts.map(account => [account.id, account]))
+  const originalArticle = (target: (typeof post.targets)[number] | undefined): ArticleFields | null => {
+    if (!target?.articleTitle && !target?.content) return null
+    return {
+      title: target.articleTitle ?? '',
+      content: target.content ?? '',
+      excerpt: target.articleExcerpt ?? '',
+      slug: target.articleSlug ?? '',
+      categories: target.articleCategories ?? [],
+      tags: target.articleTags ?? [],
+      featuredImageUrl: target.featuredImageUrl ?? undefined,
+      status: target.articleStatus === 'draft' ? 'draft' : 'publish',
+    }
+  }
   const targets = targetIds.map(accountId => {
     const original = originalTargets.get(accountId)
+    const article = articleByAccount.get(accountId) ?? originalArticle(original)
     return {
       accountId,
       original,
       account: original?.socialAccount ?? accounts.get(accountId),
-      content: body.overrides?.[accountId]?.trim() ?? original?.content ?? null,
+      article,
+      content: article?.content ?? (body.overrides?.[accountId]?.trim() ?? original?.content ?? null),
     }
   })
 
@@ -205,9 +232,16 @@ export async function PATCH(
       return NextResponse.json({ error: 'Select at least one destination before scheduling' }, { status: 400 })
     }
     const mediaSizesBytes = mediaUrls.map(getManagedImageSize)
-    for (const { accountId, account, content } of targets) {
+    for (const { accountId, account, content, article } of targets) {
       if (!account?.isActive || account.userId !== session.user.id) {
         return NextResponse.json({ error: 'Reconnect or remove the unavailable destination' }, { status: 400 })
+      }
+      if (account.platform === 'WORDPRESS') {
+        if (!article) return NextResponse.json({ error: 'Add an article title and content for this WordPress site.', accountId }, { status: 400 })
+        if (article.featuredImageUrl) {
+          const imageError = validateManagedMedia([article.featuredImageUrl], ['image'], { ownerId: session.user.id })
+          if (imageError) return NextResponse.json({ error: imageError, accountId }, { status: 400 })
+        }
       }
       const error = validateServerDestinationContent({
         platform: account.platform,
@@ -216,6 +250,7 @@ export async function PATCH(
         mediaUrls,
         mediaTypes,
         mediaSizesBytes,
+        ...(article && { article }),
       })
       if (error) return NextResponse.json({ error, accountId }, { status: 400 })
     }
@@ -238,13 +273,19 @@ export async function PATCH(
         data: targets.filter(target => !target.original).map(target => ({
           postId: id,
           socialAccountId: target.accountId,
-          content: target.content || null,
+          ...(target.article
+            ? articleStorageColumns(target.article)
+            : { content: target.content || null }),
         })),
       })
     }
-    for (const { original, content } of targets) {
-      if (original && original.content !== (content || null)) {
-        await tx.postTarget.update({ where: { id: original.id }, data: { content: content || null } })
+    for (const { accountId, original, content, article } of targets) {
+      if (!original) continue
+      const data: Record<string, unknown> = {}
+      if (articleByAccount.has(accountId) && article) Object.assign(data, articleStorageColumns(article))
+      else if (original.content !== (content || null)) data.content = content || null
+      if (Object.keys(data).length) {
+        await tx.postTarget.update({ where: { id: original.id }, data })
       }
     }
 

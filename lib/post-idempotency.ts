@@ -1,5 +1,6 @@
 import { createHash } from 'crypto'
 import { Prisma } from '@prisma/client'
+import { articleStorageColumns, type ArticleFields } from './wordpress-article'
 import { prisma } from './prisma'
 
 /**
@@ -21,7 +22,7 @@ function payloadHash(input: {
   mediaUrls: string[]
   status: string
   scheduledAt: Date | null
-  targets: Array<{ socialAccountId: string; content?: string | null }>
+  targets: Array<{ socialAccountId: string; content?: string | null; article?: ArticleFields | null }>
 }): string {
   const canonical = JSON.stringify({
     text: input.text,
@@ -29,7 +30,7 @@ function payloadHash(input: {
     status: input.status,
     scheduledAt: input.scheduledAt ? input.scheduledAt.toISOString() : null,
     targets: [...input.targets]
-      .map((t) => `${t.socialAccountId}:${(t.content ?? '').trim()}`)
+      .map((t) => `${t.socialAccountId}:${(t.content ?? '').trim()}:${t.article ? JSON.stringify(t.article) : ''}`)
       .sort(),
   })
   return createHash('sha256').update(canonical).digest('hex')
@@ -43,7 +44,7 @@ type Submission = {
   mediaTypes: string[]
   status: 'DRAFT' | 'SCHEDULED' | 'PUBLISHING'
   scheduledAt: Date | null
-  targets: Array<{ socialAccountId: string; content?: string | null }>
+  targets: Array<{ socialAccountId: string; content?: string | null; article?: ArticleFields | null }>
 }
 
 export class SubmissionKeyRequiredError extends Error {
@@ -91,7 +92,7 @@ export async function createPostIdempotent(input: Submission): Promise<{ post: {
           create: input.targets.map((t) => ({
             socialAccountId: t.socialAccountId,
             status: 'PENDING',
-            content: t.content?.trim() ? t.content : null,
+            ...(t.article ? articleStorageColumns(t.article) : { content: t.content?.trim() ? t.content : null }),
           })),
         },
       },

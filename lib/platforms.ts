@@ -1,3 +1,5 @@
+import { normalizeArticle, type ArticleInput } from './wordpress-article'
+
 export const MANAGED_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 
 export const PLATFORMS = {
@@ -116,6 +118,18 @@ export const PLATFORMS = {
     note: 'Needs a bot token from @BotFather and the bot added as a channel administrator with the Post Messages permission.',
     docsUrl: 'https://core.telegram.org/bots/api#sendmessage',
   },
+  WORDPRESS: {
+    id: 'WORDPRESS',
+    name: 'WordPress',
+    icon: 'W',
+    color: '#21759b',
+    charLimit: 63206,
+    supportsMultiAccount: true,
+    accountTypes: ['BLOG'],
+    mediaSupport: { image: false, video: false, maxImages: 0, imageFormats: [], maxImageSizeBytes: 0 },
+    note: 'Self-hosted WordPress using an Application Password (Users → Profile → Application Passwords). Articles support a featured image uploaded to the site media library.',
+    docsUrl: 'https://developer.wordpress.org/rest-api/reference/posts/',
+  },
 } as const
 
 export type Platform = typeof PLATFORMS[keyof typeof PLATFORMS] & { note?: string }
@@ -128,6 +142,8 @@ export interface DestinationContent {
   mediaUrls: readonly string[]
   mediaTypes?: readonly string[]
   mediaSizesBytes?: readonly (number | undefined)[]
+  /** WordPress article fields for this destination. */
+  article?: ArticleInput
 }
 
 export function effectiveDestinationText(text: string, override?: string | null): string {
@@ -160,7 +176,7 @@ export function countDestinationCharacters(platform: string, text: string, parse
 
 /** Validate effective content for a single connected destination. */
 export function validateDestinationContent(content: DestinationContent, parseXText?: XTextParser): string | null {
-  const { platform, accountType, text, mediaUrls, mediaTypes, mediaSizesBytes } = content
+  const { platform, accountType, text, mediaUrls, mediaTypes, mediaSizesBytes, article } = content
   if (!Object.hasOwn(PLATFORMS, platform)) return 'Publishing to this platform is unavailable.'
   const capability = PLATFORMS[platform as PlatformId]
   const { name, charLimit, mediaSupport, accountTypes } = capability
@@ -168,7 +184,14 @@ export function validateDestinationContent(content: DestinationContent, parseXTe
   if (!(accountTypes as readonly string[]).includes(accountType)) {
     if (platform === 'LINKEDIN') return 'LinkedIn Company Page publishing requires approval. Select a personal profile.'
     if (platform === 'FACEBOOK') return 'Publishing requires a connected Facebook Page.'
+    if (platform === 'WORDPRESS') return 'Reconnect this WordPress site before publishing.'
     return `Publishing to this type of ${name} account is unavailable.`
+  }
+  // Articles are validated on their own fields; the social text/media rules do
+  // not apply and must never send an article to a short-form destination.
+  if (platform === 'WORDPRESS') {
+    const normalized = normalizeArticle(article)
+    return normalized.ok ? null : normalized.error
   }
   if (!text.trim() && mediaUrls.length === 0) return `${name} requires text or an image.`
 

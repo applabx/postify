@@ -83,6 +83,7 @@ enum Platform {
   PINTEREST
   TUMBLR
   TELEGRAM
+  WORDPRESS
 }
 
 enum AccountType {
@@ -151,8 +152,19 @@ model PostTarget {
   // Per-destination content override; falls back to Post.text when null.
   content         String?
   externalPostId  String?       // ID returned by the platform after posting
+  // Canonical provider URL when the platform returns one (WordPress permalink).
+  externalUrl     String?
   errorMessage    String?
   publishedAt     DateTime?
+
+  // WordPress/article destinations: the article body lives in `content` above.
+  articleTitle      String?
+  articleExcerpt    String?
+  articleSlug       String?
+  articleStatus     String?     // "publish" | "draft"
+  articleCategories Int[]  @default([])
+  articleTags       Int[]  @default([])
+  featuredImageUrl  String?
 
   @@unique([postId, socialAccountId])
 }
