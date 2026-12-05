@@ -12,7 +12,7 @@ import {
   postToInstagram,
 } from '@/lib/oauth/meta'
 import { postTweet, postToBluesky, postToPinterest, postToTumblr, uploadBlueskyBlob } from "@/lib/oauth/platforms"
-import { getManagedImageSize, validateManagedImages } from '@/lib/managed-media'
+import { getManagedImageSize, validateManagedImages, validateManagedMedia } from '@/lib/managed-media'
 import { downloadManagedImage } from '@/lib/media-download'
 import { getPublishAccount, ReauthRequiredError } from '@/lib/token-refresh'
 import { effectiveDestinationText, PLATFORMS } from '@/lib/platforms'
@@ -142,7 +142,7 @@ async function publishToTarget(
 ): Promise<string> {
   const acc = target.socialAccount
 
-  const mediaError = validateManagedImages(mediaUrls, mediaScope)
+  const mediaError = validateManagedMedia(mediaUrls, mediaTypes, mediaScope)
   if (mediaError) throw new Error(mediaError)
 
   const capabilityError = validateServerDestinationContent({

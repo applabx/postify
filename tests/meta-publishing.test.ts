@@ -397,3 +397,83 @@ test('P0 capability gate: X attachments and LinkedIn multi-image are rejected be
     await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
   }
 })
+
+test('Facebook Page: managed video posts to /{pageId}/videos with caption', { skip }, async () => {
+  const { prisma } = await import('../lib/prisma')
+  const { encryptSecret } = await import('../lib/secrets')
+  const { http } = await import('../lib/oauth/http')
+  const { publishPost } = await import('../lib/publisher')
+
+  const calls: Array<{ url: string; data: any }> = []
+  const original = http.defaults.adapter
+  http.defaults.adapter = (async (config: any) => {
+    calls.push({ url: String(config.url), data: typeof config.data === 'string' ? JSON.parse(config.data) : config.data })
+    return { data: { id: 'fb-video-1' }, status: 200, headers: {}, config }
+  }) as any
+
+  const user = await prisma.user.create({ data: { email: `fbvid-${Date.now()}@test.invalid` } })
+  try {
+    const acc = await prisma.socialAccount.create({
+      data: {
+        userId: user.id, platform: 'FACEBOOK', accountType: 'PAGE', externalId: 'page-vid',
+        name: 'Page', accessToken: encryptSecret('t'), pageToken: encryptSecret('p'), pageId: 'page-vid',
+      },
+    })
+    const videoUrl = `https://res.cloudinary.com/demo/video/upload/v1/postify/${user.id}/clip.mp4`
+    const post = await prisma.post.create({
+      data: {
+        userId: user.id, text: 'video caption', mediaUrls: [videoUrl], mediaTypes: ['video'],
+        status: 'PUBLISHING', targets: { create: [{ socialAccountId: acc.id }] },
+      },
+    })
+    await publishPost(post.id, { mediaCloudName: 'demo' })
+    const t = await prisma.postTarget.findFirst({ where: { postId: post.id } })
+    assert.equal(t?.status, 'SUCCESS', `rejected: ${t?.errorMessage}`)
+    assert.equal(calls[0].url, `${GRAPH}/page-vid/videos`)
+    assert.equal(calls[0].data.file_url, videoUrl)
+    assert.equal(calls[0].data.description, 'video caption')
+    assert.equal(t?.externalPostId, 'fb-video-1')
+  } finally {
+    http.defaults.adapter = original
+    await prisma.post.deleteMany({ where: { userId: user.id } })
+    await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
+  }
+})
+
+test('Facebook Page: multiple videos are rejected before any provider call', { skip }, async () => {
+  const { prisma } = await import('../lib/prisma')
+  const { encryptSecret } = await import('../lib/secrets')
+  const { http } = await import('../lib/oauth/http')
+  const { publishPost } = await import('../lib/publisher')
+
+  let calls = 0
+  const original = http.defaults.adapter
+  http.defaults.adapter = (async () => { calls++; throw new Error('must not call provider') }) as any
+
+  const user = await prisma.user.create({ data: { email: `fbvid2-${Date.now()}@test.invalid` } })
+  try {
+    const acc = await prisma.socialAccount.create({
+      data: {
+        userId: user.id, platform: 'FACEBOOK', accountType: 'PAGE', externalId: 'page-v2',
+        name: 'Page', accessToken: encryptSecret('t'), pageToken: encryptSecret('p'), pageId: 'page-v2',
+      },
+    })
+    const base = `https://res.cloudinary.com/demo/video/upload/v1/postify/${user.id}`
+    const post = await prisma.post.create({
+      data: {
+        userId: user.id, text: 'two videos', mediaUrls: [`${base}/a.mp4`, `${base}/b.mp4`],
+        mediaTypes: ['video', 'video'], status: 'PUBLISHING',
+        targets: { create: [{ socialAccountId: acc.id }] },
+      },
+    })
+    await publishPost(post.id, { mediaCloudName: 'demo' })
+    assert.equal(calls, 0)
+    const t = await prisma.postTarget.findFirst({ where: { postId: post.id } })
+    assert.equal(t?.status, 'FAILED')
+    assert.match(String(t?.errorMessage), /single video/i)
+  } finally {
+    http.defaults.adapter = original
+    await prisma.post.deleteMany({ where: { userId: user.id } })
+    await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
+  }
+})
