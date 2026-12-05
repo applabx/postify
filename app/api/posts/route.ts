@@ -5,7 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { publishPost } from '@/lib/publisher'
 import { z } from 'zod'
 import { rateLimitAsync, rateLimitKey, RATE_LIMITS } from '@/lib/rate-limit'
-import { getManagedImageSize, validateManagedImages } from '@/lib/managed-media'
+import { getManagedImageSize, validateManagedMedia } from '@/lib/managed-media'
 import { formatValidationError } from '@/lib/validation-error'
 import { safeError } from '@/lib/safe-error'
 import { detectMediaType, effectiveDestinationText } from '@/lib/platforms'
@@ -106,7 +106,8 @@ export async function POST(req: NextRequest) {
     throw error
   }
 
-  const mediaError = validateManagedImages(mediaUrls, { ownerId: session.user.id })
+  const mediaTypes = mediaUrls.map(detectMediaType)
+  const mediaError = validateManagedMedia(mediaUrls, mediaTypes, { ownerId: session.user.id })
   if (mediaError) return NextResponse.json({ error: mediaError }, { status: 400 })
 
   // Validate schedule is in the future
@@ -133,7 +134,6 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const mediaTypes = mediaUrls.map(detectMediaType)
   if (!isDraft) {
     for (const account of accounts) {
       const error = validateServerDestinationContent({

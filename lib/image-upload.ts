@@ -1,4 +1,16 @@
-export const MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024
+import { MAX_IMAGE_UPLOAD_BYTES, MAX_VIDEO_UPLOAD_BYTES } from './upload-limits'
+
+export { MAX_IMAGE_UPLOAD_BYTES, MAX_VIDEO_UPLOAD_BYTES }
+
+/** ISO base media file format (mp4 / quicktime) via the `ftyp` box. */
+export function detectVideoMime(bytes: Uint8Array): string | null {
+  const header = Buffer.from(bytes.subarray(0, 16))
+  if (header.length < 12 || header.toString('ascii', 4, 8) !== 'ftyp') return null
+  const brand = header.toString('ascii', 8, 12)
+  if (brand === 'qt  ') return 'video/quicktime'
+  if (['isom', 'iso2', 'mp41', 'mp42', 'avc1', 'M4V ', 'dash'].includes(brand)) return 'video/mp4'
+  return null
+}
 
 export function detectImageMime(bytes: Uint8Array): string | null {
   const header = Buffer.from(bytes.subarray(0, 12))
@@ -14,8 +26,10 @@ export function detectImageMime(bytes: Uint8Array): string | null {
 
 export class UploadTooLargeError extends Error {}
 
-export async function readUploadForm(req: Request): Promise<FormData> {
-  const maxBodyBytes = MAX_IMAGE_UPLOAD_BYTES + 64 * 1024
+export async function readUploadForm(
+  req: Request,
+  maxBodyBytes: number = MAX_IMAGE_UPLOAD_BYTES + 64 * 1024
+): Promise<FormData> {
   const length = req.headers.get('content-length')
   if (length && Number(length) > maxBodyBytes) throw new UploadTooLargeError()
   const contentType = req.headers.get('content-type')

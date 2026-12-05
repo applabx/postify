@@ -233,6 +233,18 @@ export async function postToFacebookPage(params: {
   mediaUrls?: string[]
 }, dispatch: DispatchPublication = (send) => send()): Promise<string> {
   const mediaUrls = params.mediaUrls
+  if (mediaUrls?.length === 1 && /\.(mp4|mov|m4v)(\?|$)/i.test(mediaUrls[0])) {
+    // Native Page video: Meta ingests the file from the URL (managed media only).
+    // Facebook Reels are a separate endpoint and are not implemented here.
+    return dispatch(async () => {
+      const res = await http.post(`${META_GRAPH}/${params.pageId}/videos`, {
+        file_url: mediaUrls[0],
+        description: params.message,
+        access_token: params.pageAccessToken,
+      })
+      return res.data.id
+    })
+  }
   if (mediaUrls?.length === 1) {
     // Single photo post
     return dispatch(async () => {

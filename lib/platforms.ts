@@ -20,7 +20,7 @@ export const PLATFORMS = {
     charLimit: 63206,
     supportsMultiAccount: true,
     accountTypes: ['PAGE'],
-    mediaSupport: { image: true, video: false, maxImages: 10, imageFormats: ['jpeg', 'png'], maxImageSizeBytes: MANAGED_IMAGE_MAX_BYTES },
+    mediaSupport: { image: true, video: true, maxImages: 10, imageFormats: ['jpeg', 'png'], maxImageSizeBytes: MANAGED_IMAGE_MAX_BYTES },
     docsUrl: 'https://developers.facebook.com/docs/pages/publishing',
   },
   INSTAGRAM: {
@@ -117,7 +117,7 @@ function mediaFormat(url: string): string {
 }
 
 export function detectMediaType(url: string): 'image' | 'video' {
-  return /^(mp4|mov|avi|webm|mkv|quicktime)$/.test(mediaFormat(url)) ? 'video' : 'image'
+  return /^(mp4|mov|m4v|avi|webm|mkv|quicktime)$/.test(mediaFormat(url)) ? 'video' : 'image'
 }
 
 const blueskySegmenter = new Intl.Segmenter('en', { granularity: 'grapheme' })
@@ -166,7 +166,12 @@ export function validateDestinationContent(content: DestinationContent, parseXTe
   if (mediaTypes?.length && mediaTypes.length !== mediaUrls.length) return 'Attachment types do not match the attachments.'
 
   for (const [index, url] of mediaUrls.entries()) {
-    if ((mediaTypes?.[index] ?? detectMediaType(url)) !== 'image') return `${name} video publishing is not available.`
+    const kind = mediaTypes?.[index] ?? detectMediaType(url)
+    if (kind === 'video') {
+      if (!mediaSupport.video) return `${name} video publishing is not available.`
+      if (mediaUrls.length > 1) return `${name} accepts a single video per post. Remove the extra attachments.`
+      continue
+    }
     const formats: readonly string[] = mediaSupport.imageFormats
     if (!formats.includes(mediaFormat(url))) return `${name} accepts these image formats: ${formats.join(', ').toUpperCase()}.`
     const bytes = mediaSizesBytes?.[index]
