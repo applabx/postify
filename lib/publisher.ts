@@ -13,6 +13,8 @@ import {
 } from '@/lib/oauth/meta'
 import { postTweet, postToBluesky, postToPinterest, postToTumblr, uploadBlueskyBlob } from "@/lib/oauth/platforms"
 import { postToTelegram } from '@/lib/oauth/telegram'
+import { normalizeWordPressSite, publishWordPressArticle, splitBasicCredential } from '@/lib/oauth/wordpress'
+import { normalizeArticle } from '@/lib/wordpress-article'
 import { getManagedImageSize, validateManagedImages, validateManagedMedia } from '@/lib/managed-media'
 import { downloadManagedImage } from '@/lib/media-download'
 import { getPublishAccount, ReauthRequiredError } from '@/lib/token-refresh'
@@ -26,7 +28,20 @@ import { sanitizeForLog } from '@/lib/safe-error'
 import { claimTarget, finalizeTarget, refreshPostOutcome, startTargetDispatch } from '@/lib/target-fencing'
 import type { PostStatus, SocialAccount } from '@prisma/client'
 
-type PostTarget = { id: string; socialAccount: SocialAccount }
+type PostTarget = {
+  id: string
+  content?: string | null
+  articleTitle?: string | null
+  articleExcerpt?: string | null
+  articleSlug?: string | null
+  articleStatus?: string | null
+  articleCategories?: number[]
+  articleTags?: number[]
+  featuredImageUrl?: string | null
+  socialAccount: SocialAccount
+}
+
+type PublishOutcome = { externalId: string; externalUrl?: string }
 type Dispatch = (send: () => Promise<string>) => Promise<string>
 
 class UnknownProviderOutcome extends Error {}
@@ -76,6 +91,7 @@ export async function publishPost(
       if (!attemptId) return
 
       let externalId: string
+      let externalUrl: string | undefined
       let platform = 'unknown'
       try {
         const account = await getPublishAccount(target.socialAccountId, post.userId, process.env.PUBLISH_DRY_RUN !== 'true')
@@ -87,9 +103,22 @@ export async function publishPost(
           return providerDispatch(send)
         }
         const targetText = effectiveDestinationText(post.text, target.content)
-        externalId = await publishToTarget(
-          targetText, post.mediaUrls, post.mediaTypes, { id: target.id, socialAccount: account }, dispatch, mediaScope,
+        const outcome = await publishToTarget(
+          targetText, post.mediaUrls, post.mediaTypes, {
+            id: target.id,
+            content: target.content,
+            articleTitle: target.articleTitle,
+            articleExcerpt: target.articleExcerpt,
+            articleSlug: target.articleSlug,
+            articleStatus: target.articleStatus,
+            articleCategories: target.articleCategories,
+            articleTags: target.articleTags,
+            featuredImageUrl: target.featuredImageUrl,
+            socialAccount: account,
+          }, dispatch, mediaScope,
         )
+        externalId = outcome.externalId
+        externalUrl = outcome.externalUrl
       } catch (error) {
         const uncertain = error instanceof UnknownProviderOutcome
         const graphCode = (error as { response?: { data?: { error?: { code?: number } } } })?.response?.data?.error?.code
@@ -109,7 +138,7 @@ export async function publishPost(
 
       // A database failure here must leave the dispatch fence intact. The
       // provider has accepted the post and the target must never be replayed.
-      if (await finalizeTarget(target.id, attemptId, { status: 'SUCCESS', externalPostId: externalId })) {
+      if (await finalizeTarget(target.id, attemptId, { status: 'SUCCESS', externalPostId: externalId, externalUrl })) {
         publishTargets.inc({ platform, result: 'success' })
       }
     }))
@@ -140,7 +169,7 @@ async function publishToTarget(
   target: PostTarget,
   dispatch: Dispatch,
   mediaScope: Parameters<typeof validateManagedImages>[1],
-): Promise<string> {
+): Promise<PublishOutcome> {
   const acc = target.socialAccount
 
   const mediaError = validateManagedMedia(mediaUrls, mediaTypes, mediaScope)
@@ -153,6 +182,18 @@ async function publishToTarget(
     mediaUrls,
     mediaTypes,
     mediaSizesBytes: mediaUrls.map(getManagedImageSize),
+    ...(acc.platform === 'WORDPRESS' && {
+      article: {
+        title: target.articleTitle ?? '',
+        content: target.content ?? '',
+        excerpt: target.articleExcerpt ?? '',
+        slug: target.articleSlug ?? '',
+        categories: target.articleCategories ?? [],
+        tags: target.articleTags ?? [],
+        featuredImageUrl: target.featuredImageUrl ?? undefined,
+        status: target.articleStatus === 'draft' ? 'draft' : 'publish',
+      },
+    }),
   })
   if (capabilityError) throw new Error(capabilityError)
 
@@ -166,7 +207,8 @@ async function publishToTarget(
     if (delayMs > 0) {
       await new Promise((r) => setTimeout(r, delayMs))
     }
-    return dispatch(async () => `dry-run:${acc.platform}:${target.id}:${Date.now()}`)
+    const dryRunId = await dispatch(async () => `dry-run:${acc.platform}:${target.id}:${Date.now()}`)
+    return { externalId: dryRunId }
   }
 
   const accessToken = decryptSecret(acc.accessToken)
@@ -186,32 +228,36 @@ async function publishToTarget(
         await uploadLinkedInImage(accessToken, upload.uploadUrl, new Uint8Array(buffer), mimeType)
         imageUrn = upload.imageUrn
       }
-      return dispatch(() => postToLinkedInMember({ accessToken, authorUrn, text, imageUrn }))
+      return { externalId: await dispatch(() => postToLinkedInMember({ accessToken, authorUrn, text, imageUrn })) }
     }
 
     case 'FACEBOOK':
-      return postToFacebookPage({
-        pageId: acc.externalId,
-        pageAccessToken: pageToken || accessToken,
-        message: text,
-        mediaUrls,
-      }, dispatch)
+      return {
+        externalId: await postToFacebookPage({
+          pageId: acc.externalId,
+          pageAccessToken: pageToken || accessToken,
+          message: text,
+          mediaUrls,
+        }, dispatch),
+      }
 
     case 'INSTAGRAM':
       if (!mediaUrls.length) {
         throw new Error('Instagram requires at least one image')
       }
-      return postToInstagram({
-        igAccountId: acc.externalId,
-        pageAccessToken: pageToken || accessToken,
-        caption: text,
-        mediaUrl: mediaUrls[0],
-        mediaUrls,
-        mediaType: 'IMAGE',
-      }, dispatch)
+      return {
+        externalId: await postToInstagram({
+          igAccountId: acc.externalId,
+          pageAccessToken: pageToken || accessToken,
+          caption: text,
+          mediaUrl: mediaUrls[0],
+          mediaUrls,
+          mediaType: 'IMAGE',
+        }, dispatch),
+      }
 
     case 'TWITTER':
-      return dispatch(() => postTweet({ accessToken, text }))
+      return { externalId: await dispatch(() => postTweet({ accessToken, text })) }
 
     case 'BLUESKY': {
       let imageBlobs: Array<{ blob: any; alt: string }> | undefined
@@ -230,42 +276,83 @@ async function publishToTarget(
           })
         )
       }
-      return dispatch(() => postToBluesky({
-        did: acc.externalId,
-        accessJwt: accessToken,
-        text,
-        imageBlobs,
-      }))
+      return {
+        externalId: await dispatch(() => postToBluesky({
+          did: acc.externalId,
+          accessJwt: accessToken,
+          text,
+          imageBlobs,
+        })),
+      }
     }
 
     case 'PINTEREST':
       if (!mediaUrls.length) throw new Error('Pinterest requires an image')
-      return dispatch(() => postToPinterest({
-        accessToken,
-        boardId: acc.pageId || acc.externalId,
-        title: text.substring(0, 100),
-        description: text,
-        mediaUrl: mediaUrls[0],
-      }))
+      return {
+        externalId: await dispatch(() => postToPinterest({
+          accessToken,
+          boardId: acc.pageId || acc.externalId,
+          title: text.substring(0, 100),
+          description: text,
+          mediaUrl: mediaUrls[0],
+        })),
+      }
 
     case 'TUMBLR':
-      return dispatch(() => postToTumblr({
-        accessToken,
-        accessTokenSecret: refreshToken!,
-        blogIdentifier: acc.handle || acc.externalId,
-        content: text,
-        mediaUrls,
-      }))
+      return {
+        externalId: await dispatch(() => postToTumblr({
+          accessToken,
+          accessTokenSecret: refreshToken!,
+          blogIdentifier: acc.handle || acc.externalId,
+          content: text,
+          mediaUrls,
+        })),
+      }
 
     case 'TELEGRAM':
       // Bot tokens do not expire; the channel id is stored in externalId.
-      return dispatch(() => postToTelegram({
-        botToken: accessToken,
-        chatId: acc.externalId,
-        text,
-        mediaUrls,
-        mediaTypes,
-      }))
+      return {
+        externalId: await dispatch(() => postToTelegram({
+          botToken: accessToken,
+          chatId: acc.externalId,
+          text,
+          mediaUrls,
+          mediaTypes,
+        })),
+      }
+
+    case 'WORDPRESS': {
+      const site = normalizeWordPressSite(acc.externalId)
+      const credential = splitBasicCredential(accessToken)
+      if (!site || !credential) throw new Error('WordPress credentials are invalid — reconnect the site.')
+
+      const article = normalizeArticle({
+        title: target.articleTitle ?? '',
+        content: target.content ?? '',
+        excerpt: target.articleExcerpt ?? '',
+        slug: target.articleSlug ?? '',
+        categories: target.articleCategories ?? [],
+        tags: target.articleTags ?? [],
+        featuredImageUrl: target.featuredImageUrl ?? undefined,
+        status: target.articleStatus === 'draft' ? 'draft' : 'publish',
+      })
+      if (!article.ok) throw new Error(article.error)
+
+      let createdUrl: string | undefined
+      const externalId = await dispatch(async () => {
+        const created = await publishWordPressArticle({
+          site,
+          credential,
+          article: article.article,
+          targetId: target.id,
+          scope: mediaScope,
+        })
+        // Drafts have no public permalink, so never advertise one.
+        createdUrl = created.status === 'draft' ? undefined : created.url ?? undefined
+        return created.id
+      })
+      return { externalId, externalUrl: createdUrl }
+    }
 
     default:
       throw new Error(`Unsupported platform: ${acc.platform}`)

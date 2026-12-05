@@ -12,6 +12,7 @@ interface ScheduledPost {
   targets: Array<{
     id: string
     status: string
+    articleTitle?: string | null
     socialAccount: {
       id: string
       platform: string
@@ -177,7 +178,7 @@ function PostCard({ post, onCancel, cancelling }: {
 
       {/* Post text preview */}
       <div style={{ ...s.textPreview, WebkitLineClamp: expanded ? undefined : 2 }}>
-        {post.text}
+        {post.text?.trim() || post.targets.find(target => target.articleTitle)?.articleTitle || '(no caption)'}
       </div>
 
       {/* Media thumbnails */}

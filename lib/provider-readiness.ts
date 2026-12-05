@@ -4,6 +4,7 @@ import { http } from './oauth/http'
 import { getLinkedInMemberUrn, linkedInApiVersion } from './oauth/linkedin'
 import { getFacebookPages, getInstagramAccount, getMetaEffectiveExpiry, getMetaTokenInfo, META_GRAPH_VERSION, type MetaTokenInfo } from './oauth/meta'
 import { inspectTelegramChannel } from './oauth/telegram'
+import { inspectWordPressSite, splitBasicCredential } from './oauth/wordpress'
 
 const META_PUBLISH_SCOPES = ['pages_manage_posts', 'pages_show_list', 'instagram_content_publish'] as const
 const bearer = (token: string) => ({
@@ -71,6 +72,24 @@ export async function inspectProviderAccount(account: SocialAccount) {
         pageTasks: page?.tasks?.filter((task: unknown) => typeof task === 'string') ?? null,
         instagramLinked: linked,
         publishAccess: 'unverified',
+      }
+    }
+    case 'WORDPRESS': {
+      const credential = splitBasicCredential(token)
+      if (!credential) throw new Error('WordPress credentials are invalid — reconnect the site.')
+      const identity = await inspectWordPressSite({
+        siteUrl: account.externalId,
+        username: credential.username,
+        applicationPassword: credential.password,
+      })
+      return {
+        version: 'wp/v2',
+        tokenAccepted: true,
+        identityMatches: true,
+        publishAccess: identity.publishingVerified ? 'verified' : 'unverified',
+        siteName: identity.site.name,
+        userName: identity.user.name,
+        canUpload: identity.canUpload,
       }
     }
     case 'TELEGRAM': {

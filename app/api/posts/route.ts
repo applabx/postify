@@ -10,6 +10,8 @@ import { formatValidationError } from '@/lib/validation-error'
 import { safeError } from '@/lib/safe-error'
 import { detectMediaType, effectiveDestinationText } from '@/lib/platforms'
 import { validateServerDestinationContent } from '@/lib/platform-validation'
+import { ArticleMapSchema } from '@/lib/article-schema'
+import { normalizeArticle, type ArticleFields } from '@/lib/wordpress-article'
 
 const POST_STATUSES = ['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED', 'CANCELLED'] as const
 
@@ -20,6 +22,8 @@ const CreatePostSchema = z.object({
   scheduledAt: z.string().datetime().optional(), // ISO string if scheduling
   // Per-destination overrides: accountId -> text
   overrides: z.record(z.string(), z.string().max(63206)).optional(),
+  // WordPress article fields per destination account.
+  articles: ArticleMapSchema,
   // Drafts are stored but never published or scheduled.
   isDraft: z.boolean().optional(),
   // Durable owner-scoped idempotency key: repeated submits of the same click
@@ -67,12 +71,25 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: formatValidationError(details), details }, { status: 400 })
   }
 
-  const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, isDraft, submissionKey } = parsed.data
+  const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, articles, isDraft, submissionKey } = parsed.data
 
   if ((!isDraft && targetAccountIds.length === 0) || new Set(targetAccountIds).size !== targetAccountIds.length) {
     return NextResponse.json({ error: 'Select valid, distinct destinations.' }, { status: 400 })
   }
   if (isDraft && scheduledAt) return NextResponse.json({ error: 'A draft cannot be scheduled during creation.' }, { status: 400 })
+
+  // WordPress articles are validated on their own fields, normalized for
+  // storage and hashed into the submission so retries stay idempotent.
+  const articleByAccount = new Map<string, ArticleFields>()
+  for (const accountId of targetAccountIds) {
+    const input = articles?.[accountId]
+    if (!input) continue
+    const normalized = normalizeArticle(input)
+    if (!normalized.ok) {
+      return NextResponse.json({ error: normalized.error, accountId }, { status: 400 })
+    }
+    articleByAccount.set(accountId, normalized.article)
+  }
 
   const submission = {
     userId: session.user.id,
@@ -82,10 +99,15 @@ export async function POST(req: NextRequest) {
     mediaTypes: mediaUrls.map(detectMediaType),
     status: isDraft ? 'DRAFT' as const : scheduledAt ? 'SCHEDULED' as const : 'PUBLISHING' as const,
     scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
-    targets: targetAccountIds.map((accountId) => ({
-      socialAccountId: accountId,
-      content: overrides?.[accountId]?.trim() ? overrides[accountId] : null,
-    })),
+    targets: targetAccountIds.map((accountId) => {
+      const article = articleByAccount.get(accountId) ?? null
+      return {
+        socialAccountId: accountId,
+        ...(article ? { article, content: article.content } : {
+          content: overrides?.[accountId]?.trim() ? overrides[accountId] : null,
+        }),
+      }
+    }),
   }
   const { createPostIdempotent, findPostSubmission, SubmissionConflictError, SubmissionKeyRequiredError } =
     await import('@/lib/post-idempotency')
@@ -136,6 +158,16 @@ export async function POST(req: NextRequest) {
 
   if (!isDraft) {
     for (const account of accounts) {
+      const article = articleByAccount.get(account.id)
+      if (account.platform === 'WORDPRESS') {
+        if (!article) {
+          return NextResponse.json({ error: 'Add an article title and content for this WordPress site.', accountId: account.id }, { status: 400 })
+        }
+        if (article.featuredImageUrl) {
+          const imageError = validateManagedMedia([article.featuredImageUrl], ['image'], { ownerId: session.user.id })
+          if (imageError) return NextResponse.json({ error: imageError, accountId: account.id }, { status: 400 })
+        }
+      }
       const error = validateServerDestinationContent({
         platform: account.platform,
         accountType: account.accountType,
@@ -143,6 +175,7 @@ export async function POST(req: NextRequest) {
         mediaUrls,
         mediaTypes,
         mediaSizesBytes: mediaUrls.map(getManagedImageSize),
+        ...(article && { article }),
       })
       if (error) return NextResponse.json({ error, accountId: account.id }, { status: 400 })
     }

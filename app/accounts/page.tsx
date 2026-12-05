@@ -25,6 +25,7 @@ const CONNECT_PATHS: Record<string, string> = {
   PINTEREST: '/api/oauth/pinterest/start',
   TUMBLR: '/api/oauth/tumblr/start',
   TELEGRAM: '/accounts/connect/telegram',
+  WORDPRESS: '/accounts/connect/wordpress',
 }
 
 export default function AccountsPage() {
@@ -80,7 +81,7 @@ function AccountsContent() {
       if (success === 'linkedin_personal') {
         showToast('✓ LinkedIn personal account connected. Page connection requires additional LinkedIn org permissions.')
       } else {
-        const names: Record<string, string> = { linkedin: 'LinkedIn', meta: 'Meta (Facebook/Instagram/Threads)', twitter: 'X (Twitter)', bluesky: 'Bluesky', pinterest: 'Pinterest', tumblr: 'Tumblr', telegram: 'Telegram channel' }
+        const names: Record<string, string> = { linkedin: 'LinkedIn', meta: 'Meta (Facebook/Instagram/Threads)', twitter: 'X (Twitter)', bluesky: 'Bluesky', pinterest: 'Pinterest', tumblr: 'Tumblr', telegram: 'Telegram channel', wordpress: 'WordPress site' }
         showToast(`✓ ${names[success] || success} connected successfully`)
       }
     }
@@ -106,6 +107,7 @@ function AccountsContent() {
         tumblr_failed: 'Tumblr connection failed. Please try again.',
         bluesky_failed: 'Bluesky connection failed. Check your handle and app password.',
         telegram_failed: 'Telegram connection failed. Check the bot token and channel permissions.',
+        wordpress_failed: 'WordPress connection failed. Check the site URL and Application Password.',
       }
       showToast(msgs[error] || `Connection failed: ${error}`, true)
     }
@@ -147,7 +149,7 @@ function AccountsContent() {
     setTimeout(() => setToast(''), 4000)
   }
 
-  const platformOrder = ['LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'THREADS', 'TWITTER', 'BLUESKY', 'TELEGRAM', 'PINTEREST', 'TUMBLR']
+  const platformOrder = ['LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'THREADS', 'TWITTER', 'BLUESKY', 'TELEGRAM', 'WORDPRESS', 'PINTEREST', 'TUMBLR']
 
   return (
     <div style={s.page}>
@@ -254,7 +256,7 @@ function AccountsContent() {
                   style={s.connectBtn}
                   onClick={() => {
                     // Token-based platforms go to a form; the rest trigger an OAuth redirect
-                    if (platformId === 'BLUESKY' || platformId === 'TELEGRAM') router.push(connectPath)
+                    if (platformId === 'BLUESKY' || platformId === 'TELEGRAM' || platformId === 'WORDPRESS') router.push(connectPath)
                     else window.location.href = connectPath
                   }}
                 >

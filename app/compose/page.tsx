@@ -10,6 +10,23 @@ import { formatMiB, MAX_IMAGE_UPLOAD_BYTES, MAX_VIDEO_UPLOAD_BYTES } from '@/lib
 
 type MediaKind = 'image' | 'video'
 
+type WordPressArticleState = {
+  title: string
+  content: string
+  excerpt: string
+  slug: string
+  categories: number[]
+  tags: number[]
+  featuredImageUrl: string
+  status: 'publish' | 'draft'
+}
+
+function emptyArticle(): WordPressArticleState {
+  return { title: '', content: '', excerpt: '', slug: '', categories: [], tags: [], featuredImageUrl: '', status: 'publish' }
+}
+
+type WordPressTerm = { id: number; name: string; slug: string; count: number }
+
 const MAX_MEDIA_ATTACHMENTS = 4
 
 function mediaKindOf(url: string): MediaKind {
@@ -46,10 +63,11 @@ function getReadinessIssues(params: {
   mediaUrls: string[]
   text: string
   overrides: Record<string, string>
+  articles: Record<string, WordPressArticleState>
   parseXText?: XTextParser
   xValidationFailed: boolean
 }): string[] {
-  const { accounts, selectedAccountIds, mediaUrls, text, overrides, parseXText, xValidationFailed } = params
+  const { accounts, selectedAccountIds, mediaUrls, text, overrides, articles, parseXText, xValidationFailed } = params
   const issues: string[] = []
   for (const account of Object.values(accounts).flat()) {
     if (!selectedAccountIds.has(account.id)) continue
@@ -63,6 +81,7 @@ function getReadinessIssues(params: {
       accountType: account.accountType,
       text: effectiveDestinationText(text, overrides[account.id]),
       mediaUrls,
+      ...(account.platform === 'WORDPRESS' && { article: articles[account.id] }),
     }, parseXText)
     if (error) issues.push(`${account.name}: ${error}`)
   }
@@ -87,10 +106,12 @@ export default function ComposePage() {
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const uploading = uploadProgress !== null
   const [overrides, setOverrides] = useState<Record<string, string>>({})
+  const [articles, setArticles] = useState<Record<string, WordPressArticleState>>({})
+  const [featuredUploads, setFeaturedUploads] = useState<Record<string, number | null>>({})
   const [draftId, setDraftId] = useState<string | null>(null)
   const [draftUpdatedAt, setDraftUpdatedAt] = useState<string | null>(null)
   const [autosave, setAutosave] = useState<'idle' | 'saving' | 'saved'>('idle')
-  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; targetAccountIds: string[] } | null>(null)
+  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; articles?: Record<string, WordPressArticleState>; targetAccountIds: string[] } | null>(null)
   const [draftBusy, setDraftBusy] = useState(false)
   // One stable key per submit intent: repeat clicks cannot create duplicates.
   const [submissionKey, setSubmissionKey] = useState(() => (globalThis.crypto?.randomUUID?.() ?? String(Date.now())))
@@ -108,7 +129,7 @@ export default function ComposePage() {
     return () => { cancelled = true }
   }, [xSelected, parseXText])
 
-  const readinessIssues = getReadinessIssues({ accounts, selectedAccountIds, mediaUrls, text, overrides, parseXText, xValidationFailed: !parseXText && xValidationFailed })
+  const readinessIssues = getReadinessIssues({ accounts, selectedAccountIds, mediaUrls, text, overrides, articles, parseXText, xValidationFailed: !parseXText && xValidationFailed })
   const publishBlocked = readinessIssues.length > 0
 
   // Redirect if not logged in
@@ -132,11 +153,27 @@ export default function ComposePage() {
           setMediaUrls(post.mediaUrls || [])
           setSelectedAccountIds(new Set(post.targets.map((t: any) => t.socialAccountId ?? t.socialAccount?.id)))
           const ov: Record<string, string> = {}
+          const arts: Record<string, WordPressArticleState> = {}
           for (const t of post.targets) {
             const id = t.socialAccountId ?? t.socialAccount?.id
-            if (id && t.content) ov[id] = t.content
+            if (!id) continue
+            if (t.socialAccount?.platform === 'WORDPRESS') {
+              arts[id] = {
+                title: t.articleTitle ?? '',
+                content: t.content ?? '',
+                excerpt: t.articleExcerpt ?? '',
+                slug: t.articleSlug ?? '',
+                categories: t.articleCategories ?? [],
+                tags: t.articleTags ?? [],
+                featuredImageUrl: t.featuredImageUrl ?? '',
+                status: t.articleStatus === 'draft' ? 'draft' : 'publish',
+              }
+            } else if (t.content) {
+              ov[id] = t.content
+            }
           }
           setOverrides(ov)
+          setArticles(arts)
           if (!isDuplicate) { setDraftId(post.id); setDraftUpdatedAt(post.updatedAt) }
           if (post.scheduledAt) {
             setScheduledAt(dayKeyInZone(post.scheduledAt))
@@ -157,6 +194,7 @@ export default function ComposePage() {
             text: saved.text,
             mediaUrls: saved.mediaUrls || [],
             overrides: saved.overrides || {},
+            articles: saved.articles || {},
             targetAccountIds: saved.targetAccountIds || [],
           })
         }
@@ -170,12 +208,12 @@ export default function ComposePage() {
     const timer = setTimeout(() => {
       try {
         setAutosave('saving')
-        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
+        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, articles, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
         setAutosave('saved')
       } catch { /* storage full/blocked */ }
     }, 700)
     return () => clearTimeout(timer)
-  }, [text, mediaUrls, overrides, selectedAccountIds, session?.user?.id])
+  }, [text, mediaUrls, overrides, articles, selectedAccountIds, session?.user?.id])
 
   // Load connected accounts
   useEffect(() => {
@@ -204,6 +242,20 @@ export default function ComposePage() {
     setScheduledTime(hhmm)
   }, [])
 
+  useEffect(() => {
+    const wordpressSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'WORDPRESS')
+    if (!wordpressSelected.length) return
+    setArticles(prev => {
+      let changed = false
+      const next = { ...prev }
+      for (const account of wordpressSelected) {
+        if (!next[account.id]) { next[account.id] = emptyArticle(); changed = true }
+      }
+      return changed ? next : prev
+    })
+  }, [selectedAccountIds, accounts])
+
   const toggleAccount = (id: string) => {
     setSelectedAccountIds(prev => {
       const next = new Set(prev)
@@ -226,8 +278,16 @@ export default function ComposePage() {
 
   const handleSaveDraft = async () => {
     if (uploadPending.current || publishing || draftBusy) return
-    if (!text.trim() && !mediaUrls.length && !Object.values(overrides).some(value => value.trim())) {
-      setResult({ type: 'error', msg: 'Add text, an image or a video before saving a draft.' })
+    const wordpressSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'WORDPRESS')
+    const articlePayload: Record<string, WordPressArticleState> = {}
+    for (const account of wordpressSelected) {
+      const article = articles[account.id]
+      if (article) articlePayload[account.id] = article
+    }
+    if (!text.trim() && !mediaUrls.length && !Object.values(overrides).some(value => value.trim()) &&
+        !Object.values(articlePayload).some(article => article.content.trim())) {
+      setResult({ type: 'error', msg: 'Add text, an image, a video or an article before saving a draft.' })
       return
     }
     setDraftBusy(true)
@@ -237,6 +297,7 @@ export default function ComposePage() {
         mediaUrls,
         targetAccountIds: [...selectedAccountIds],
         overrides,
+        ...(Object.keys(articlePayload).length > 0 && { articles: articlePayload }),
         isDraft: true,
       }
       const res = draftId
@@ -259,7 +320,17 @@ export default function ComposePage() {
 
   const handlePublish = async (schedule = false) => {
     if (uploadPending.current || publishing || draftBusy) return
-    if (!text.trim()) { setResult({ type: 'error', msg: 'Please write something first.' }); return }
+    const wordpressSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'WORDPRESS')
+    const articlePayload: Record<string, WordPressArticleState> = {}
+    for (const account of wordpressSelected) {
+      const article = articles[account.id]
+      if (article) articlePayload[account.id] = article
+    }
+    if (!text.trim() && !Object.values(articlePayload).some(article => article.content.trim())) {
+      setResult({ type: 'error', msg: 'Write a caption or add article content first.' })
+      return
+    }
     if (totalSelected === 0) { setResult({ type: 'error', msg: 'Select at least one account.' }); return }
 
     if (publishBlocked) {
@@ -281,6 +352,7 @@ export default function ComposePage() {
       targetAccountIds: [...selectedAccountIds],
       submissionKey,
       ...(Object.keys(cleanedOverrides).length > 0 && { overrides: cleanedOverrides }),
+      ...(Object.keys(articlePayload).length > 0 && { articles: articlePayload }),
     }
 
     if (schedule) {
@@ -381,11 +453,56 @@ export default function ComposePage() {
     }
   }
 
+  const uploadFeaturedImage = (accountId: string, file: File) => {
+    if (!file.type.startsWith('image/')) {
+      setResult({ type: 'error', msg: 'Choose a JPG, PNG, GIF or WebP image for the featured image.' })
+      return
+    }
+    if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
+      setResult({ type: 'error', msg: `That featured image is ${formatMiB(file.size)}. Images are limited to ${formatMiB(MAX_IMAGE_UPLOAD_BYTES)}.` })
+      return
+    }
+    if (featuredUploads[accountId] !== undefined && featuredUploads[accountId] !== null) return
+    setFeaturedUploads(prev => ({ ...prev, [accountId]: 0 }))
+    const formData = new FormData()
+    formData.append('file', file)
+    const request = new XMLHttpRequest()
+    request.open('POST', '/api/upload')
+    request.timeout = 60_000
+    request.responseType = 'json'
+    request.upload.onprogress = event => {
+      if (event.lengthComputable) setFeaturedUploads(prev => ({ ...prev, [accountId]: Math.round(event.loaded / event.total * 100) }))
+    }
+    const finish = () => setFeaturedUploads(prev => ({ ...prev, [accountId]: null }))
+    request.onload = () => {
+      if (request.status >= 200 && request.status < 300 && typeof request.response?.url === 'string') {
+        const url = request.response.url as string
+        setArticles(prev => ({
+          ...prev,
+          [accountId]: { ...(prev[accountId] ?? emptyArticle()), featuredImageUrl: url },
+        }))
+      } else {
+        setResult({ type: 'error', msg: request.response?.error || 'Featured image upload failed' })
+      }
+      finish()
+    }
+    request.onerror = () => { setResult({ type: 'error', msg: 'Network error while uploading the featured image' }); finish() }
+    request.ontimeout = () => { setResult({ type: 'error', msg: 'Featured image upload timed out' }); finish() }
+    request.send(formData)
+  }
+
+  const removeFeaturedImage = (accountId: string) => {
+    setArticles(prev => ({ ...prev, [accountId]: { ...(prev[accountId] ?? emptyArticle()), featuredImageUrl: '' } }))
+  }
+
   const platformList = Object.keys(PLATFORMS)
   const selectedAccounts = Object.values(accounts).flat().filter(account => selectedAccountIds.has(account.id))
   const activePlatforms = new Set(selectedAccounts.map(account => account.platform))
   const previewAccount = selectedAccounts.find(account => account.id === previewAccountId) ?? selectedAccounts[0]
   const previewText = effectiveDestinationText(text, previewAccount && overrides[previewAccount.id])
+  const previewArticle = previewAccount?.platform === 'WORDPRESS'
+    ? (articles[previewAccount.id] ?? emptyArticle())
+    : null
 
   if (status === 'loading') return <div style={s.loading}>Loading...</div>
 
@@ -468,14 +585,43 @@ export default function ComposePage() {
           )}
         </div>
 
+        {/* WordPress article fields — only when a WordPress site is selected */}
+        {selectedAccounts.some(account => account.platform === 'WORDPRESS') && (
+          <div style={s.card}>
+            <div style={s.cardLabel}>WordPress articles</div>
+            <div style={{ fontSize: 11, color: '#8888a0', marginBottom: 10 }}>
+              Each site publishes its own article. “Post Content” above stays the social caption and is never sent to WordPress.
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {selectedAccounts.filter(account => account.platform === 'WORDPRESS').map(account => (
+                <ArticleEditor
+                  key={account.id}
+                  account={account}
+                  value={articles[account.id] ?? emptyArticle()}
+                  onChange={patch => setArticles(prev => ({
+                    ...prev,
+                    [account.id]: { ...(prev[account.id] ?? emptyArticle()), ...patch },
+                  }))}
+                  uploadProgress={featuredUploads[account.id] ?? null}
+                  onUploadFeatured={file => uploadFeaturedImage(account.id, file)}
+                  onRemoveFeatured={() => removeFeaturedImage(account.id)}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Per-destination overrides */}
-        {totalSelected > 0 && (
+        {selectedAccounts.some(account => account.platform !== 'WORDPRESS') && (
           <div style={s.card}>
             <div style={s.cardLabel}>Per-destination customization (optional)</div>
             <div style={{ fontSize: 11, color: '#8888a0', marginBottom: 8 }}>
               Shared text is used unless you write something here for a specific account.
             </div>
-            {[...selectedAccountIds].map(accountId => {
+            {[...selectedAccountIds].filter(accountId => {
+              const account = Object.values(accounts).flat().find(candidate => candidate.id === accountId)
+              return account?.platform !== 'WORDPRESS'
+            }).map(accountId => {
               const platform = Object.keys(accounts).find(p => (accounts[p] || []).some((a: any) => a.id === accountId))
               const account = platform ? (accounts[platform] || []).find((a: any) => a.id === accountId) : null
               const limit = platform ? destinationLimit(platform, mediaUrls.length > 0) : undefined
@@ -545,6 +691,7 @@ export default function ComposePage() {
               setMediaUrls(restorable.mediaUrls)
               setSelectedAccountIds(new Set(restorable.targetAccountIds))
               setOverrides(restorable.overrides)
+              setArticles(restorable.articles || {})
               setRestorable(null)
             }}>Restore</button>
             <button style={{ ...s.btn, padding: '4px 10px', fontSize: 12 }} onClick={() => {
@@ -725,11 +872,11 @@ export default function ComposePage() {
           )}
         </div>
 
-        {selectedAccounts.length > 0 && (
+        {selectedAccounts.some(account => account.platform !== 'WORDPRESS') && (
           <div style={s.card}>
             <div style={s.cardLabel}>Destination character limits</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              {selectedAccounts.map(account => {
+              {selectedAccounts.filter(account => account.platform !== 'WORDPRESS').map(account => {
                 const platform = PLATFORMS[account.platform as keyof typeof PLATFORMS]
                 const limit = destinationLimit(account.platform, mediaUrls.length > 0)
                 const count = countDestinationCharacters(account.platform, effectiveDestinationText(text, overrides[account.id]), parseXText)
@@ -761,7 +908,17 @@ export default function ComposePage() {
             {previewAccount ? `Preview · ${previewAccount.name}` : 'Preview'}
           </div>
           <div style={s.preview}>
-            {previewText || <span style={{ color: '#aaaabc', fontStyle: 'italic' }}>Start typing to preview...</span>}
+            {previewArticle
+              ? <>
+                  <div style={{ fontWeight: 600, fontSize: 15, color: '#1a1a2e' }}>{previewArticle.title || 'Untitled article'}</div>
+                  <div style={{ marginTop: 6, color: '#555570', maxHeight: 220, overflow: 'auto', whiteSpace: 'pre-wrap' }}>
+                    {previewArticle.excerpt || previewArticle.content || 'Add the article content for this site.'}
+                  </div>
+                  <div style={{ marginTop: 8, fontSize: 11, color: '#8888a0' }}>
+                    {previewArticle.status === 'draft' ? 'Saved as a WordPress draft (not public)' : 'Published on the WordPress site'}
+                  </div>
+                </>
+              : previewText || <span style={{ color: '#aaaabc', fontStyle: 'italic' }}>Start typing to preview...</span>}
           </div>
           {mediaUrls.length > 0 && (
             <div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: mediaUrls.length === 1 ? '1fr' : 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
@@ -774,6 +931,194 @@ export default function ComposePage() {
           )}
         </div>
 
+      </div>
+    </div>
+  )
+}
+
+
+function ArticleEditor({ account, value, onChange, uploadProgress, onUploadFeatured, onRemoveFeatured }: {
+  account: SocialAccount
+  value: WordPressArticleState
+  onChange: (patch: Partial<WordPressArticleState>) => void
+  uploadProgress: number | null
+  onUploadFeatured: (file: File) => void
+  onRemoveFeatured: () => void
+}) {
+  const [categories, setCategories] = useState<WordPressTerm[] | null>(null)
+  const [tags, setTags] = useState<WordPressTerm[] | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [showTerms, setShowTerms] = useState(false)
+
+  const loadTerms = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const read = async (kind: 'categories' | 'tags') => {
+        const res = await fetch(`/api/accounts/${account.id}/wordpress-terms?type=${kind}`)
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || 'Could not load categories and tags')
+        return (data.terms || []) as WordPressTerm[]
+      }
+      const [nextCategories, nextTags] = await Promise.all([read('categories'), read('tags')])
+      setCategories(nextCategories)
+      setTags(nextTags)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load categories and tags')
+      setCategories([])
+      setTags([])
+    } finally {
+      setLoading(false)
+    }
+  }, [account.id])
+
+  useEffect(() => { void loadTerms() }, [loadTerms])
+
+  const toggleTerm = (kind: 'categories' | 'tags', id: number) => {
+    const list = value[kind]
+    const next = list.includes(id) ? list.filter(item => item !== id) : [...list, id]
+    if (next.length > 20) return
+    onChange({ [kind]: next } as Partial<WordPressArticleState>)
+  }
+
+  return (
+    <div style={{ border: '1px solid rgba(0,0,0,0.09)', borderRadius: 10, padding: 12, background: '#fbfbfd' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+        <span style={{ width: 22, height: 22, borderRadius: 5, background: '#21759b22', color: '#21759b', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, fontWeight: 700 }}>W</span>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: '#1a1a2e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{account.name}</div>
+          {account.handle && <div style={{ fontSize: 11, color: '#888899' }}>@{account.handle}</div>}
+        </div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: '#555570', cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            aria-label="Save as draft"
+            checked={value.status === 'draft'}
+            onChange={e => onChange({ status: e.target.checked ? 'draft' : 'publish' })}
+          />
+          Save as draft
+        </label>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr)', gap: 8 }}>
+        <div>
+          <div style={s.inputLabel}>Article title *</div>
+          <input
+            style={s.input}
+            type="text"
+            aria-label="Article title"
+            placeholder="How to …"
+            maxLength={200}
+            value={value.title}
+            onChange={e => onChange({ title: e.target.value })}
+          />
+          <div style={{ fontSize: 10, color: value.title.length > 200 ? '#d94040' : '#aaaabc', textAlign: 'right' }}>{value.title.length}/200</div>
+        </div>
+        <div>
+          <div style={s.inputLabel}>Slug (optional)</div>
+          <input
+            style={s.input}
+            type="text"
+            aria-label="Article slug"
+            placeholder="my-article-title"
+            maxLength={96}
+            value={value.slug}
+            onChange={e => onChange({ slug: e.target.value })}
+          />
+        </div>
+      </div>
+
+      <div style={{ marginTop: 8 }}>
+        <div style={s.inputLabel}>Article content * <span style={{ color: '#aaaabc' }}>— Markdown-lite or pasted HTML; headings, lists, links, tables and images are preserved</span></div>
+        <textarea
+          aria-label="Article content"
+          style={{ ...s.input, minHeight: 160, lineHeight: 1.6, resize: 'vertical' }}
+          placeholder={'Long-form article…\n\n## Heading\n\nA paragraph with **bold**, *italic* and a [link](https://example.com).\n\n- list item\n- another item'}
+          maxLength={63206}
+          value={value.content}
+          onChange={e => onChange({ content: e.target.value })}
+        />
+      </div>
+
+      <div style={{ marginTop: 8 }}>
+        <div style={s.inputLabel}>Excerpt (optional)</div>
+        <textarea
+          aria-label="Article excerpt"
+          style={{ ...s.input, minHeight: 54, resize: 'vertical' }}
+          maxLength={2000}
+          value={value.excerpt}
+          onChange={e => onChange({ excerpt: e.target.value })}
+        />
+      </div>
+
+      <div style={{ marginTop: 10 }}>
+        <div style={s.inputLabel}>Featured image (optional)</div>
+        {value.featuredImageUrl ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <img src={value.featuredImageUrl} alt="" style={{ width: 96, height: 72, objectFit: 'cover', borderRadius: 6, border: '1px solid rgba(0,0,0,0.08)' }} />
+            <button type="button" style={s.btnLink} onClick={onRemoveFeatured}>Remove image</button>
+          </div>
+        ) : (
+          <label style={{ display: 'inline-block', padding: '7px 10px', border: '1px dashed rgba(0,0,0,0.15)', borderRadius: 7, fontSize: 12, color: '#777790', cursor: 'pointer' }}>
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/gif,image/webp"
+              style={{ display: 'none' }}
+              onChange={e => {
+                const file = e.target.files?.[0]
+                if (file) onUploadFeatured(file)
+                e.target.value = ''
+              }}
+            />
+            {uploadProgress !== null ? `Uploading… ${uploadProgress}%` : 'Upload featured image · max 8 MiB'}
+          </label>
+        )}
+        <div style={{ fontSize: 10, color: '#aaaabc', marginTop: 4 }}>Uploaded into the site media library when the article is published.</div>
+      </div>
+
+      <div style={{ marginTop: 10 }}>
+        <button type="button" style={s.btnLink} onClick={() => setShowTerms(v => !v)} aria-expanded={showTerms}>
+          {showTerms ? 'Hide' : 'Choose'} categories &amp; tags
+          {value.categories.length + value.tags.length > 0 ? ` (${value.categories.length + value.tags.length} selected)` : ''}
+        </button>
+        {showTerms && (
+          <div style={{ marginTop: 8, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8 }}>
+            <div style={{ border: '1px solid rgba(0,0,0,0.08)', borderRadius: 8, padding: 8, background: '#fff' }}>
+              <div style={{ fontSize: 11, fontWeight: 600, color: '#555570', marginBottom: 6 }}>Categories</div>
+              {loading && <div style={{ fontSize: 11, color: '#8888a0' }}>Loading…</div>}
+              {error && (
+                <div style={{ fontSize: 11, color: '#d94040' }}>
+                  {error} <button type="button" style={s.btnLink} onClick={() => void loadTerms()}>Retry</button>
+                </div>
+              )}
+              <div style={{ maxHeight: 150, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 3 }}>
+                {(categories ?? []).map(term => (
+                  <label key={term.id} style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, color: '#33334d' }}>
+                    <input type="checkbox" checked={value.categories.includes(term.id)} onChange={() => toggleTerm('categories', term.id)} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{term.name}</span>
+                    <span style={{ fontSize: 10, color: '#aaaabc' }}>{term.count}</span>
+                  </label>
+                ))}
+                {categories?.length === 0 && !loading && !error && <div style={{ fontSize: 11, color: '#aaaabc' }}>No categories on this site</div>}
+              </div>
+            </div>
+            <div style={{ border: '1px solid rgba(0,0,0,0.08)', borderRadius: 8, padding: 8, background: '#fff' }}>
+              <div style={{ fontSize: 11, fontWeight: 600, color: '#555570', marginBottom: 6 }}>Tags</div>
+              {loading && <div style={{ fontSize: 11, color: '#8888a0' }}>Loading…</div>}
+              <div style={{ maxHeight: 150, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 3 }}>
+                {(tags ?? []).map(term => (
+                  <label key={term.id} style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, color: '#33334d' }}>
+                    <input type="checkbox" checked={value.tags.includes(term.id)} onChange={() => toggleTerm('tags', term.id)} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{term.name}</span>
+                    <span style={{ fontSize: 10, color: '#aaaabc' }}>{term.count}</span>
+                  </label>
+                ))}
+                {tags?.length === 0 && !loading && !error && <div style={{ fontSize: 11, color: '#aaaabc' }}>No tags on this site</div>}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )
