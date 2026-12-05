@@ -12,6 +12,7 @@ import {
   postToInstagram,
 } from '@/lib/oauth/meta'
 import { postTweet, postToBluesky, postToPinterest, postToTumblr, uploadBlueskyBlob } from "@/lib/oauth/platforms"
+import { postToTelegram } from '@/lib/oauth/telegram'
 import { getManagedImageSize, validateManagedImages, validateManagedMedia } from '@/lib/managed-media'
 import { downloadManagedImage } from '@/lib/media-download'
 import { getPublishAccount, ReauthRequiredError } from '@/lib/token-refresh'
@@ -254,6 +255,16 @@ async function publishToTarget(
         blogIdentifier: acc.handle || acc.externalId,
         content: text,
         mediaUrls,
+      }))
+
+    case 'TELEGRAM':
+      // Bot tokens do not expire; the channel id is stored in externalId.
+      return dispatch(() => postToTelegram({
+        botToken: accessToken,
+        chatId: acc.externalId,
+        text,
+        mediaUrls,
+        mediaTypes,
       }))
 
     default:

@@ -91,6 +91,15 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [ ] Facebook Reels (separate endpoint/unlock) — out of scope for now
 - [ ] Other platform video (YouTube, TikTok, Instagram, LinkedIn) can reuse `lib/cloudinary-upload.ts` + managed-video validation
 
+## Telegram (2026-12-05)
+
+- [x] Bot-token + channel connection with token/channel/posting-right verification and upsert reconnection
+- [x] Text, link, photo, multi-photo album and native video publishing; immediate and scheduled
+- [x] Caption (1024), text (4096), album (10) and URL-fetch media limits (5 MB photo / 20 MB video)
+- [x] Connection health, provider message ids, public-channel t.me links (private channels show the id only)
+- [ ] Verify one real bot token + channel publish on production (owner action)
+- [ ] Optional: stream media to Telegram (multipart) to lift the 5/20 MB URL limits
+
 ## P3 / features
 
 - [ ] Drafts, edit/reschedule, retry failed targets, content calendar

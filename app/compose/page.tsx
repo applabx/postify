@@ -16,6 +16,16 @@ function mediaKindOf(url: string): MediaKind {
   return detectMediaType(url) === 'video' ? 'video' : 'image'
 }
 
+/** Telegram (and similar providers) cap media captions below the text limit. */
+function destinationLimit(platform: string, hasMedia: boolean): number {
+  const capability = PLATFORMS[platform as keyof typeof PLATFORMS]
+  if (!capability) return 0
+  if (hasMedia && 'mediaCaptionLimit' in capability && typeof capability.mediaCaptionLimit === 'number') {
+    return capability.mediaCaptionLimit
+  }
+  return capability.charLimit
+}
+
 interface SocialAccount {
   id: string
   platform: string
@@ -468,7 +478,7 @@ export default function ComposePage() {
             {[...selectedAccountIds].map(accountId => {
               const platform = Object.keys(accounts).find(p => (accounts[p] || []).some((a: any) => a.id === accountId))
               const account = platform ? (accounts[platform] || []).find((a: any) => a.id === accountId) : null
-              const limit = platform ? PLATFORMS[platform as keyof typeof PLATFORMS]?.charLimit : undefined
+              const limit = platform ? destinationLimit(platform, mediaUrls.length > 0) : undefined
               const value = overrides[accountId] || ''
               const length = countDestinationCharacters(platform ?? '', value, parseXText)
               const over = limit ? length > limit : false
@@ -721,9 +731,10 @@ export default function ComposePage() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
               {selectedAccounts.map(account => {
                 const platform = PLATFORMS[account.platform as keyof typeof PLATFORMS]
+                const limit = destinationLimit(account.platform, mediaUrls.length > 0)
                 const count = countDestinationCharacters(account.platform, effectiveDestinationText(text, overrides[account.id]), parseXText)
-                const over = count > platform.charLimit
-                const warn = count > platform.charLimit * 0.85
+                const over = count > limit
+                const warn = count > limit * 0.85
                 const selected = previewAccount?.id === account.id
                 return (
                   <button
@@ -736,7 +747,7 @@ export default function ComposePage() {
                     <span aria-hidden="true" style={{ width: 20, height: 20, flexShrink: 0, borderRadius: 5, background: platform.color + '22', color: platform.color, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 9, fontWeight: 700 }}>{platform.icon}</span>
                     <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere', fontSize: 12, color: '#555570' }}>{account.name}</span>
                     <span style={{ fontSize: 11, fontFamily: 'monospace', color: over ? '#d94040' : warn ? '#c47d00' : '#1a9e65', background: over ? 'rgba(217,64,64,0.08)' : warn ? 'rgba(196,125,0,0.08)' : 'rgba(26,158,101,0.08)', padding: '2px 6px', borderRadius: 4 }}>
-                      {account.platform === 'TWITTER' && !parseXText ? '…' : count}/{platform.charLimit}
+                      {account.platform === 'TWITTER' && !parseXText ? '…' : count}/{limit}
                     </span>
                   </button>
                 )

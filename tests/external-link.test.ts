@@ -9,6 +9,7 @@ test('builds permalinks only from sufficient provider identifiers', () => {
   assert.equal(externalPostUrl('FACEBOOK', '1024_5678'), 'https://www.facebook.com/1024/posts/5678')
   assert.equal(externalPostUrl('PINTEREST', '123456789'), 'https://www.pinterest.com/pin/123456789/')
   assert.equal(externalPostUrl('TUMBLR', '987654', 'brand.tumblr.com'), 'https://brand.tumblr.com/post/987654')
+  assert.equal(externalPostUrl('TELEGRAM', '42', '@postify_channel'), 'https://t.me/postify_channel/42')
 })
 
 test('returns null rather than a broken or misleading link', () => {
@@ -18,6 +19,10 @@ test('returns null rather than a broken or misleading link', () => {
   assert.equal(externalPostUrl('FACEBOOK', 'abc_def'), null)
   assert.equal(externalPostUrl('BLUESKY', 'at://did:plc:x/wrong.collection/1'), null)
   assert.equal(externalPostUrl('TUMBLR', '987654', null), null)
+  // Private channels and non-message identifiers never get a t.me link.
+  assert.equal(externalPostUrl('TELEGRAM', '42', null), null)
+  assert.equal(externalPostUrl('TELEGRAM', '42', '-1001234567890'), null)
+  assert.equal(externalPostUrl('TELEGRAM', 'dry-run:TELEGRAM:x', '@postify_channel'), null)
   assert.equal(externalPostUrl('LINKEDIN', null), null)
   assert.equal(externalPostUrl('UNKNOWN', '123456789'), null)
 })

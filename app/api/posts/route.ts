@@ -241,7 +241,7 @@ export async function GET(req: NextRequest) {
       targets: {
         include: {
           socialAccount: {
-            select: { id: true, platform: true, name: true, avatarUrl: true, isActive: true, updatedAt: true },
+            select: { id: true, platform: true, name: true, handle: true, avatarUrl: true, isActive: true, updatedAt: true },
           },
         },
       },

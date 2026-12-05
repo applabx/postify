@@ -46,6 +46,31 @@ test('attachment limits enforce count, image formats and verified sizes', () => 
   assert.match(validateDestinationContent({ ...destination, platform: 'BLUESKY', mediaUrls: [jpeg], mediaSizesBytes: [blueskyLimit + 1] }) ?? '', /1 MB/)
 })
 
+test('Telegram enforces text, caption, album, format and URL-fetch size limits', () => {
+  const telegram = { platform: 'TELEGRAM', accountType: 'CHANNEL', text: 'Ready', mediaUrls: [] as string[] }
+  const mov = 'https://res.cloudinary.com/test/video/upload/v1/postify/owner/clip.mov'
+  const album = (n: number) => Array.from({ length: n }, (_, i) => jpeg.replace('photo.jpg', `photo${i}.jpg`))
+
+  assert.equal(validateDestinationContent({ ...telegram, text: 'a'.repeat(4096) }), null)
+  assert.match(validateDestinationContent({ ...telegram, text: 'a'.repeat(4097) }) ?? '', /4096 characters/)
+  // Captions are capped below the text limit once media is attached.
+  assert.match(validateDestinationContent({ ...telegram, text: 'a'.repeat(1025), mediaUrls: [jpeg] }) ?? '', /1024 caption characters/)
+  assert.equal(validateDestinationContent({ ...telegram, text: 'a'.repeat(1024), mediaUrls: [jpeg] }), null)
+  // Telegram fetches URLs itself: 5 MB photos, 20 MB video.
+  assert.equal(validateDestinationContent({ ...telegram, mediaUrls: [jpeg], mediaSizesBytes: [5_000_000] }), null)
+  assert.match(validateDestinationContent({ ...telegram, mediaUrls: [jpeg], mediaSizesBytes: [5_000_001] }) ?? '', /5 MB/)
+  assert.equal(validateDestinationContent({ ...telegram, mediaUrls: [mp4], mediaTypes: ['video'], mediaSizesBytes: [20_000_000] }), null)
+  assert.match(
+    validateDestinationContent({ ...telegram, mediaUrls: [mp4], mediaTypes: ['video'], mediaSizesBytes: [20_000_001] }) ?? '',
+    /20 MB per video/,
+  )
+  assert.match(validateDestinationContent({ ...telegram, mediaUrls: [mov], mediaTypes: ['video'] }) ?? '', /video formats: MP4/)
+  assert.match(validateDestinationContent({ ...telegram, mediaUrls: [png.replace('.png', '.gif')] }) ?? '', /JPEG, PNG/)
+  assert.equal(validateDestinationContent({ ...telegram, mediaUrls: album(10) }), null)
+  assert.match(validateDestinationContent({ ...telegram, mediaUrls: album(11) }) ?? '', /up to 10 images/)
+  assert.match(validateDestinationContent({ ...telegram, accountType: 'PERSONAL' }) ?? '', /unavailable/)
+})
+
 test('X applies provider weights to CJK, joined emoji, and t.co links', () => {
   const x = { ...destination, platform: 'TWITTER' }
   const joinedEmoji = '👩‍🚀'

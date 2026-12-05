@@ -3,6 +3,7 @@ import { decryptSecret } from './secrets'
 import { http } from './oauth/http'
 import { getLinkedInMemberUrn, linkedInApiVersion } from './oauth/linkedin'
 import { getFacebookPages, getInstagramAccount, getMetaEffectiveExpiry, getMetaTokenInfo, META_GRAPH_VERSION, type MetaTokenInfo } from './oauth/meta'
+import { inspectTelegramChannel } from './oauth/telegram'
 
 const META_PUBLISH_SCOPES = ['pages_manage_posts', 'pages_show_list', 'instagram_content_publish'] as const
 const bearer = (token: string) => ({
@@ -70,6 +71,18 @@ export async function inspectProviderAccount(account: SocialAccount) {
         pageTasks: page?.tasks?.filter((task: unknown) => typeof task === 'string') ?? null,
         instagramLinked: linked,
         publishAccess: 'unverified',
+      }
+    }
+    case 'TELEGRAM': {
+      const connection = await inspectTelegramChannel(token, account.externalId)
+      return {
+        version: 'Bot API',
+        tokenAccepted: true,
+        identityMatches: connection.chat.id === account.externalId,
+        // getChatMember verified the bot can post to this channel.
+        publishAccess: 'verified',
+        channelUsername: connection.chat.username,
+        botUsername: connection.bot.username,
       }
     }
     default:

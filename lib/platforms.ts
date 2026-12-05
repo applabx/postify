@@ -92,6 +92,30 @@ export const PLATFORMS = {
     mediaSupport: { image: true, video: false, maxImages: 10, imageFormats: ['jpeg', 'png', 'gif'], maxImageSizeBytes: MANAGED_IMAGE_MAX_BYTES },
     docsUrl: 'https://www.tumblr.com/docs/en/api/v2#posts--create-a-post-neue-post-format',
   },
+  TELEGRAM: {
+    id: 'TELEGRAM',
+    name: 'Telegram',
+    icon: '✈',
+    color: '#229ed9',
+    charLimit: 4096,
+    // Captions are limited to 1024 characters when media is attached.
+    mediaCaptionLimit: 1024,
+    supportsMultiAccount: true,
+    accountTypes: ['CHANNEL'],
+    // Telegram Bot API fetches media by URL: 5 MB per photo, 20 MB per video.
+    // Larger files need multipart upload, which this proxy does not do.
+    mediaSupport: {
+      image: true,
+      video: true,
+      maxImages: 10,
+      imageFormats: ['jpeg', 'png'],
+      maxImageSizeBytes: 5_000_000,
+      videoFormats: ['mp4'],
+      maxVideoSizeBytes: 20_000_000,
+    },
+    note: 'Needs a bot token from @BotFather and the bot added as a channel administrator with the Post Messages permission.',
+    docsUrl: 'https://core.telegram.org/bots/api#sendmessage',
+  },
 } as const
 
 export type Platform = typeof PLATFORMS[keyof typeof PLATFORMS] & { note?: string }
@@ -114,6 +138,10 @@ function mediaFormat(url: string): string {
   const path = url.split(/[?#]/, 1)[0]
   const extension = path.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase()
   return extension === 'jpg' ? 'jpeg' : extension ?? ''
+}
+
+function mediaSizeLabel(bytes: number): string {
+  return bytes % (1024 * 1024) === 0 ? `${bytes / (1024 * 1024)} MiB` : `${Math.round(bytes / 1_000_000)} MB`
 }
 
 export function detectMediaType(url: string): 'image' | 'video' {
@@ -147,6 +175,10 @@ export function validateDestinationContent(content: DestinationContent, parseXTe
   if (platform === 'TWITTER' && !parseXText) return 'X text validation is loading.'
   const parsedXText = platform === 'TWITTER' ? parseXText?.(text) : null
   const characters = parsedXText?.weightedLength ?? countDestinationCharacters(platform, text)
+  const captionLimit = 'mediaCaptionLimit' in capability ? capability.mediaCaptionLimit : undefined
+  if (mediaUrls.length > 0 && typeof captionLimit === 'number' && characters > captionLimit) {
+    return `${name} allows ${captionLimit} caption characters with media. This post has ${characters}.`
+  }
   if (characters > charLimit) {
     const unit = parsedXText ? 'weighted characters' : 'characters'
     return `${name} allows ${charLimit} ${unit}. This post has ${characters}.`
@@ -170,14 +202,22 @@ export function validateDestinationContent(content: DestinationContent, parseXTe
     if (kind === 'video') {
       if (!mediaSupport.video) return `${name} video publishing is not available.`
       if (mediaUrls.length > 1) return `${name} accepts a single video per post. Remove the extra attachments.`
+      const videoFormats = 'videoFormats' in mediaSupport ? mediaSupport.videoFormats : undefined
+      if (videoFormats && !(videoFormats as readonly string[]).includes(mediaFormat(url))) {
+        return `${name} accepts these video formats: ${(videoFormats as readonly string[]).join(', ').toUpperCase()}.`
+      }
+      const videoLimit = 'maxVideoSizeBytes' in mediaSupport ? mediaSupport.maxVideoSizeBytes : undefined
+      const videoBytes = mediaSizesBytes?.[index]
+      if (typeof videoLimit === 'number' && videoBytes !== undefined && videoBytes > videoLimit) {
+        return `${name} allows up to ${mediaSizeLabel(videoLimit)} per video.`
+      }
       continue
     }
     const formats: readonly string[] = mediaSupport.imageFormats
     if (!formats.includes(mediaFormat(url))) return `${name} accepts these image formats: ${formats.join(', ').toUpperCase()}.`
     const bytes = mediaSizesBytes?.[index]
     if (bytes !== undefined && bytes > mediaSupport.maxImageSizeBytes) {
-      const limit = mediaSupport.maxImageSizeBytes === MANAGED_IMAGE_MAX_BYTES ? '8 MiB' : '1 MB'
-      return `${name} allows up to ${limit} per image.`
+      return `${name} allows up to ${mediaSizeLabel(mediaSupport.maxImageSizeBytes)} per image.`
     }
   }
   return null

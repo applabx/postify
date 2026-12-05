@@ -258,7 +258,7 @@ export default function HistoryPage() {
                         {post.targets.map(target => {
                           const p = PLATFORMS[target.socialAccount.platform as keyof typeof PLATFORMS]
                           const isSuccess = target.status === 'SUCCESS'
-                          const providerLink = publicationLink(target.socialAccount.platform, target.externalPostId)
+                          const providerLink = publicationLink(target.socialAccount.platform, target.externalPostId, target.socialAccount.handle)
                           const instagramLink = target.socialAccount.platform === 'INSTAGRAM' && isInstagramMediaId(target.externalPostId)
                             ? `/api/posts/${encodeURIComponent(post.id)}/publication?target=${encodeURIComponent(target.id)}`
                             : null

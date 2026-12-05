@@ -70,8 +70,10 @@ export function validateManagedMedia(urls: string[], mediaTypes: string[] | unde
   return null
 }
 
+// The signed upload embeds its verified byte size in the public id. Video
+// extensions end in a digit (mp4, m4v), so the extension class includes digits.
 export function getManagedImageSize(raw: string): number | undefined {
-  const match = raw.match(/\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}-([1-9][0-9]{0,7})\.[a-z]+$/)
+  const match = raw.match(/\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}-([1-9][0-9]{0,7})\.[a-z0-9]+$/)
   return match ? Number(match[1]) : undefined
 }
 

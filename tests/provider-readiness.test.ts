@@ -63,6 +63,34 @@ test('LinkedIn readiness checks identity with a read-only request and labels pub
   } finally { http.defaults.adapter = original }
 })
 
+test('Telegram readiness verifies the token, channel and posting right', async () => {
+  const original = http.defaults.adapter
+  const account = {
+    platform: 'TELEGRAM',
+    accessToken: encryptSecret('123456789:AAHtestTokenForUnitTestsOnly_123'),
+    externalId: '-1001234567890',
+  } as SocialAccount
+  const calls: string[] = []
+  http.defaults.adapter = async config => {
+    const method = String(config.url).split('/').pop() as string
+    calls.push(method)
+    const result = method === 'getMe'
+      ? { id: 123456789, is_bot: true, username: 'postify_test_bot' }
+      : method === 'getChat'
+        ? { id: -1001234567890, type: 'channel', title: 'Postify Channel', username: 'postify_channel' }
+        : { status: 'administrator', can_post_messages: true }
+    return { data: { ok: true, result }, status: 200, statusText: 'OK', headers: {}, config }
+  }
+  try {
+    const result = await inspectProviderAccount(account)
+    assert.deepEqual(calls, ['getMe', 'getChat', 'getChatMember'])
+    assert.equal(result.tokenAccepted, true)
+    assert.equal(result.identityMatches, true)
+    assert.equal(result.publishAccess, 'verified')
+    assert.doesNotMatch(JSON.stringify(result), /AAHtestToken/)
+  } finally { http.defaults.adapter = original }
+})
+
 test('retry waits for reconnect after an observed invalid grant', () => {
   const failure = { id: 'target', status: 'FAILED', dispatchAttemptId: 'known', errorMessage: '[REAUTH_REQUIRED] Reconnect' }
   const lastOutcomeAt = new Date('2026-12-03T10:00:00Z')

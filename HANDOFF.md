@@ -2,6 +2,17 @@
 
 Update at the end of every session (keep it short).
 
+## Telegram publishing (2026-12-05)
+
+- Telegram Bot API integration: bot-token + channel connection (no OAuth), `getMe` / `getChat` / `getChatMember` verification before storing, multiple channels per user, upsert-based reconnection and configuration updates.
+- Publishing methods: `sendMessage` (text and links), `sendPhoto`, `sendVideo`, `sendMediaGroup` (2–10 photos, caption on the first item). Provider message id is stored; `t.me/<username>/<message_id>` links are generated only for public channels (private channels and dry-run ids get no link).
+- Limits verified against core.telegram.org/bots/api: text 1–4096, captions 0–1024, albums 2–10, URL-fetched media 5 MB photos / 20 MB video (Postify's 8 MiB image and 90 MiB video upload caps are not assumed). The validator enforces all of them and the composer shows the caption limit once media is attached.
+- `getManagedImageSize` now accepts digit-bearing extensions, so video byte sizes are enforced from the signed upload id.
+- Connection Health verifies the bot token, channel access and posting rights; `/api/posts` now returns `socialAccount.handle` so Telegram links resolve in History.
+- Verified: 166 tests, tsc, lint, build; Chromium desktop + mobile acceptance (20 checks) against a fixture Bot API — connect failures (bad token, revoked token, non-admin, bad channel), health, text/photo/album/video publishes, caption and text limits, public vs private links, provider 403 in History, scheduled publish executed by the worker, mobile publish. No real Telegram content was published (placeholder bot token and local fixture API).
+- Owner action: create a bot with @BotFather, add it as a channel administrator with "Post Messages", then connect the token + channel in Accounts. Real Cloudinary and real Telegram delivery remain unverified in this environment.
+
+
 ## Facebook native video + shared video uploads (2026-12-05)
 
 - Release PR #70 merged as `6b56cf6a85eeaf94232e10f547f4585f65b2c353`; live `/api/health` reports that commit and fingerprint `de9f42bb1db5d2c7…`, all components healthy (`check-health.py` SMOKE PASS).
