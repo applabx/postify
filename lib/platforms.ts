@@ -1,4 +1,5 @@
 import { normalizeArticle, type ArticleInput } from './wordpress-article'
+import { normalizeYouTubeMeta, type YouTubeMetaInput } from './youtube-meta'
 
 export const MANAGED_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 
@@ -118,6 +119,28 @@ export const PLATFORMS = {
     note: 'Needs a bot token from @BotFather and the bot added as a channel administrator with the Post Messages permission.',
     docsUrl: 'https://core.telegram.org/bots/api#sendmessage',
   },
+  YOUTUBE: {
+    id: 'YOUTUBE',
+    name: 'YouTube',
+    icon: '▶',
+    color: '#ff0000',
+    charLimit: 5000,
+    supportsMultiAccount: true,
+    accountTypes: ['CHANNEL'],
+    // Uploads use the managed video pipeline; YouTube's own limits are far
+    // higher, so Postify's 90 MiB upload cap remains the binding constraint.
+    mediaSupport: {
+      image: false,
+      video: true,
+      maxImages: 1,
+      imageFormats: [],
+      maxImageSizeBytes: 0,
+      videoFormats: ['mp4', 'mov'],
+      maxVideoSizeBytes: 90 * 1024 * 1024,
+    },
+    note: 'Google OAuth with YouTube Data API v3. OAuth verification is separate from the YouTube API compliance audit. Shorts are classified by YouTube (up to 3 minutes, vertical/square).',
+    docsUrl: 'https://developers.google.com/youtube/v3/docs/videos/insert',
+  },
   WORDPRESS: {
     id: 'WORDPRESS',
     name: 'WordPress',
@@ -144,6 +167,8 @@ export interface DestinationContent {
   mediaSizesBytes?: readonly (number | undefined)[]
   /** WordPress article fields for this destination. */
   article?: ArticleInput
+  /** YouTube video metadata for this destination. */
+  youtube?: YouTubeMetaInput
 }
 
 export function effectiveDestinationText(text: string, override?: string | null): string {
@@ -176,7 +201,7 @@ export function countDestinationCharacters(platform: string, text: string, parse
 
 /** Validate effective content for a single connected destination. */
 export function validateDestinationContent(content: DestinationContent, parseXText?: XTextParser): string | null {
-  const { platform, accountType, text, mediaUrls, mediaTypes, mediaSizesBytes, article } = content
+  const { platform, accountType, text, mediaUrls, mediaTypes, mediaSizesBytes, article, youtube } = content
   if (!Object.hasOwn(PLATFORMS, platform)) return 'Publishing to this platform is unavailable.'
   const capability = PLATFORMS[platform as PlatformId]
   const { name, charLimit, mediaSupport, accountTypes } = capability
@@ -192,6 +217,20 @@ export function validateDestinationContent(content: DestinationContent, parseXTe
   if (platform === 'WORDPRESS') {
     const normalized = normalizeArticle(article)
     return normalized.ok ? null : normalized.error
+  }
+  // YouTube videos carry their own metadata and take exactly one video.
+  if (platform === 'YOUTUBE') {
+    const normalized = normalizeYouTubeMeta(youtube)
+    if (!normalized.ok) return normalized.error
+    if (mediaUrls.length !== 1) return 'YouTube needs exactly one video. Attach a single MP4 or MOV video.'
+    const index = 0
+    const kind = mediaTypes?.[index] ?? detectMediaType(mediaUrls[index])
+    if (kind !== 'video') return 'YouTube only accepts video attachments.'
+    const format = mediaFormat(mediaUrls[index])
+    if (!format || !['mp4', 'mov'].includes(format)) return 'YouTube accepts MP4 or MOV video.'
+    const bytes = mediaSizesBytes?.[index]
+    if (bytes !== undefined && bytes > 90 * 1024 * 1024) return 'YouTube uploads are limited to 90 MiB through Postify.'
+    return null
   }
   if (!text.trim() && mediaUrls.length === 0) return `${name} requires text or an image.`
 

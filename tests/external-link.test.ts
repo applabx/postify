@@ -9,6 +9,8 @@ test('builds permalinks only from sufficient provider identifiers', () => {
   assert.equal(externalPostUrl('FACEBOOK', '1024_5678'), 'https://www.facebook.com/1024/posts/5678')
   assert.equal(externalPostUrl('PINTEREST', '123456789'), 'https://www.pinterest.com/pin/123456789/')
   assert.equal(externalPostUrl('TUMBLR', '987654', 'brand.tumblr.com'), 'https://brand.tumblr.com/post/987654')
+  assert.equal(externalPostUrl('YOUTUBE', 'dQw4w9WgXcQ'), 'https://www.youtube.com/watch?v=dQw4w9WgXcQ')
+  assert.equal(externalPostUrl('YOUTUBE', 'short'), null)
   assert.equal(externalPostUrl('TELEGRAM', '42', '@postify_channel'), 'https://t.me/postify_channel/42')
 })
 

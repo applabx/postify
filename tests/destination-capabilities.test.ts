@@ -89,6 +89,32 @@ test('WordPress validates the article fields instead of the social caption', () 
   assert.match(validateDestinationContent({ ...wp, accountType: 'PAGE', article }) ?? '', /Reconnect this WordPress site/)
 })
 
+test('YouTube requires one video and its own metadata', () => {
+  const youtube = {
+    platform: 'YOUTUBE', accountType: 'CHANNEL', text: '', mediaUrls: [] as string[],
+    youtube: {
+      title: 'Video title', description: 'Description', tags: ['one', 'two'], categoryId: '22',
+      privacy: 'public' as const, madeForKids: false, syntheticMedia: false,
+    },
+  }
+  assert.equal(validateDestinationContent({ ...youtube, mediaUrls: [mp4], mediaTypes: ['video'], mediaSizesBytes: [64] }), null)
+  assert.match(validateDestinationContent({ ...youtube, mediaUrls: [] }) ?? '', /exactly one video/)
+  assert.match(validateDestinationContent({ ...youtube, mediaUrls: [jpeg], mediaTypes: ['image'] }) ?? '', /only accepts video/)
+  assert.match(
+    validateDestinationContent({ ...youtube, mediaUrls: [mp4], mediaTypes: ['video'], mediaSizesBytes: [91 * 1024 * 1024] }) ?? '',
+    /90 MiB/,
+  )
+  assert.match(
+    validateDestinationContent({ ...youtube, mediaUrls: [mp4], mediaTypes: ['video'], youtube: { ...youtube.youtube, title: '' } }) ?? '',
+    /video title/,
+  )
+  assert.match(
+    validateDestinationContent({ ...youtube, mediaUrls: [mp4], mediaTypes: ['video'], youtube: { ...youtube.youtube, madeForKids: undefined } }) ?? '',
+    /made for kids/,
+  )
+  assert.match(validateDestinationContent({ ...youtube, mediaUrls: [mp4], mediaTypes: ['video'], accountType: 'PERSONAL' }) ?? '', /unavailable/)
+})
+
 test('X applies provider weights to CJK, joined emoji, and t.co links', () => {
   const x = { ...destination, platform: 'TWITTER' }
   const joinedEmoji = '👩‍🚀'

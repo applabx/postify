@@ -15,10 +15,12 @@ import { postTweet, postToBluesky, postToPinterest, postToTumblr, uploadBlueskyB
 import { postToTelegram } from '@/lib/oauth/telegram'
 import { normalizeWordPressSite, publishWordPressArticle, splitBasicCredential } from '@/lib/oauth/wordpress'
 import { normalizeArticle } from '@/lib/wordpress-article'
+import { publishYouTubeVideo } from '@/lib/youtube'
+import { normalizeYouTubeMeta } from '@/lib/youtube-meta'
 import { getManagedImageSize, validateManagedImages, validateManagedMedia } from '@/lib/managed-media'
 import { downloadManagedImage } from '@/lib/media-download'
 import { getPublishAccount, ReauthRequiredError } from '@/lib/token-refresh'
-import { effectiveDestinationText, PLATFORMS } from '@/lib/platforms'
+import { detectMediaType, effectiveDestinationText, PLATFORMS } from '@/lib/platforms'
 import { validateServerDestinationContent } from '@/lib/platform-validation'
 import { publishPosts, publishTargets } from '@/lib/metrics'
 import { safeCaptureException } from '@/lib/sentry'
@@ -38,10 +40,21 @@ type PostTarget = {
   articleCategories?: number[]
   articleTags?: number[]
   featuredImageUrl?: string | null
+  youtubeTitle?: string | null
+  youtubeDescription?: string | null
+  youtubeTags?: string[]
+  youtubeCategoryId?: string | null
+  youtubePrivacy?: string | null
+  youtubeMadeForKids?: boolean | null
+  youtubeSynthetic?: boolean | null
+  youtubeThumbnailUrl?: string | null
+  youtubePlaylistId?: string | null
+  resumableUploadUri?: string | null
+  resumableUploadOffset?: number | null
   socialAccount: SocialAccount
 }
 
-type PublishOutcome = { externalId: string; externalUrl?: string }
+type PublishOutcome = { externalId: string; externalUrl?: string; externalStatus?: string }
 type Dispatch = (send: () => Promise<string>) => Promise<string>
 
 class UnknownProviderOutcome extends Error {}
@@ -92,6 +105,7 @@ export async function publishPost(
 
       let externalId: string
       let externalUrl: string | undefined
+      let externalStatus: string | undefined
       let platform = 'unknown'
       try {
         const account = await getPublishAccount(target.socialAccountId, post.userId, process.env.PUBLISH_DRY_RUN !== 'true')
@@ -107,6 +121,17 @@ export async function publishPost(
           targetText, post.mediaUrls, post.mediaTypes, {
             id: target.id,
             content: target.content,
+            youtubeTitle: target.youtubeTitle,
+            youtubeDescription: target.youtubeDescription,
+            youtubeTags: target.youtubeTags,
+            youtubeCategoryId: target.youtubeCategoryId,
+            youtubePrivacy: target.youtubePrivacy,
+            youtubeMadeForKids: target.youtubeMadeForKids,
+            youtubeSynthetic: target.youtubeSynthetic,
+            youtubeThumbnailUrl: target.youtubeThumbnailUrl,
+            youtubePlaylistId: target.youtubePlaylistId,
+            resumableUploadUri: target.resumableUploadUri,
+            resumableUploadOffset: target.resumableUploadOffset,
             articleTitle: target.articleTitle,
             articleExcerpt: target.articleExcerpt,
             articleSlug: target.articleSlug,
@@ -119,6 +144,7 @@ export async function publishPost(
         )
         externalId = outcome.externalId
         externalUrl = outcome.externalUrl
+        externalStatus = outcome.externalStatus
       } catch (error) {
         const uncertain = error instanceof UnknownProviderOutcome
         const graphCode = (error as { response?: { data?: { error?: { code?: number } } } })?.response?.data?.error?.code
@@ -138,7 +164,7 @@ export async function publishPost(
 
       // A database failure here must leave the dispatch fence intact. The
       // provider has accepted the post and the target must never be replayed.
-      if (await finalizeTarget(target.id, attemptId, { status: 'SUCCESS', externalPostId: externalId, externalUrl })) {
+      if (await finalizeTarget(target.id, attemptId, { status: 'SUCCESS', externalPostId: externalId, externalUrl, externalStatus })) {
         publishTargets.inc({ platform, result: 'success' })
       }
     }))
@@ -182,6 +208,19 @@ async function publishToTarget(
     mediaUrls,
     mediaTypes,
     mediaSizesBytes: mediaUrls.map(getManagedImageSize),
+    ...(acc.platform === 'YOUTUBE' && {
+      youtube: {
+        title: target.youtubeTitle ?? '',
+        description: target.youtubeDescription ?? text,
+        tags: target.youtubeTags ?? [],
+        categoryId: target.youtubeCategoryId ?? '',
+        privacy: (target.youtubePrivacy as 'public' | 'unlisted' | 'private' | null) ?? 'private',
+        madeForKids: target.youtubeMadeForKids ?? undefined,
+        syntheticMedia: target.youtubeSynthetic ?? false,
+        thumbnailUrl: target.youtubeThumbnailUrl ?? undefined,
+        playlistId: target.youtubePlaylistId ?? undefined,
+      },
+    }),
     ...(acc.platform === 'WORDPRESS' && {
       article: {
         title: target.articleTitle ?? '',
@@ -320,6 +359,52 @@ async function publishToTarget(
           mediaTypes,
         })),
       }
+
+    case 'YOUTUBE': {
+      const meta = normalizeYouTubeMeta({
+        title: target.youtubeTitle ?? '',
+        // The shared caption is a sensible default description for a video.
+        description: target.youtubeDescription ?? text,
+        tags: target.youtubeTags ?? [],
+        categoryId: target.youtubeCategoryId ?? '',
+        privacy: (target.youtubePrivacy as 'public' | 'unlisted' | 'private' | null) ?? 'private',
+        madeForKids: target.youtubeMadeForKids ?? undefined,
+        syntheticMedia: target.youtubeSynthetic ?? false,
+        thumbnailUrl: target.youtubeThumbnailUrl ?? undefined,
+        playlistId: target.youtubePlaylistId ?? undefined,
+      })
+      if (!meta.ok) throw new Error(meta.error)
+      const videoIndex = mediaUrls.findIndex((url, index) =>
+        (mediaTypes?.[index] ?? detectMediaType(url)) === 'video')
+      if (videoIndex < 0) throw new Error('YouTube needs a video attachment.')
+
+      let publishedStatus: string | undefined
+      const videoId = await dispatch(async () => {
+        const published = await publishYouTubeVideo({
+          accessToken,
+          videoUrl: mediaUrls[videoIndex],
+          meta: meta.meta,
+          targetId: target.id,
+          scope: mediaScope,
+          session: target.resumableUploadUri
+            ? { uri: target.resumableUploadUri, offset: target.resumableUploadOffset ?? 0 }
+            : null,
+          onSession: async session => {
+            await prisma.postTarget.updateMany({
+              where: { id: target.id },
+              data: { resumableUploadUri: session.uri, resumableUploadOffset: session.offset },
+            }).catch(() => {})
+          },
+        })
+        publishedStatus = published.externalStatus
+        return published.videoId
+      })
+      return {
+        externalId: videoId,
+        externalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+        externalStatus: publishedStatus,
+      }
+    }
 
     case 'WORDPRESS': {
       const site = normalizeWordPressSite(acc.externalId)

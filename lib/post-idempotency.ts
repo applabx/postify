@@ -1,6 +1,7 @@
 import { createHash } from 'crypto'
 import { Prisma } from '@prisma/client'
 import { articleStorageColumns, type ArticleFields } from './wordpress-article'
+import type { YouTubeMeta } from './youtube-meta'
 import { prisma } from './prisma'
 
 /**
@@ -22,7 +23,7 @@ function payloadHash(input: {
   mediaUrls: string[]
   status: string
   scheduledAt: Date | null
-  targets: Array<{ socialAccountId: string; content?: string | null; article?: ArticleFields | null }>
+  targets: Array<{ socialAccountId: string; content?: string | null; article?: ArticleFields | null; youtube?: YouTubeMeta | null }>
 }): string {
   const canonical = JSON.stringify({
     text: input.text,
@@ -30,7 +31,7 @@ function payloadHash(input: {
     status: input.status,
     scheduledAt: input.scheduledAt ? input.scheduledAt.toISOString() : null,
     targets: [...input.targets]
-      .map((t) => `${t.socialAccountId}:${(t.content ?? '').trim()}:${t.article ? JSON.stringify(t.article) : ''}`)
+      .map((t) => `${t.socialAccountId}:${(t.content ?? '').trim()}:${t.article ? JSON.stringify(t.article) : ''}:${t.youtube ? JSON.stringify(t.youtube) : ''}`)
       .sort(),
   })
   return createHash('sha256').update(canonical).digest('hex')
@@ -44,7 +45,7 @@ type Submission = {
   mediaTypes: string[]
   status: 'DRAFT' | 'SCHEDULED' | 'PUBLISHING'
   scheduledAt: Date | null
-  targets: Array<{ socialAccountId: string; content?: string | null; article?: ArticleFields | null }>
+  targets: Array<{ socialAccountId: string; content?: string | null; article?: ArticleFields | null; youtube?: YouTubeMeta | null }>
 }
 
 export class SubmissionKeyRequiredError extends Error {
@@ -93,6 +94,17 @@ export async function createPostIdempotent(input: Submission): Promise<{ post: {
             socialAccountId: t.socialAccountId,
             status: 'PENDING',
             ...(t.article ? articleStorageColumns(t.article) : { content: t.content?.trim() ? t.content : null }),
+            ...(t.youtube && {
+              youtubeTitle: t.youtube.title,
+              youtubeDescription: t.youtube.description || null,
+              youtubeTags: t.youtube.tags,
+              youtubeCategoryId: t.youtube.categoryId,
+              youtubePrivacy: t.youtube.privacy,
+              youtubeMadeForKids: t.youtube.madeForKids,
+              youtubeSynthetic: t.youtube.syntheticMedia,
+              youtubeThumbnailUrl: t.youtube.thumbnailUrl ?? null,
+              youtubePlaylistId: t.youtube.playlistId ?? null,
+            }),
           })),
         },
       },

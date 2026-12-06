@@ -7,6 +7,7 @@ import styles from './compose.module.css'
 import { countDestinationCharacters, detectMediaType, effectiveDestinationText, PLATFORMS, validateDestinationContent, type XTextParser } from '@/lib/platforms'
 import { APP_TZ, APP_TZ_LABEL, dayKeyInZone, formatInZone, validateSchedule, zonedTimeToUtc } from '@/lib/time'
 import { formatMiB, MAX_IMAGE_UPLOAD_BYTES, MAX_VIDEO_UPLOAD_BYTES } from '@/lib/upload-limits'
+import { YOUTUBE_SHORTS_GUIDANCE } from '@/lib/youtube-meta'
 
 type MediaKind = 'image' | 'video'
 
@@ -26,6 +27,27 @@ function emptyArticle(): WordPressArticleState {
 }
 
 type WordPressTerm = { id: number; name: string; slug: string; count: number }
+
+type YouTubeState = {
+  title: string
+  description: string
+  tags: string
+  categoryId: string
+  privacy: 'public' | 'unlisted' | 'private'
+  madeForKids: boolean
+  syntheticMedia: boolean
+  thumbnailUrl: string
+  playlistId: string
+}
+
+function emptyYouTube(): YouTubeState {
+  return {
+    title: '', description: '', tags: '', categoryId: '',
+    // Private is the safe default: never assume public visibility was granted.
+    privacy: 'private', madeForKids: false, syntheticMedia: false,
+    thumbnailUrl: '', playlistId: '',
+  }
+}
 
 const MAX_MEDIA_ATTACHMENTS = 4
 
@@ -64,10 +86,11 @@ function getReadinessIssues(params: {
   text: string
   overrides: Record<string, string>
   articles: Record<string, WordPressArticleState>
+  youtube: Record<string, YouTubeState>
   parseXText?: XTextParser
   xValidationFailed: boolean
 }): string[] {
-  const { accounts, selectedAccountIds, mediaUrls, text, overrides, articles, parseXText, xValidationFailed } = params
+  const { accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, parseXText, xValidationFailed } = params
   const issues: string[] = []
   for (const account of Object.values(accounts).flat()) {
     if (!selectedAccountIds.has(account.id)) continue
@@ -82,6 +105,7 @@ function getReadinessIssues(params: {
       text: effectiveDestinationText(text, overrides[account.id]),
       mediaUrls,
       ...(account.platform === 'WORDPRESS' && { article: articles[account.id] }),
+      ...(account.platform === 'YOUTUBE' && { youtube: youtube[account.id] }),
     }, parseXText)
     if (error) issues.push(`${account.name}: ${error}`)
   }
@@ -108,10 +132,12 @@ export default function ComposePage() {
   const [overrides, setOverrides] = useState<Record<string, string>>({})
   const [articles, setArticles] = useState<Record<string, WordPressArticleState>>({})
   const [featuredUploads, setFeaturedUploads] = useState<Record<string, number | null>>({})
+  const [youtube, setYouTube] = useState<Record<string, YouTubeState>>({})
+  const [youtubeThumbUploads, setYoutubeThumbUploads] = useState<Record<string, number | null>>({})
   const [draftId, setDraftId] = useState<string | null>(null)
   const [draftUpdatedAt, setDraftUpdatedAt] = useState<string | null>(null)
   const [autosave, setAutosave] = useState<'idle' | 'saving' | 'saved'>('idle')
-  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; articles?: Record<string, WordPressArticleState>; targetAccountIds: string[] } | null>(null)
+  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; articles?: Record<string, WordPressArticleState>; youtube?: Record<string, YouTubeState>; targetAccountIds: string[] } | null>(null)
   const [draftBusy, setDraftBusy] = useState(false)
   // One stable key per submit intent: repeat clicks cannot create duplicates.
   const [submissionKey, setSubmissionKey] = useState(() => (globalThis.crypto?.randomUUID?.() ?? String(Date.now())))
@@ -129,7 +155,7 @@ export default function ComposePage() {
     return () => { cancelled = true }
   }, [xSelected, parseXText])
 
-  const readinessIssues = getReadinessIssues({ accounts, selectedAccountIds, mediaUrls, text, overrides, articles, parseXText, xValidationFailed: !parseXText && xValidationFailed })
+  const readinessIssues = getReadinessIssues({ accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, parseXText, xValidationFailed: !parseXText && xValidationFailed })
   const publishBlocked = readinessIssues.length > 0
 
   // Redirect if not logged in
@@ -154,6 +180,7 @@ export default function ComposePage() {
           setSelectedAccountIds(new Set(post.targets.map((t: any) => t.socialAccountId ?? t.socialAccount?.id)))
           const ov: Record<string, string> = {}
           const arts: Record<string, WordPressArticleState> = {}
+          const vids: Record<string, YouTubeState> = {}
           for (const t of post.targets) {
             const id = t.socialAccountId ?? t.socialAccount?.id
             if (!id) continue
@@ -168,12 +195,25 @@ export default function ComposePage() {
                 featuredImageUrl: t.featuredImageUrl ?? '',
                 status: t.articleStatus === 'draft' ? 'draft' : 'publish',
               }
+            } else if (t.socialAccount?.platform === 'YOUTUBE') {
+              vids[id] = {
+                title: t.youtubeTitle ?? '',
+                description: t.youtubeDescription ?? '',
+                tags: (t.youtubeTags ?? []).join(', '),
+                categoryId: t.youtubeCategoryId ?? '',
+                privacy: t.youtubePrivacy === 'public' || t.youtubePrivacy === 'unlisted' ? t.youtubePrivacy : 'private',
+                madeForKids: Boolean(t.youtubeMadeForKids),
+                syntheticMedia: Boolean(t.youtubeSynthetic),
+                thumbnailUrl: t.youtubeThumbnailUrl ?? '',
+                playlistId: t.youtubePlaylistId ?? '',
+              }
             } else if (t.content) {
               ov[id] = t.content
             }
           }
           setOverrides(ov)
           setArticles(arts)
+          setYouTube(vids)
           if (!isDuplicate) { setDraftId(post.id); setDraftUpdatedAt(post.updatedAt) }
           if (post.scheduledAt) {
             setScheduledAt(dayKeyInZone(post.scheduledAt))
@@ -195,6 +235,7 @@ export default function ComposePage() {
             mediaUrls: saved.mediaUrls || [],
             overrides: saved.overrides || {},
             articles: saved.articles || {},
+            youtube: saved.youtube || {},
             targetAccountIds: saved.targetAccountIds || [],
           })
         }
@@ -208,12 +249,12 @@ export default function ComposePage() {
     const timer = setTimeout(() => {
       try {
         setAutosave('saving')
-        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, articles, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
+        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, articles, youtube, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
         setAutosave('saved')
       } catch { /* storage full/blocked */ }
     }, 700)
     return () => clearTimeout(timer)
-  }, [text, mediaUrls, overrides, articles, selectedAccountIds, session?.user?.id])
+  }, [text, mediaUrls, overrides, articles, youtube, selectedAccountIds, session?.user?.id])
 
   // Load connected accounts
   useEffect(() => {
@@ -254,6 +295,18 @@ export default function ComposePage() {
       }
       return changed ? next : prev
     })
+    const youtubeSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'YOUTUBE')
+    if (youtubeSelected.length) {
+      setYouTube(prev => {
+        let changed = false
+        const next = { ...prev }
+        for (const account of youtubeSelected) {
+          if (!next[account.id]) { next[account.id] = emptyYouTube(); changed = true }
+        }
+        return changed ? next : prev
+      })
+    }
   }, [selectedAccountIds, accounts])
 
   const toggleAccount = (id: string) => {
@@ -285,8 +338,16 @@ export default function ComposePage() {
       const article = articles[account.id]
       if (article) articlePayload[account.id] = article
     }
+    const youtubeSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'YOUTUBE')
+    const youtubePayload: Record<string, YouTubeState> = {}
+    for (const account of youtubeSelected) {
+      const video = youtube[account.id]
+      if (video) youtubePayload[account.id] = video
+    }
     if (!text.trim() && !mediaUrls.length && !Object.values(overrides).some(value => value.trim()) &&
-        !Object.values(articlePayload).some(article => article.content.trim())) {
+        !Object.values(articlePayload).some(article => article.content.trim()) &&
+        !Object.values(youtubePayload).some(video => video.title.trim())) {
       setResult({ type: 'error', msg: 'Add text, an image, a video or an article before saving a draft.' })
       return
     }
@@ -298,6 +359,7 @@ export default function ComposePage() {
         targetAccountIds: [...selectedAccountIds],
         overrides,
         ...(Object.keys(articlePayload).length > 0 && { articles: articlePayload }),
+        ...(Object.keys(youtubePayload).length > 0 && { youtube: youtubePayload }),
         isDraft: true,
       }
       const res = draftId
@@ -327,7 +389,15 @@ export default function ComposePage() {
       const article = articles[account.id]
       if (article) articlePayload[account.id] = article
     }
-    if (!text.trim() && !Object.values(articlePayload).some(article => article.content.trim())) {
+    const youtubeSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'YOUTUBE')
+    const youtubePayload: Record<string, YouTubeState> = {}
+    for (const account of youtubeSelected) {
+      const video = youtube[account.id]
+      if (video) youtubePayload[account.id] = video
+    }
+    if (!text.trim() && !Object.values(articlePayload).some(article => article.content.trim()) &&
+        !Object.values(youtubePayload).some(video => video.title.trim())) {
       setResult({ type: 'error', msg: 'Write a caption or add article content first.' })
       return
     }
@@ -353,6 +423,7 @@ export default function ComposePage() {
       submissionKey,
       ...(Object.keys(cleanedOverrides).length > 0 && { overrides: cleanedOverrides }),
       ...(Object.keys(articlePayload).length > 0 && { articles: articlePayload }),
+      ...(Object.keys(youtubePayload).length > 0 && { youtube: youtubePayload }),
     }
 
     if (schedule) {
@@ -491,6 +562,45 @@ export default function ComposePage() {
     request.send(formData)
   }
 
+  const uploadYouTubeThumbnail = (accountId: string, file: File) => {
+    if (!['image/jpeg', 'image/png'].includes(file.type)) {
+      setResult({ type: 'error', msg: 'YouTube thumbnails must be JPEG or PNG.' })
+      return
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setResult({ type: 'error', msg: 'YouTube thumbnails are limited to 2 MiB.' })
+      return
+    }
+    if (youtubeThumbUploads[accountId] !== undefined && youtubeThumbUploads[accountId] !== null) return
+    setYoutubeThumbUploads(prev => ({ ...prev, [accountId]: 0 }))
+    const formData = new FormData()
+    formData.append('file', file)
+    const request = new XMLHttpRequest()
+    request.open('POST', '/api/upload')
+    request.timeout = 60_000
+    request.responseType = 'json'
+    request.upload.onprogress = event => {
+      if (event.lengthComputable) setYoutubeThumbUploads(prev => ({ ...prev, [accountId]: Math.round(event.loaded / event.total * 100) }))
+    }
+    const finish = () => setYoutubeThumbUploads(prev => ({ ...prev, [accountId]: null }))
+    request.onload = () => {
+      if (request.status >= 200 && request.status < 300 && typeof request.response?.url === 'string') {
+        const url = request.response.url as string
+        setYouTube(prev => ({ ...prev, [accountId]: { ...(prev[accountId] ?? emptyYouTube()), thumbnailUrl: url } }))
+      } else {
+        setResult({ type: 'error', msg: request.response?.error || 'Thumbnail upload failed' })
+      }
+      finish()
+    }
+    request.onerror = () => { setResult({ type: 'error', msg: 'Network error while uploading the thumbnail' }); finish() }
+    request.ontimeout = () => { setResult({ type: 'error', msg: 'Thumbnail upload timed out' }); finish() }
+    request.send(formData)
+  }
+
+  const removeYouTubeThumbnail = (accountId: string) => {
+    setYouTube(prev => ({ ...prev, [accountId]: { ...(prev[accountId] ?? emptyYouTube()), thumbnailUrl: '' } }))
+  }
+
   const removeFeaturedImage = (accountId: string) => {
     setArticles(prev => ({ ...prev, [accountId]: { ...(prev[accountId] ?? emptyArticle()), featuredImageUrl: '' } }))
   }
@@ -502,6 +612,9 @@ export default function ComposePage() {
   const previewText = effectiveDestinationText(text, previewAccount && overrides[previewAccount.id])
   const previewArticle = previewAccount?.platform === 'WORDPRESS'
     ? (articles[previewAccount.id] ?? emptyArticle())
+    : null
+  const previewYouTube = previewAccount?.platform === 'YOUTUBE'
+    ? (youtube[previewAccount.id] ?? emptyYouTube())
     : null
 
   if (status === 'loading') return <div style={s.loading}>Loading...</div>
@@ -611,8 +724,34 @@ export default function ComposePage() {
           </div>
         )}
 
+        {/* YouTube video metadata — only when a YouTube channel is selected */}
+        {selectedAccounts.some(account => account.platform === 'YOUTUBE') && (
+          <div style={s.card}>
+            <div style={s.cardLabel}>YouTube videos</div>
+            <div style={{ fontSize: 11, color: '#8888a0', marginBottom: 10 }}>
+              Attach one MP4/MOV video above. Each channel gets its own title and metadata; YouTube decides Shorts classification.
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {selectedAccounts.filter(account => account.platform === 'YOUTUBE').map(account => (
+                <YouTubeEditor
+                  key={account.id}
+                  account={account}
+                  value={youtube[account.id] ?? emptyYouTube()}
+                  onChange={patch => setYouTube(prev => ({
+                    ...prev,
+                    [account.id]: { ...(prev[account.id] ?? emptyYouTube()), ...patch },
+                  }))}
+                  uploadProgress={youtubeThumbUploads[account.id] ?? null}
+                  onUploadThumbnail={file => uploadYouTubeThumbnail(account.id, file)}
+                  onRemoveThumbnail={() => removeYouTubeThumbnail(account.id)}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Per-destination overrides */}
-        {selectedAccounts.some(account => account.platform !== 'WORDPRESS') && (
+        {selectedAccounts.some(account => account.platform !== 'WORDPRESS' && account.platform !== 'YOUTUBE') && (
           <div style={s.card}>
             <div style={s.cardLabel}>Per-destination customization (optional)</div>
             <div style={{ fontSize: 11, color: '#8888a0', marginBottom: 8 }}>
@@ -620,7 +759,7 @@ export default function ComposePage() {
             </div>
             {[...selectedAccountIds].filter(accountId => {
               const account = Object.values(accounts).flat().find(candidate => candidate.id === accountId)
-              return account?.platform !== 'WORDPRESS'
+              return account?.platform !== 'WORDPRESS' && account?.platform !== 'YOUTUBE'
             }).map(accountId => {
               const platform = Object.keys(accounts).find(p => (accounts[p] || []).some((a: any) => a.id === accountId))
               const account = platform ? (accounts[platform] || []).find((a: any) => a.id === accountId) : null
@@ -692,6 +831,7 @@ export default function ComposePage() {
               setSelectedAccountIds(new Set(restorable.targetAccountIds))
               setOverrides(restorable.overrides)
               setArticles(restorable.articles || {})
+              setYouTube(restorable.youtube || {})
               setRestorable(null)
             }}>Restore</button>
             <button style={{ ...s.btn, padding: '4px 10px', fontSize: 12 }} onClick={() => {
@@ -872,11 +1012,11 @@ export default function ComposePage() {
           )}
         </div>
 
-        {selectedAccounts.some(account => account.platform !== 'WORDPRESS') && (
+        {selectedAccounts.some(account => account.platform !== 'WORDPRESS' && account.platform !== 'YOUTUBE') && (
           <div style={s.card}>
             <div style={s.cardLabel}>Destination character limits</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              {selectedAccounts.filter(account => account.platform !== 'WORDPRESS').map(account => {
+              {selectedAccounts.filter(account => account.platform !== 'WORDPRESS' && account.platform !== 'YOUTUBE').map(account => {
                 const platform = PLATFORMS[account.platform as keyof typeof PLATFORMS]
                 const limit = destinationLimit(account.platform, mediaUrls.length > 0)
                 const count = countDestinationCharacters(account.platform, effectiveDestinationText(text, overrides[account.id]), parseXText)
@@ -908,7 +1048,17 @@ export default function ComposePage() {
             {previewAccount ? `Preview · ${previewAccount.name}` : 'Preview'}
           </div>
           <div style={s.preview}>
-            {previewArticle
+            {previewYouTube
+              ? <>
+                  <div style={{ fontWeight: 600, fontSize: 15, color: '#1a1a2e' }}>{previewYouTube.title || 'Untitled video'}</div>
+                  <div style={{ marginTop: 6, color: '#555570', maxHeight: 220, overflow: 'auto', whiteSpace: 'pre-wrap' }}>
+                    {previewYouTube.description || text || 'No description'}
+                  </div>
+                  <div style={{ marginTop: 8, fontSize: 11, color: '#8888a0' }}>
+                    {previewYouTube.privacy === 'public' ? 'Public' : previewYouTube.privacy === 'unlisted' ? 'Unlisted' : 'Private'} · YouTube video
+                  </div>
+                </>
+              : previewArticle
               ? <>
                   <div style={{ fontWeight: 600, fontSize: 15, color: '#1a1a2e' }}>{previewArticle.title || 'Untitled article'}</div>
                   <div style={{ marginTop: 6, color: '#555570', maxHeight: 220, overflow: 'auto', whiteSpace: 'pre-wrap' }}>
@@ -1119,6 +1269,212 @@ function ArticleEditor({ account, value, onChange, uploadProgress, onUploadFeatu
             </div>
           </div>
         )}
+      </div>
+    </div>
+  )
+}
+
+
+function YouTubeEditor({ account, value, onChange, uploadProgress, onUploadThumbnail, onRemoveThumbnail }: {
+  account: SocialAccount
+  value: YouTubeState
+  onChange: (patch: Partial<YouTubeState>) => void
+  uploadProgress: number | null
+  onUploadThumbnail: (file: File) => void
+  onRemoveThumbnail: () => void
+}) {
+  const [categories, setCategories] = useState<Array<{ id: string; title: string }> | null>(null)
+  const [playlists, setPlaylists] = useState<Array<{ id: string; title: string; itemCount: number }> | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+
+  const loadMetadata = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const res = await fetch(`/api/accounts/${account.id}/youtube-metadata`)
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || 'Could not load YouTube categories and playlists')
+      setCategories(data.categories || [])
+      setPlaylists(data.playlists || [])
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load YouTube metadata')
+      setCategories([])
+      setPlaylists([])
+    } finally {
+      setLoading(false)
+    }
+  }, [account.id])
+
+  useEffect(() => { void loadMetadata() }, [loadMetadata])
+
+  const tagCharacters = value.tags.length
+
+  return (
+    <div style={{ border: '1px solid rgba(0,0,0,0.09)', borderRadius: 10, padding: 12, background: '#fbfbfd' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+        <span style={{ width: 22, height: 22, borderRadius: 5, background: '#ff000022', color: '#cc0000', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, fontWeight: 700 }}>▶</span>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: '#1a1a2e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{account.name}</div>
+          {account.handle && <div style={{ fontSize: 11, color: '#888899' }}>@{account.handle}</div>}
+        </div>
+        <span style={{ fontSize: 10, color: '#8888a0' }}>YouTube decides Shorts</span>
+      </div>
+
+      <div>
+        <div style={s.inputLabel}>Video title *</div>
+        <input
+          style={s.input}
+          type="text"
+          aria-label="YouTube title"
+          placeholder="Video title (up to 100 characters)"
+          maxLength={100}
+          value={value.title}
+          onChange={e => onChange({ title: e.target.value })}
+        />
+        <div style={{ fontSize: 10, color: value.title.length > 100 ? '#d94040' : '#aaaabc', textAlign: 'right' }}>{value.title.length}/100</div>
+      </div>
+
+      <div style={{ marginTop: 8 }}>
+        <div style={s.inputLabel}>
+          Description <span style={{ color: '#aaaabc' }}>— defaults to the post caption when left empty</span>
+        </div>
+        <textarea
+          style={{ ...s.input, minHeight: 90, resize: 'vertical' }}
+          aria-label="YouTube description"
+          maxLength={5000}
+          value={value.description}
+          onChange={e => onChange({ description: e.target.value })}
+        />
+      </div>
+
+      <div style={{ marginTop: 8 }}>
+        <div style={s.inputLabel}>Tags <span style={{ color: tagCharacters > 500 ? '#d94040' : '#aaaabc' }}>({tagCharacters}/500 characters, comma separated)</span></div>
+        <input
+          style={s.input}
+          type="text"
+          aria-label="YouTube tags"
+          placeholder="tutorial, postify, howto"
+          value={value.tags}
+          onChange={e => onChange({ tags: e.target.value })}
+        />
+      </div>
+
+      <div style={{ marginTop: 8, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
+        <div>
+          <div style={s.inputLabel}>Category *</div>
+          <select
+            style={s.input}
+            aria-label="YouTube category"
+            value={value.categoryId}
+            onChange={e => onChange({ categoryId: e.target.value })}
+          >
+            <option value="">{loading ? 'Loading…' : 'Choose category'}</option>
+            {(categories ?? []).map(category => (
+              <option key={category.id} value={category.id}>{category.title}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <div style={s.inputLabel}>Visibility</div>
+          <select
+            style={s.input}
+            aria-label="YouTube visibility"
+            value={value.privacy}
+            onChange={e => onChange({ privacy: e.target.value as YouTubeState['privacy'] })}
+          >
+            <option value="private">Private</option>
+            <option value="unlisted">Unlisted</option>
+            <option value="public">Public</option>
+          </select>
+        </div>
+      </div>
+
+      {error && (
+        <div style={{ marginTop: 6, fontSize: 11, color: '#d94040' }}>
+          {error} <button type="button" style={s.btnLink} onClick={() => void loadMetadata()}>Retry</button>
+        </div>
+      )}
+
+      <div style={{ marginTop: 10, display: 'flex', flexWrap: 'wrap', gap: 14, fontSize: 12, color: '#555570' }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <input
+            type="checkbox"
+            aria-label="Made for kids"
+            checked={value.madeForKids}
+            onChange={e => onChange({ madeForKids: e.target.checked })}
+          />
+          Made for kids (required)
+        </label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <input
+            type="checkbox"
+            aria-label="Synthetic media"
+            checked={value.syntheticMedia}
+            onChange={e => onChange({ syntheticMedia: e.target.checked })}
+          />
+          Altered or synthetic content
+        </label>
+      </div>
+
+      {(playlists?.length ?? 0) > 0 && (
+        <div style={{ marginTop: 8 }}>
+          <div style={s.inputLabel}>Playlist (optional)</div>
+          <select
+            style={s.input}
+            aria-label="YouTube playlist"
+            value={value.playlistId}
+            onChange={e => onChange({ playlistId: e.target.value })}
+          >
+            <option value="">No playlist</option>
+            {(playlists ?? []).map(playlist => (
+              <option key={playlist.id} value={playlist.id}>{playlist.title} ({playlist.itemCount})</option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      <div style={{ marginTop: 10 }}>
+        <div style={s.inputLabel}>Custom thumbnail (optional, JPEG/PNG · max 2 MiB)</div>
+        {value.thumbnailUrl ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={value.thumbnailUrl} alt="" style={{ width: 96, height: 54, objectFit: 'cover', borderRadius: 6, border: '1px solid rgba(0,0,0,0.08)' }} />
+            <button type="button" style={s.btnLink} onClick={onRemoveThumbnail}>Remove thumbnail</button>
+          </div>
+        ) : (
+          <label style={{ display: 'inline-block', padding: '7px 10px', border: '1px dashed rgba(0,0,0,0.15)', borderRadius: 7, fontSize: 12, color: '#777790', cursor: 'pointer' }}>
+            <input
+              type="file"
+              accept="image/jpeg,image/png"
+              aria-label="Upload thumbnail"
+              style={{ display: 'none' }}
+              onChange={e => {
+                const file = e.target.files?.[0]
+                if (file) onUploadThumbnail(file)
+                e.target.value = ''
+              }}
+            />
+            {uploadProgress !== null ? `Uploading… ${uploadProgress}%` : 'Upload thumbnail'}
+          </label>
+        )}
+        <div style={{ fontSize: 10, color: '#aaaabc', marginTop: 4 }}>
+          Thumbnails require a verified channel. If YouTube refuses it, the video still publishes.
+        </div>
+      </div>
+
+      <div style={{ marginTop: 10, padding: '8px 10px', border: '1px solid rgba(255,0,0,0.12)', borderRadius: 8, background: 'rgba(255,0,0,0.03)', fontSize: 11, color: '#886666' }}>
+        <div>{YOUTUBE_SHORTS_GUIDANCE}</div>
+        <button
+          type="button"
+          style={{ ...s.btnLink, marginTop: 4 }}
+          onClick={() => {
+            const title = value.title.includes('#Shorts') ? value.title : `${value.title}${value.title.trim() ? ' ' : ''}#Shorts`.slice(0, 100)
+            onChange({ title })
+          }}
+        >
+          Add #Shorts to the title
+        </button>
       </div>
     </div>
   )

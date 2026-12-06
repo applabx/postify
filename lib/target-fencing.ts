@@ -100,7 +100,7 @@ export async function startTargetDispatch(
 }
 
 type TargetOutcome =
-  | { status: 'SUCCESS'; externalPostId: string; externalUrl?: string }
+  | { status: 'SUCCESS'; externalPostId: string; externalUrl?: string; externalStatus?: string }
   | { status: 'FAILED'; errorMessage: string; uncertain?: boolean }
 
 export async function finalizeTarget(
@@ -136,6 +136,7 @@ export async function finalizeTarget(
         status: 'SUCCESS',
         externalPostId: outcome.externalPostId,
         externalUrl: outcome.externalUrl ?? null,
+        externalStatus: outcome.externalStatus ?? null,
         errorMessage: null,
         publishedAt: new Date(),
       } : {

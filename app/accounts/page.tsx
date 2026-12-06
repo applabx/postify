@@ -26,6 +26,7 @@ const CONNECT_PATHS: Record<string, string> = {
   TUMBLR: '/api/oauth/tumblr/start',
   TELEGRAM: '/accounts/connect/telegram',
   WORDPRESS: '/accounts/connect/wordpress',
+  YOUTUBE: '/api/oauth/youtube/start',
 }
 
 export default function AccountsPage() {
@@ -81,7 +82,7 @@ function AccountsContent() {
       if (success === 'linkedin_personal') {
         showToast('✓ LinkedIn personal account connected. Page connection requires additional LinkedIn org permissions.')
       } else {
-        const names: Record<string, string> = { linkedin: 'LinkedIn', meta: 'Meta (Facebook/Instagram/Threads)', twitter: 'X (Twitter)', bluesky: 'Bluesky', pinterest: 'Pinterest', tumblr: 'Tumblr', telegram: 'Telegram channel', wordpress: 'WordPress site' }
+        const names: Record<string, string> = { linkedin: 'LinkedIn', meta: 'Meta (Facebook/Instagram/Threads)', twitter: 'X (Twitter)', bluesky: 'Bluesky', pinterest: 'Pinterest', tumblr: 'Tumblr', telegram: 'Telegram channel', wordpress: 'WordPress site', youtube: 'YouTube channel' }
         showToast(`✓ ${names[success] || success} connected successfully`)
       }
     }
@@ -108,6 +109,11 @@ function AccountsContent() {
         bluesky_failed: 'Bluesky connection failed. Check your handle and app password.',
         telegram_failed: 'Telegram connection failed. Check the bot token and channel permissions.',
         wordpress_failed: 'WordPress connection failed. Check the site URL and Application Password.',
+        youtube_denied: 'YouTube connection was cancelled.',
+        youtube_state_mismatch: 'YouTube authorization failed (state mismatch). Please try again.',
+        youtube_no_channel: 'This Google account has no YouTube channel. Create a channel, then connect again.',
+        youtube_config: 'YouTube is not configured on this server yet (missing Google client credentials).',
+        youtube_failed: 'YouTube connection failed. Check that the Google project has the YouTube Data API enabled.',
       }
       showToast(msgs[error] || `Connection failed: ${error}`, true)
     }
@@ -149,7 +155,7 @@ function AccountsContent() {
     setTimeout(() => setToast(''), 4000)
   }
 
-  const platformOrder = ['LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'THREADS', 'TWITTER', 'BLUESKY', 'TELEGRAM', 'WORDPRESS', 'PINTEREST', 'TUMBLR']
+  const platformOrder = ['LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'THREADS', 'TWITTER', 'BLUESKY', 'TELEGRAM', 'YOUTUBE', 'WORDPRESS', 'PINTEREST', 'TUMBLR']
 
   return (
     <div style={s.page}>

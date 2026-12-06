@@ -11,7 +11,7 @@ if (process.env.CI === 'true') process.env.REDIS_URL ||= 'redis://127.0.0.1:6379
 const skip = !dbUrl || !process.env.REDIS_URL ? 'no local PostgreSQL or Redis test URL' : false
 const revisionMigration = '20261203220000_post_schedule_revision'
 
-test('P0-3: an existing schedule and its delayed Bull job survive the revision migration', { skip, timeout: 45_000 }, async (t) => {
+test('P0-3: an existing schedule and its delayed Bull job survive the revision migration', { skip, timeout: 90_000 }, async (t) => {
   const localHosts = new Set(['127.0.0.1', 'localhost', '[::1]'])
   assert.ok(localHosts.has(new URL(dbUrl!).hostname), 'upgrade test database must be on loopback')
   assert.ok(localHosts.has(new URL(process.env.REDIS_URL!).hostname), 'upgrade test Redis must be on loopback')

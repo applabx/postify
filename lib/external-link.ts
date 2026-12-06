@@ -44,6 +44,8 @@ export function externalPostUrl(
       if (!blog || !/^\d{3,25}$/.test(id)) return null
       return `https://${blog}.tumblr.com/post/${id}`
     }
+    case 'YOUTUBE':
+      return /^[A-Za-z0-9_-]{11}$/.test(id) ? `https://www.youtube.com/watch?v=${id}` : null
     case 'TELEGRAM': {
       // Only public channels expose a stable t.me permalink.
       const username = (handle ?? '').replace(/^@/, '')

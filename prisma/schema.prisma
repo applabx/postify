@@ -84,6 +84,7 @@ enum Platform {
   TUMBLR
   TELEGRAM
   WORDPRESS
+  YOUTUBE
 }
 
 enum AccountType {
@@ -165,6 +166,22 @@ model PostTarget {
   articleCategories Int[]  @default([])
   articleTags       Int[]  @default([])
   featuredImageUrl  String?
+
+  // YouTube destinations: per-target video metadata and upload state.
+  youtubeTitle        String?
+  youtubeDescription  String?
+  youtubeTags         String[] @default([])
+  youtubeCategoryId   String?
+  youtubePrivacy      String?  // public | unlisted | private
+  youtubeMadeForKids  Boolean?
+  youtubeSynthetic    Boolean?
+  youtubeThumbnailUrl String?
+  youtubePlaylistId   String?
+  // Provider-reported state for the delivered asset (privacy/processing/etc).
+  externalStatus      String?
+  // Resumable upload session, persisted so an interrupted upload can resume.
+  resumableUploadUri    String?
+  resumableUploadOffset Int?
 
   @@unique([postId, socialAccountId])
 }

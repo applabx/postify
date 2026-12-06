@@ -2,6 +2,20 @@
 
 Update at the end of every session (keep it short).
 
+## YouTube + Shorts publishing (2026-12-06)
+
+- Google OAuth (offline access, prompt=consent) with scopes `youtube.upload`, `youtube.readonly` and — for playlist assignment — `youtube.force-ssl` (disable with `YOUTUBE_PLAYLIST_WRITES=false`). The callback reads `channels.list?mine=true`, stores every returned channel with encrypted access/refresh tokens and expiry, and upserts on reconnect.
+- Token refresh: YouTube is in the refresh cron/JIT path through Google's token endpoint; an invalid grant forces reconnection.
+- Publishing uses the official resumable protocol: initiate `videos.insert` (snippet + status incl. `selfDeclaredMadeForKids`, `containsSyntheticMedia`), PUT bytes with `Content-Range`, resume on 308 / interrupted PUTs, and persist the session URI/offset on the target (`resumableUploadUri`/`resumableUploadOffset`) so retries continue instead of re-uploading.
+- Bounded processing checks (6 reads, ~24s) report the status YouTube actually granted. A video still processing is stored with `externalStatus=processing`; private/unlisted/public are shown as such and are never upgraded to "Published". Processing rejection (codec/policy) fails definitively with the provider reason; quota/rate-limit/401 errors have dedicated messages.
+- Metadata: title (≤100, no angle brackets), description (≤5000, defaults to the shared caption), tags (≤500 chars), assignable category, privacy, made-for-kids declaration, synthetic-content disclosure, optional thumbnail (JPEG/PNG ≤2 MiB) and playlist. Shorts have no separate API: guidance is ≤3 minutes and vertical/square, `#Shorts` can be added to the title, and YouTube owns classification.
+- Composer: YouTube fields only for selected channels, per-channel metadata, existing video preview/removal; a single video can go to YouTube + Facebook + Telegram with per-destination validation (YouTube 90 MiB, Telegram 20 MB URL cap, etc.). History shows Private/Unlisted/Public/Processing and a View video link only for real 11-char ids (never dry-run ids).
+- Schema: `Platform.YOUTUBE` plus additive PostTarget columns for YouTube metadata, `externalStatus` and resumable session state.
+- Docs-grounded: uploads use a dedicated quota bucket (default 100 uploads/day, 1 unit each) with 10,000 units/day for other calls; OAuth verification is separate from the YouTube API compliance audit (current docs: default-quota uploads are not forced private, but public publishing should be confirmed against the project's verification/audit state). We report the provider's real visibility rather than assuming.
+- Verified: 195 tests, tsc, lint, build; Chromium desktop + mobile acceptance (17 checks) against fixture Google OAuth/YouTube API + Cloudinary/Telegram fixtures: consent denial, multi-channel connect, health, metadata validation, private/unlisted/public publishes, resumable resume after 308, playlist insertion, processing-not-published, quota failure, thumbnail UI, mixed YouTube+Telegram, scheduled worker execution, History links, mobile.
+- Gaps: no real Google project/channel was available (fixture only, no real uploads or paid quota used); thumbnail *delivery* is unit-tested with an injected downloader (browser verified upload/preview/removal); real Cloudinary video download uses the fixture seam locally. Owner must enable the YouTube Data API v3, register the callback URI, add credentials to Coolify, and decide on verification/audit for public uploads.
+
+
 ## WordPress publishing (2026-12-05)
 
 - Self-hosted WordPress via Application Passwords (no OAuth): `POST /api/oauth/wordpress/connect` verifies site `/wp-json/`, identity (`users/me?context=edit`), the REST namespace and `publish_posts` before storing an encrypted `user:app-password` pair. Reconnecting upserts per site; multiple sites supported.

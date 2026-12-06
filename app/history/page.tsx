@@ -15,8 +15,10 @@ interface PostTarget {
   errorMessage?: string
   publishedAt?: string
   externalUrl?: string | null
+  externalStatus?: string | null
   articleStatus?: string | null
   articleTitle?: string | null
+  youtubeTitle?: string | null
   socialAccount: {
     id: string
     platform: string
@@ -173,10 +175,18 @@ export default function HistoryPage() {
               const failCount = post.targets.filter(t => t.status === 'FAILED').length
               const totalCount = post.targets.length
               // A WordPress-only post has no social caption; show its article title.
-              const displayText = post.text?.trim() || post.targets.find(t => t.articleTitle)?.articleTitle || '(no caption)'
+              const displayText = post.text?.trim()
+                || post.targets.find(t => t.articleTitle)?.articleTitle
+                || post.targets.find(t => t.youtubeTitle)?.youtubeTitle
+                || '(no caption)'
               const draftCount = post.targets.filter(t =>
                 t.status === 'SUCCESS' && t.socialAccount.platform === 'WORDPRESS' && t.articleStatus === 'draft').length
               const draftsOnly = totalCount > 0 && successCount === draftCount
+              const successes = post.targets.filter(t => t.status === 'SUCCESS')
+              const youtubeOnly = successes.length > 0 && successes.every(t => t.socialAccount.platform === 'YOUTUBE')
+              const youtubeStatuses = successes.filter(t => t.socialAccount.platform === 'YOUTUBE').map(t => t.externalStatus || 'processing')
+              const youtubeAllProcessing = youtubeOnly && youtubeStatuses.every(status => status === 'processing')
+              const youtubeAllPublic = youtubeOnly && youtubeStatuses.every(status => status === 'public')
               const statusColor = STATUS_COLORS[post.status] || '#9999aa'
 
               return (
@@ -201,7 +211,11 @@ export default function HistoryPage() {
                         {' · '}
                         <span style={{ color: statusColor }}>
                           {post.status === 'PUBLISHED'
-                            ? (draftsOnly ? 'Draft saved to WordPress' : `Published to ${successCount}`)
+                            ? (draftsOnly
+                              ? 'Draft saved to WordPress'
+                              : youtubeOnly && !youtubeAllPublic
+                                ? `Uploaded to YouTube${youtubeAllProcessing ? ' (processing)' : ''}`
+                                : `Published to ${successCount}`)
                             : post.status === 'PARTIAL' ? `${successCount}/${totalCount} succeeded` : post.status === 'FAILED' ? 'Failed' : post.status.toLowerCase()}
                         </span>
                         {post.mediaUrls.length > 0 && ` · ${post.mediaUrls.length} media`}
@@ -296,7 +310,7 @@ export default function HistoryPage() {
                                 )}
                                 {externalUrl ? (
                                   <a href={externalUrl} target="_blank" rel="noopener noreferrer" style={{ fontSize: 11 }}>
-                                    {target.socialAccount.platform === 'WORDPRESS' ? 'View article' : 'View publication'}
+                                    {target.socialAccount.platform === 'WORDPRESS' ? 'View article' : target.socialAccount.platform === 'YOUTUBE' ? 'View video' : 'View publication'}
                                   </a>
                                 ) : isSuccess && target.externalPostId && (
                                   <div style={{ fontSize: 11, color: '#888899', marginTop: 2 }}>Publication ID {target.externalPostId}</div>
@@ -306,7 +320,18 @@ export default function HistoryPage() {
                                 {isSuccess && target.socialAccount.platform === 'WORDPRESS' && target.articleStatus === 'draft' && (
                                   <span style={{ fontSize: 11, color: '#b26a00', background: 'rgba(196,125,0,0.10)', padding: '2px 7px', borderRadius: 4 }}>Draft</span>
                                 )}
-                                {isSuccess && !(target.socialAccount.platform === 'WORDPRESS' && target.articleStatus === 'draft') && (
+                                {isSuccess && target.socialAccount.platform === 'YOUTUBE' && (
+                                  <span style={{
+                                    fontSize: 11,
+                                    padding: '2px 7px',
+                                    borderRadius: 4,
+                                    color: target.externalStatus === 'public' ? '#1a9e65' : target.externalStatus === 'processing' ? '#b26a00' : '#555570',
+                                    background: target.externalStatus === 'public' ? 'rgba(26,158,101,0.08)' : target.externalStatus === 'processing' ? 'rgba(196,125,0,0.10)' : 'rgba(0,0,0,0.05)',
+                                  }}>
+                                    {target.externalStatus === 'public' ? '✓ Public' : target.externalStatus === 'unlisted' ? 'Unlisted' : target.externalStatus === 'private' ? 'Private' : 'Processing'}
+                                  </span>
+                                )}
+                                {isSuccess && target.socialAccount.platform !== 'WORDPRESS' && target.socialAccount.platform !== 'YOUTUBE' && (
                                   <span style={{ fontSize: 11, color: '#1a9e65', background: 'rgba(26,158,101,0.08)', padding: '2px 7px', borderRadius: 4 }}>✓ Published</span>
                                 )}
                                 {isFailed && <span style={{ fontSize: 11, color: '#d94040', background: 'rgba(217,64,64,0.08)', padding: '2px 7px', borderRadius: 4 }}>✕ Failed</span>}

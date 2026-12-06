@@ -18,6 +18,7 @@ interface CalendarPost {
     status: string
     errorMessage?: string | null
     articleTitle?: string | null
+    youtubeTitle?: string | null
     socialAccount: { id: string; platform: string; name: string }
   }>
 }
@@ -307,7 +308,10 @@ export default function CalendarPage() {
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 12, color: '#2a2a3e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {p.text?.trim() || p.targets.find(target => target.articleTitle)?.articleTitle || '(no text)'}
+                {p.text?.trim()
+                  || p.targets.find(target => target.articleTitle)?.articleTitle
+                  || p.targets.find(target => target.youtubeTitle)?.youtubeTitle
+                  || '(no text)'}
               </div>
               <div style={{ fontSize: 11, color: '#888899' }}>
                 {(p.scheduledAt || p.publishedAt) ? formatInZone(p.scheduledAt || p.publishedAt!) : ''} · {p.status.toLowerCase()}

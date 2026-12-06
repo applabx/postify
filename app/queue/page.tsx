@@ -13,6 +13,7 @@ interface ScheduledPost {
     id: string
     status: string
     articleTitle?: string | null
+    youtubeTitle?: string | null
     socialAccount: {
       id: string
       platform: string
@@ -178,7 +179,10 @@ function PostCard({ post, onCancel, cancelling }: {
 
       {/* Post text preview */}
       <div style={{ ...s.textPreview, WebkitLineClamp: expanded ? undefined : 2 }}>
-        {post.text?.trim() || post.targets.find(target => target.articleTitle)?.articleTitle || '(no caption)'}
+        {post.text?.trim()
+          || post.targets.find(target => target.articleTitle)?.articleTitle
+          || post.targets.find(target => target.youtubeTitle)?.youtubeTitle
+          || '(no caption)'}
       </div>
 
       {/* Media thumbnails */}
