@@ -3,11 +3,14 @@
 // signed-upload contract the app expects (multipart fields + JSON response) and
 // records every request so the test can assert what was sent.
 import http from 'node:http'
-import { appendFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 
 const PORT = Number(process.env.FAKE_CLOUDINARY_PORT || 4310)
 const LOG = process.env.FAKE_CLOUDINARY_LOG || '/tmp/opencode/fake-cloudinary.log'
+const MEDIA_DIR = process.env.FAKE_CLOUDINARY_MEDIA_DIR || '/tmp/opencode/media-fixtures'
 writeFileSync(LOG, '')
+mkdirSync(MEDIA_DIR, { recursive: true })
 
 const server = http.createServer(async (req, res) => {
   if (req.method !== 'POST') {
@@ -47,6 +50,9 @@ const server = http.createServer(async (req, res) => {
 
   const format = resource === 'video' ? 'mp4' : 'jpg'
   const cloud = url.pathname.split('/')[2]
+  // Store the bytes so local fixture downloads can serve the managed asset.
+  const bytes = Buffer.from(await file.arrayBuffer())
+  writeFileSync(join(MEDIA_DIR, basename(`${publicId}.${format}`)), bytes)
   const payload = {
     secure_url: `https://res.cloudinary.com/${cloud}/${resource}/upload/v1712000000/${publicId}.${format}`,
     public_id: publicId,

@@ -5,6 +5,7 @@ import { getLinkedInMemberUrn, linkedInApiVersion } from './oauth/linkedin'
 import { getFacebookPages, getInstagramAccount, getMetaEffectiveExpiry, getMetaTokenInfo, META_GRAPH_VERSION, type MetaTokenInfo } from './oauth/meta'
 import { inspectTelegramChannel } from './oauth/telegram'
 import { inspectWordPressSite, splitBasicCredential } from './oauth/wordpress'
+import { listYouTubeChannels } from './youtube'
 
 const META_PUBLISH_SCOPES = ['pages_manage_posts', 'pages_show_list', 'instagram_content_publish'] as const
 const bearer = (token: string) => ({
@@ -72,6 +73,18 @@ export async function inspectProviderAccount(account: SocialAccount) {
         pageTasks: page?.tasks?.filter((task: unknown) => typeof task === 'string') ?? null,
         instagramLinked: linked,
         publishAccess: 'unverified',
+      }
+    }
+    case 'YOUTUBE': {
+      const channels = await listYouTubeChannels(token)
+      const channel = channels.find(candidate => candidate.id === account.externalId)
+      return {
+        version: 'v3',
+        tokenAccepted: true,
+        identityMatches: Boolean(channel),
+        // Upload scope is granted at connect; actual upload is not exercised here.
+        publishAccess: 'unverified',
+        channelTitle: channel?.title ?? null,
       }
     }
     case 'WORDPRESS': {

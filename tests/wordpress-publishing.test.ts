@@ -403,7 +403,9 @@ test('WordPress future schedules wait, due schedules publish, and failures are c
   try {
     let calls = 0
     http.defaults.adapter = (async () => { calls++; return { data: { id: 600, link: `${SITE}/x/`, status: 'publish' }, status: 200, headers: { 'content-type': 'application/json' } } }) as any
-    const future = await createArticlePost(prisma, user.id, account.id, { scheduledAt: new Date(Date.now() + 3_600_000), status: 'SCHEDULED' })
+    // Far beyond the schedule-recovery horizon so parallel recovery tests do
+    // not enqueue (or count) this fixture post.
+    const future = await createArticlePost(prisma, user.id, account.id, { scheduledAt: new Date(Date.now() + 3 * 24 * 3_600_000), status: 'SCHEDULED' })
     await publishPost(future.id)
     assert.equal(calls, 0, 'a future schedule must not publish early')
     const futureTarget = await prisma.postTarget.findFirstOrThrow({ where: { postId: future.id } })

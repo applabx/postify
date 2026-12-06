@@ -2,6 +2,7 @@ import { http } from './oauth/http'
 import { decryptSecret } from './secrets'
 import { inspectTelegramChannel } from './oauth/telegram'
 import { inspectWordPressSite, splitBasicCredential } from './oauth/wordpress'
+import { listYouTubeChannels } from './youtube'
 
 /**
  * Non-destructive connection diagnostics.
@@ -45,6 +46,10 @@ export interface HealthResult {
   error: string | null
 }
 
+class YouTubeChannelError extends Error {
+  constructor() { super('This Google account has no YouTube channel. Create one and reconnect.') }
+}
+
 class WordPressCredentialError extends Error {
   constructor() { super('WordPress credentials are invalid — reconnect the site.') }
 }
@@ -68,7 +73,7 @@ export function baseHealth(account: AccountLike, now = Date.now()): HealthResult
     identityDetail: null,
     apiVersion: null,
     publishingCapability: [
-      'LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'TWITTER', 'BLUESKY', 'PINTEREST', 'TUMBLR', 'TELEGRAM', 'WORDPRESS',
+      'LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'TWITTER', 'BLUESKY', 'PINTEREST', 'TUMBLR', 'TELEGRAM', 'WORDPRESS', 'YOUTUBE',
     ].includes(account.platform) ? 'implemented' : 'unsupported',
     reconnectRequired: account.isActive === false || expired,
     checkedAt: new Date(now).toISOString(),
@@ -127,6 +132,27 @@ export async function probeIdentity(account: AccountLike): Promise<HealthResult>
       case 'PINTEREST': {
         const res = await http.get('https://api.pinterest.com/v5/user_account', { headers, timeout })
         return { ...result, identity: 'confirmed', identityDetail: String(res.data?.username ?? '') }
+      }
+      case 'YOUTUBE': {
+        try {
+          const channels = await listYouTubeChannels(token)
+          const channel = channels.find(candidate => candidate.id === account.externalId) ?? channels[0]
+          if (!channel) throw new YouTubeChannelError()
+          return {
+            ...result,
+            identity: 'confirmed',
+            identityDetail: channel.title,
+            apiVersion: 'v3',
+          }
+        } catch (error) {
+          const status = (error as { response?: { status?: number } })?.response?.status
+          return {
+            ...result,
+            identity: 'failed',
+            error: error instanceof Error ? error.message : 'YouTube check failed',
+            reconnectRequired: status === 401 || status === 403 || result.reconnectRequired,
+          }
+        }
       }
       case 'WORDPRESS': {
         try {

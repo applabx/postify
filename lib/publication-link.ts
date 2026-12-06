@@ -16,6 +16,8 @@ export function publicationLink(platform: string, id: string | null | undefined,
       const match = id.match(/^at:\/\/(did:[a-z0-9]+:[a-zA-Z0-9._:%-]+)\/app\.bsky\.feed\.post\/([a-zA-Z0-9_-]+)$/)
       return match ? `https://bsky.app/profile/${encodeURIComponent(match[1])}/post/${match[2]}` : null
     }
+    case 'YOUTUBE':
+      return /^[A-Za-z0-9_-]{11}$/.test(id) ? `https://www.youtube.com/watch?v=${id}` : null
     case 'TELEGRAM': {
       // Public channels only: t.me/<username>/<message_id>. Private channels
       // and dry-run identifiers have no reliable permalink, so return null.

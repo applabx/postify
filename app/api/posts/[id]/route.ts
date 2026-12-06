@@ -7,6 +7,8 @@ import { safeError } from '@/lib/safe-error'
 import { getManagedImageSize, validateManagedMedia } from '@/lib/managed-media'
 import { ArticleMapSchema } from '@/lib/article-schema'
 import { articleStorageColumns, normalizeArticle, type ArticleFields } from '@/lib/wordpress-article'
+import { YouTubeMapSchema } from '@/lib/youtube-schema'
+import { normalizeYouTubeMeta, type YouTubeMeta } from '@/lib/youtube-meta'
 import { z } from 'zod'
 import { detectMediaType, effectiveDestinationText } from '@/lib/platforms'
 import { validateServerDestinationContent } from '@/lib/platform-validation'
@@ -107,6 +109,7 @@ const EditPostSchema = z.object({
   targetAccountIds: z.array(z.string().min(1).max(128)).max(50).optional(),
   overrides: z.record(z.string(), z.string().max(63206)).optional(),
   articles: ArticleMapSchema,
+  youtube: YouTubeMapSchema,
   scheduledAt: z.string().datetime({ offset: true }).nullable().optional(),
   expectedUpdatedAt: z.string().datetime().optional(),
 })
@@ -192,6 +195,13 @@ export async function PATCH(
     if (!normalized.ok) return NextResponse.json({ error: normalized.error, accountId }, { status: 400 })
     articleByAccount.set(accountId, normalized.article)
   }
+  const youtubeByAccount = new Map<string, YouTubeMeta>()
+  for (const [accountId, input] of Object.entries(body.youtube ?? {})) {
+    if (!targetIdSet.has(accountId)) continue
+    const normalized = normalizeYouTubeMeta({ ...input, description: input.description ?? (text ?? post.text) })
+    if (!normalized.ok) return NextResponse.json({ error: normalized.error, accountId }, { status: 400 })
+    youtubeByAccount.set(accountId, normalized.meta)
+  }
 
   const newIds = targetIds.filter(id => !originalTargets.has(id))
   const newAccounts = await prisma.socialAccount.findMany({
@@ -215,14 +225,30 @@ export async function PATCH(
       status: target.articleStatus === 'draft' ? 'draft' : 'publish',
     }
   }
+  const originalYouTube = (target: (typeof post.targets)[number] | undefined): YouTubeMeta | null => {
+    if (!target?.youtubeTitle) return null
+    return {
+      title: target.youtubeTitle,
+      description: target.youtubeDescription ?? '',
+      tags: target.youtubeTags ?? [],
+      categoryId: target.youtubeCategoryId ?? '',
+      privacy: (target.youtubePrivacy as YouTubeMeta['privacy']) ?? 'private',
+      madeForKids: target.youtubeMadeForKids ?? false,
+      syntheticMedia: target.youtubeSynthetic ?? false,
+      thumbnailUrl: target.youtubeThumbnailUrl ?? undefined,
+      playlistId: target.youtubePlaylistId ?? undefined,
+    }
+  }
   const targets = targetIds.map(accountId => {
     const original = originalTargets.get(accountId)
     const article = articleByAccount.get(accountId) ?? originalArticle(original)
+    const video = youtubeByAccount.get(accountId) ?? originalYouTube(original)
     return {
       accountId,
       original,
       account: original?.socialAccount ?? accounts.get(accountId),
       article,
+      video,
       content: article?.content ?? (body.overrides?.[accountId]?.trim() ?? original?.content ?? null),
     }
   })
@@ -232,7 +258,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Select at least one destination before scheduling' }, { status: 400 })
     }
     const mediaSizesBytes = mediaUrls.map(getManagedImageSize)
-    for (const { accountId, account, content, article } of targets) {
+    for (const { accountId, account, content, article, video } of targets) {
       if (!account?.isActive || account.userId !== session.user.id) {
         return NextResponse.json({ error: 'Reconnect or remove the unavailable destination' }, { status: 400 })
       }
@@ -240,6 +266,13 @@ export async function PATCH(
         if (!article) return NextResponse.json({ error: 'Add an article title and content for this WordPress site.', accountId }, { status: 400 })
         if (article.featuredImageUrl) {
           const imageError = validateManagedMedia([article.featuredImageUrl], ['image'], { ownerId: session.user.id })
+          if (imageError) return NextResponse.json({ error: imageError, accountId }, { status: 400 })
+        }
+      }
+      if (account.platform === 'YOUTUBE') {
+        if (!video) return NextResponse.json({ error: 'Add a title and metadata for this YouTube channel.', accountId }, { status: 400 })
+        if (video.thumbnailUrl) {
+          const imageError = validateManagedMedia([video.thumbnailUrl], ['image'], { ownerId: session.user.id })
           if (imageError) return NextResponse.json({ error: imageError, accountId }, { status: 400 })
         }
       }
@@ -251,6 +284,7 @@ export async function PATCH(
         mediaTypes,
         mediaSizesBytes,
         ...(article && { article }),
+        ...(video && { youtube: video }),
       })
       if (error) return NextResponse.json({ error, accountId }, { status: 400 })
     }
@@ -276,14 +310,38 @@ export async function PATCH(
           ...(target.article
             ? articleStorageColumns(target.article)
             : { content: target.content || null }),
+          ...(target.video && {
+            youtubeTitle: target.video.title,
+            youtubeDescription: target.video.description || null,
+            youtubeTags: target.video.tags,
+            youtubeCategoryId: target.video.categoryId,
+            youtubePrivacy: target.video.privacy,
+            youtubeMadeForKids: target.video.madeForKids,
+            youtubeSynthetic: target.video.syntheticMedia,
+            youtubeThumbnailUrl: target.video.thumbnailUrl ?? null,
+            youtubePlaylistId: target.video.playlistId ?? null,
+          }),
         })),
       })
     }
-    for (const { accountId, original, content, article } of targets) {
+    for (const { accountId, original, content, article, video } of targets) {
       if (!original) continue
       const data: Record<string, unknown> = {}
       if (articleByAccount.has(accountId) && article) Object.assign(data, articleStorageColumns(article))
       else if (original.content !== (content || null)) data.content = content || null
+      if (youtubeByAccount.has(accountId) && video) {
+        Object.assign(data, {
+          youtubeTitle: video.title,
+          youtubeDescription: video.description || null,
+          youtubeTags: video.tags,
+          youtubeCategoryId: video.categoryId,
+          youtubePrivacy: video.privacy,
+          youtubeMadeForKids: video.madeForKids,
+          youtubeSynthetic: video.syntheticMedia,
+          youtubeThumbnailUrl: video.thumbnailUrl ?? null,
+          youtubePlaylistId: video.playlistId ?? null,
+        })
+      }
       if (Object.keys(data).length) {
         await tx.postTarget.update({ where: { id: original.id }, data })
       }

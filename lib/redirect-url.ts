@@ -11,7 +11,9 @@
  * app URL instead.
  */
 export function appUrl(): string {
-  return process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
+  // APP_REDIRECT_BASE is a local-fixture override: NEXT_PUBLIC_APP_URL is
+  // inlined at build time and must stay the public https URL in production.
+  return process.env.APP_REDIRECT_BASE || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
 }
 
 export function redirectTo(path: string): string {

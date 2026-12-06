@@ -110,6 +110,16 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [ ] Verify one real site + Application Password on production (owner action)
 - [ ] Optional: verify featured-image delivery against a real Cloudinary account/site
 
+## YouTube (2026-12-06)
+
+- [x] Google OAuth, channel identity, multiple channels, reconnect, token refresh, health
+- [x] Resumable uploads with 308/network resume and persisted session state
+- [x] Metadata: title/description/tags/category/privacy/made-for-kids/synthetic, thumbnail, playlist
+- [x] Bounded processing states (processing vs private/unlisted/public), quota/permission errors
+- [x] Composer per-channel fields, mixed video destination, scheduling, History links
+- [ ] Owner: create the Google project, enable YouTube Data API v3, add callback URI + credentials, decide OAuth verification/API audit for public uploads
+- [ ] Optional: real end-to-end upload with an authorized channel (not run here; no paid quota used)
+
 ## P3 / features
 
 - [ ] Drafts, edit/reschedule, retry failed targets, content calendar
