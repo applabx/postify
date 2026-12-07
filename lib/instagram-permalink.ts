@@ -1,5 +1,5 @@
 import { http } from './oauth/http'
-import { META_GRAPH_VERSION } from './oauth/meta'
+import { META_GRAPH_ORIGIN, META_GRAPH_VERSION } from './oauth/meta'
 import { prisma } from './prisma'
 import { isInstagramMediaId } from './publication-link'
 import { decryptSecret } from './secrets'
@@ -21,7 +21,7 @@ export async function getOwnedInstagramPermalink(ownerId: string, postId: string
   if (!token) return null
 
   const { data } = await http.get<{ permalink?: string }>(
-    `https://graph.facebook.com/${META_GRAPH_VERSION}/${target.externalPostId}`,
+    `${META_GRAPH_ORIGIN}/${META_GRAPH_VERSION}/${target.externalPostId}`,
     {
       params: { fields: 'permalink' },
       headers: { Authorization: `Bearer ${token}` },

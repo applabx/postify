@@ -89,6 +89,24 @@ test('WordPress validates the article fields instead of the social caption', () 
   assert.match(validateDestinationContent({ ...wp, accountType: 'PAGE', article }) ?? '', /Reconnect this WordPress site/)
 })
 
+test('Instagram Reels validate format, duration, aspect and carousel limits', () => {
+  const ig = { platform: 'INSTAGRAM', accountType: 'PERSONAL', text: 'Caption', mediaUrls: [] as string[] }
+  const video = { mediaUrls: [mp4], mediaTypes: ['video'], videoDurationSeconds: 12, videoWidth: 1080, videoHeight: 1920 }
+  assert.equal(validateDestinationContent({ ...ig, ...video }), null)
+  assert.match(validateDestinationContent({ ...ig, ...video, videoDurationSeconds: 2 }) ?? '', /between 3 seconds and 15 minutes/)
+  assert.match(validateDestinationContent({ ...ig, ...video, videoDurationSeconds: 901 }) ?? '', /between 3 seconds and 15 minutes/)
+  assert.match(validateDestinationContent({ ...ig, ...video, videoWidth: 3, videoHeight: 1080 }) ?? '', /aspect ratio/)
+  assert.match(validateDestinationContent({ ...ig, ...video, videoWidth: 4000, videoHeight: 300 }) ?? '', /aspect ratio/)
+  assert.match(validateDestinationContent({ ...ig, mediaUrls: [mp4, mp4], mediaTypes: ['video', 'video'] }) ?? '', /single video/)
+  assert.match(validateDestinationContent({ ...ig, mediaUrls: [mp4], mediaTypes: ['video'], mediaSizesBytes: [91 * 1024 * 1024] }) ?? '', /90 MiB/)
+  assert.match(validateDestinationContent({ ...ig, mediaUrls: [mp4], mediaTypes: ['image'] }) ?? '', /image formats: JPEG/)
+  assert.match(validateDestinationContent({ ...ig, mediaUrls: [jpeg, mp4], mediaTypes: ['image', 'video'] }) ?? '', /single video/)
+  assert.match(validateDestinationContent({ ...ig, mediaUrls: [jpeg], instagram: { coverUrl: 'http://insecure.test/a.jpg' } }) ?? '', /cover image/)
+  const album = Array.from({ length: 10 }, (_, i) => jpeg.replace('photo.jpg', `photo${i}.jpg`))
+  assert.equal(validateDestinationContent({ ...ig, mediaUrls: album }), null)
+  assert.match(validateDestinationContent({ ...ig, mediaUrls: [...album, jpeg.replace('.jpg', '-x.jpg')] }) ?? '', /up to 10 images/)
+})
+
 test('YouTube requires one video and its own metadata', () => {
   const youtube = {
     platform: 'YOUTUBE', accountType: 'CHANNEL', text: '', mediaUrls: [] as string[],

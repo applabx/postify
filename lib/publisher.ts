@@ -8,8 +8,12 @@ import {
   uploadLinkedInImage,
 } from '@/lib/oauth/linkedin'
 import {
+  createInstagramReelContainer,
+  InstagramApiError,
   postToFacebookPage,
   postToInstagram,
+  publishInstagramContainer,
+  waitForInstagramContainer,
 } from '@/lib/oauth/meta'
 import { postTweet, postToBluesky, postToPinterest, postToTumblr, uploadBlueskyBlob } from "@/lib/oauth/platforms"
 import { postToTelegram } from '@/lib/oauth/telegram'
@@ -51,6 +55,9 @@ type PostTarget = {
   youtubePlaylistId?: string | null
   resumableUploadUri?: string | null
   resumableUploadOffset?: number | null
+  providerContainerId?: string | null
+  instagramShareToFeed?: boolean | null
+  instagramCoverUrl?: string | null
   socialAccount: SocialAccount
 }
 
@@ -132,6 +139,9 @@ export async function publishPost(
             youtubePlaylistId: target.youtubePlaylistId,
             resumableUploadUri: target.resumableUploadUri,
             resumableUploadOffset: target.resumableUploadOffset,
+            providerContainerId: target.providerContainerId,
+            instagramShareToFeed: target.instagramShareToFeed,
+            instagramCoverUrl: target.instagramCoverUrl,
             articleTitle: target.articleTitle,
             articleExcerpt: target.articleExcerpt,
             articleSlug: target.articleSlug,
@@ -221,6 +231,12 @@ async function publishToTarget(
         playlistId: target.youtubePlaylistId ?? undefined,
       },
     }),
+    ...(acc.platform === 'INSTAGRAM' && {
+      instagram: {
+        shareToFeed: target.instagramShareToFeed ?? true,
+        coverUrl: target.instagramCoverUrl ?? undefined,
+      },
+    }),
     ...(acc.platform === 'WORDPRESS' && {
       article: {
         title: target.articleTitle ?? '',
@@ -280,20 +296,78 @@ async function publishToTarget(
         }, dispatch),
       }
 
-    case 'INSTAGRAM':
-      if (!mediaUrls.length) {
-        throw new Error('Instagram requires at least one image')
+    case 'INSTAGRAM': {
+      const token = pageToken || accessToken
+      if (!mediaUrls.length) throw new Error('Instagram requires at least one image or a Reels video')
+      const kind = mediaTypes?.[0] ?? detectMediaType(mediaUrls[0])
+
+      if (kind === 'video') {
+        // Reels: create (or reuse) the media container, wait for processing,
+        // then publish. Container creation is not publication.
+        let containerId = target.providerContainerId ?? null
+        if (!containerId) {
+          containerId = await createInstagramReelContainer({
+            igAccountId: acc.externalId,
+            pageAccessToken: token,
+            videoUrl: mediaUrls[0],
+            caption: text,
+            shareToFeed: target.instagramShareToFeed ?? true,
+            coverUrl: target.instagramCoverUrl ?? undefined,
+          })
+          await prisma.postTarget.updateMany({
+            where: { id: target.id },
+            data: { providerContainerId: containerId, externalStatus: 'processing' },
+          })
+        }
+
+        const status = await waitForInstagramContainer({ containerId, pageAccessToken: token })
+        if (status === 'FINISHED') {
+          const mediaId = await dispatch(() => publishInstagramContainer({
+            igAccountId: acc.externalId,
+            pageAccessToken: token,
+            containerId: containerId as string,
+          }))
+          return { externalId: mediaId, externalStatus: 'published' }
+        }
+        if (status === 'PUBLISHED') {
+          // The container was already published; never publish it twice. Run
+          // this through dispatch so the outcome is recorded as ambiguous
+          // (verification required) rather than a definitive failure.
+          await dispatch(async () => {
+            throw new Error('Instagram already published this Reel container. Verify it on Instagram before retrying.')
+          })
+        }
+        if (status === 'ERROR' || status === 'EXPIRED') {
+          await prisma.postTarget.updateMany({
+            where: { id: target.id },
+            data: { providerContainerId: null, externalStatus: 'failed' },
+          })
+          throw new InstagramApiError(
+            status === 'EXPIRED'
+              ? 'Instagram expired the Reel container (24-hour limit). Retry to create a new container.'
+              : 'Instagram could not process this Reel. Retry to create a new container with a supported video.',
+            { status: 422, data: {} },
+          )
+        }
+        await prisma.postTarget.updateMany({ where: { id: target.id }, data: { externalStatus: 'processing' } })
+        throw new InstagramApiError(
+          'Instagram is still processing this Reel. Retry this destination once processing finishes; the existing container will be reused.',
+          { status: 422, data: {} },
+        )
       }
+
+      const mediaType = mediaUrls.length > 1 ? 'CAROUSEL' : 'IMAGE'
       return {
         externalId: await postToInstagram({
           igAccountId: acc.externalId,
-          pageAccessToken: pageToken || accessToken,
+          pageAccessToken: token,
           caption: text,
           mediaUrl: mediaUrls[0],
           mediaUrls,
-          mediaType: 'IMAGE',
+          mediaType,
         }, dispatch),
       }
+    }
 
     case 'TWITTER':
       return { externalId: await dispatch(() => postTweet({ accessToken, text })) }

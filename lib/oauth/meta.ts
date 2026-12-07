@@ -3,7 +3,9 @@ import { http } from './http'
 // Graph API version is configurable so a deprecated version can be raised
 // without a code change. v19.0 is past its support window; v23.0 is current.
 export const META_GRAPH_VERSION = process.env.META_GRAPH_VERSION || 'v23.0'
-const META_GRAPH = `https://graph.facebook.com/${META_GRAPH_VERSION}`
+// META_GRAPH_ORIGIN is a local-fixture override; production uses graph.facebook.com.
+export const META_GRAPH_ORIGIN = process.env.META_GRAPH_ORIGIN || 'https://graph.facebook.com'
+const META_GRAPH = `${META_GRAPH_ORIGIN}/${META_GRAPH_VERSION}`
 const META_AUTH = 'https://www.facebook.com/dialog/oauth'
 
 // ─── Step 1: Auth URL ─────────────────────────────────────────────────────────
@@ -224,6 +226,121 @@ export async function getThreadsProfile(accessToken: string) {
 // ──────────────────────────────────────────────────────────────────────────────
 
 type DispatchPublication = (send: () => Promise<string>) => Promise<string>
+
+// ─── Instagram Errors and Containers ───────────────────────────────────────
+
+/** Actionable Instagram failure; 4xx responses stay definitive for the publisher. */
+export class InstagramApiError extends Error {
+  readonly response?: { status: number; data: unknown }
+
+  constructor(message: string, response?: { status: number; data: unknown }) {
+    super(message)
+    if (response && response.status < 500 && response.status !== 408 && response.status !== 409) {
+      this.response = response
+    }
+  }
+}
+
+function instagramError(error: unknown): InstagramApiError {
+  const response = (error as { response?: { status?: number; data?: { error?: { code?: number; error_subcode?: number; message?: string } } } })?.response
+  const status = response?.status ?? 0
+  const code = response?.data?.error?.code
+  const subcode = response?.data?.error?.error_subcode
+  const message = String(response?.data?.error?.message || '')
+  let text: string
+  if (code === 190) text = 'Instagram rejected the stored authorization. Reconnect the account in Accounts.'
+  else if (subcode === 36003 || /aspect ratio/i.test(message)) text = 'Instagram rejected the Reel aspect ratio. Use a 9:16 vertical video (accepted range 0.01:1 to 10:1).'
+  else if (/duration|too short|too long/i.test(message)) text = 'Instagram rejected the Reel duration. It must be between 3 seconds and 15 minutes.'
+  else if (/file size|too large|size of the file/i.test(message)) text = 'Instagram rejected the file size. Reels may be up to 300 MB; Postify uploads are limited to 90 MiB.'
+  else if (/publishing limit|content_publishing_limit|maximum number of posts|24 hours/i.test(message)) {
+    text = 'This Instagram account reached its 24-hour publishing limit. Try again later.'
+  }
+  else if (code === 4 || code === 17 || code === 32 || code === 613 || /rate limit|too many/i.test(message)) {
+    text = 'Instagram rate-limited this request. Wait a few minutes before retrying.'
+  }
+  else if (status >= 500) text = 'Instagram is unavailable right now — the Reel may not have been published. Check the account before retrying.'
+  else text = `Instagram rejected the Reel${message ? `: ${message.slice(0, 160)}` : '.'}`
+  return new InstagramApiError(text, response?.status ? { status: response.status, data: response.data } : undefined)
+}
+
+/** Creates a Reels media container (media_type=REELS) and returns its id. */
+export async function createInstagramReelContainer(params: {
+  igAccountId: string
+  pageAccessToken: string
+  videoUrl: string
+  caption: string
+  shareToFeed?: boolean
+  coverUrl?: string
+}): Promise<string> {
+  try {
+    const res = await http.post(`${META_GRAPH}/${params.igAccountId}/media`, {
+      media_type: 'REELS',
+      video_url: params.videoUrl,
+      caption: params.caption,
+      ...(params.shareToFeed !== undefined && { share_to_feed: params.shareToFeed }),
+      ...(params.coverUrl && { cover_url: params.coverUrl }),
+      access_token: params.pageAccessToken,
+    })
+    if (!res.data?.id) throw new InstagramApiError('Instagram created no Reels container.', { status: 502, data: res.data })
+    return String(res.data.id)
+  } catch (error) {
+    if (error instanceof InstagramApiError) throw error
+    throw instagramError(error)
+  }
+}
+
+/** Media container status: EXPIRED, ERROR, FINISHED, IN_PROGRESS, PUBLISHED. */
+export async function getInstagramContainerStatus(params: {
+  containerId: string
+  pageAccessToken: string
+}): Promise<string> {
+  try {
+    const res = await http.get(`${META_GRAPH}/${params.containerId}`, {
+      params: { fields: 'status_code', access_token: params.pageAccessToken },
+    })
+    return String(res.data?.status_code || 'IN_PROGRESS').toUpperCase()
+  } catch (error) {
+    throw instagramError(error)
+  }
+}
+
+export async function publishInstagramContainer(params: {
+  igAccountId: string
+  pageAccessToken: string
+  containerId: string
+}): Promise<string> {
+  try {
+    const res = await http.post(`${META_GRAPH}/${params.igAccountId}/media_publish`, {
+      creation_id: params.containerId,
+      access_token: params.pageAccessToken,
+    })
+    if (!res.data?.id) throw new InstagramApiError('Instagram published no media id for the Reel.', { status: 502, data: res.data })
+    return String(res.data.id)
+  } catch (error) {
+    if (error instanceof InstagramApiError) throw error
+    throw instagramError(error)
+  }
+}
+
+/** Bounded polling until the container is ready, fails or the budget expires. */
+export async function waitForInstagramContainer(params: {
+  containerId: string
+  pageAccessToken: string
+  attempts?: number
+  intervalMs?: number
+  sleep?: (ms: number) => Promise<void>
+}): Promise<string> {
+  const attempts = Math.max(1, params.attempts ?? Number(process.env.INSTAGRAM_CONTAINER_CHECKS || 10))
+  const intervalMs = Math.max(0, params.intervalMs ?? Number(process.env.INSTAGRAM_CONTAINER_INTERVAL_MS || 4000))
+  const sleep = params.sleep ?? ((ms: number) => new Promise(resolve => setTimeout(resolve, ms)))
+  let status = await getInstagramContainerStatus(params)
+  for (let check = 1; check < attempts; check++) {
+    if (status === 'FINISHED' || status === 'ERROR' || status === 'EXPIRED' || status === 'PUBLISHED') return status
+    await sleep(intervalMs)
+    status = await getInstagramContainerStatus(params)
+  }
+  return status
+}
 
 // Post to Facebook Page
 export async function postToFacebookPage(params: {

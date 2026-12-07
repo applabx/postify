@@ -23,7 +23,13 @@ function payloadHash(input: {
   mediaUrls: string[]
   status: string
   scheduledAt: Date | null
-  targets: Array<{ socialAccountId: string; content?: string | null; article?: ArticleFields | null; youtube?: YouTubeMeta | null }>
+  targets: Array<{
+    socialAccountId: string
+    content?: string | null
+    article?: ArticleFields | null
+    youtube?: YouTubeMeta | null
+    instagram?: { shareToFeed?: boolean; coverUrl?: string } | null
+  }>
 }): string {
   const canonical = JSON.stringify({
     text: input.text,
@@ -31,7 +37,7 @@ function payloadHash(input: {
     status: input.status,
     scheduledAt: input.scheduledAt ? input.scheduledAt.toISOString() : null,
     targets: [...input.targets]
-      .map((t) => `${t.socialAccountId}:${(t.content ?? '').trim()}:${t.article ? JSON.stringify(t.article) : ''}:${t.youtube ? JSON.stringify(t.youtube) : ''}`)
+      .map((t) => `${t.socialAccountId}:${(t.content ?? '').trim()}:${t.article ? JSON.stringify(t.article) : ''}:${t.youtube ? JSON.stringify(t.youtube) : ''}:${t.instagram ? JSON.stringify(t.instagram) : ''}`)
       .sort(),
   })
   return createHash('sha256').update(canonical).digest('hex')
@@ -45,7 +51,13 @@ type Submission = {
   mediaTypes: string[]
   status: 'DRAFT' | 'SCHEDULED' | 'PUBLISHING'
   scheduledAt: Date | null
-  targets: Array<{ socialAccountId: string; content?: string | null; article?: ArticleFields | null; youtube?: YouTubeMeta | null }>
+  targets: Array<{
+    socialAccountId: string
+    content?: string | null
+    article?: ArticleFields | null
+    youtube?: YouTubeMeta | null
+    instagram?: { shareToFeed?: boolean; coverUrl?: string } | null
+  }>
 }
 
 export class SubmissionKeyRequiredError extends Error {
@@ -104,6 +116,10 @@ export async function createPostIdempotent(input: Submission): Promise<{ post: {
               youtubeSynthetic: t.youtube.syntheticMedia,
               youtubeThumbnailUrl: t.youtube.thumbnailUrl ?? null,
               youtubePlaylistId: t.youtube.playlistId ?? null,
+            }),
+            ...(t.instagram && {
+              instagramShareToFeed: t.instagram.shareToFeed ?? null,
+              instagramCoverUrl: t.instagram.coverUrl ?? null,
             }),
           })),
         },

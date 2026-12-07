@@ -88,6 +88,7 @@ export function registerPublishProcessor(queue: Bull.Queue): void {
   // so platform tokens (X, Bluesky, Meta, Pinterest) were never refreshed.
   // A Bull repeatable job keeps it inside the existing queue infrastructure.
   void registerTokenRefreshSchedule(queue)
+  void registerStatusRefreshSchedule(queue)
 
   // ─── Event handlers ───────────────────────────────────────────────────
   queue.on('completed', (job, result) => {
@@ -104,6 +105,34 @@ export function registerPublishProcessor(queue: Bull.Queue): void {
     console.warn(`[Queue] Job ${job.id} stalled`)
     safeCaptureMessage('Queue job stalled', 'warning', { phase: 'queue-job-stalled', jobId: String(job.id) })
   })
+}
+
+export const STATUS_REFRESH_JOB = 'status-refresh'
+
+/** Slow repeatable status refresh for processing YouTube videos and Instagram
+ * Reels containers. Read-only: it never uploads or publishes. */
+export async function registerStatusRefreshSchedule(queue: Bull.Queue): Promise<void> {
+  queue.process(STATUS_REFRESH_JOB, async () => {
+    const { refreshDeliveredStatuses } = await import('@/lib/status-refresh')
+    const result = await refreshDeliveredStatuses()
+    return { ...result, refreshedAt: new Date().toISOString() }
+  })
+  try {
+    await queue.add(
+      STATUS_REFRESH_JOB,
+      {},
+      {
+        repeat: { cron: '*/10 * * * *' },
+        jobId: 'postify-status-refresh',
+        attempts: 1,
+        removeOnComplete: 20,
+        removeOnFail: 20,
+      },
+    )
+    console.log('[Scheduler] Processing status refresh scheduled every 10 minutes')
+  } catch (err) {
+    console.error('[Scheduler] Could not schedule status refresh:', safeError(err))
+  }
 }
 
 export const TOKEN_REFRESH_JOB = 'token-refresh'

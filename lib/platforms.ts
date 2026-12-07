@@ -34,9 +34,19 @@ export const PLATFORMS = {
     charLimit: 2200,
     supportsMultiAccount: false,
     accountTypes: ['PERSONAL'],
-    mediaSupport: { image: true, video: false, maxImages: 1, imageFormats: ['jpeg'], maxImageSizeBytes: MANAGED_IMAGE_MAX_BYTES },
-    requiresImage: true,
-    docsUrl: 'https://developers.facebook.com/docs/instagram-api/guides/content-publishing',
+    // Reels accept one MP4/MOV (3s-15min, 9:16 recommended); images support
+    // single-photo and 2-10 image carousel posts.
+    mediaSupport: {
+      image: true,
+      video: true,
+      maxImages: 10,
+      imageFormats: ['jpeg'],
+      maxImageSizeBytes: MANAGED_IMAGE_MAX_BYTES,
+      videoFormats: ['mp4', 'mov'],
+      maxVideoSizeBytes: 90 * 1024 * 1024,
+    },
+    note: 'Reels need an Instagram professional account linked to a Facebook Page, the instagram_content_publish permission and Meta App Review for production accounts. Cover images, captions and share-to-feed are supported; Stories are not.',
+    docsUrl: 'https://developers.facebook.com/docs/instagram-platform/content-publishing',
   },
   TWITTER: {
     id: 'TWITTER',
@@ -169,6 +179,12 @@ export interface DestinationContent {
   article?: ArticleInput
   /** YouTube video metadata for this destination. */
   youtube?: YouTubeMetaInput
+  /** Instagram Reels settings for this destination. */
+  instagram?: { shareToFeed?: boolean; coverUrl?: string }
+  /** Client-side video facts (browser metadata) used to validate Reels. */
+  videoDurationSeconds?: number
+  videoWidth?: number
+  videoHeight?: number
 }
 
 export function effectiveDestinationText(text: string, override?: string | null): string {
@@ -201,7 +217,10 @@ export function countDestinationCharacters(platform: string, text: string, parse
 
 /** Validate effective content for a single connected destination. */
 export function validateDestinationContent(content: DestinationContent, parseXText?: XTextParser): string | null {
-  const { platform, accountType, text, mediaUrls, mediaTypes, mediaSizesBytes, article, youtube } = content
+  const {
+    platform, accountType, text, mediaUrls, mediaTypes, mediaSizesBytes, article, youtube,
+    instagram, videoDurationSeconds, videoWidth, videoHeight,
+  } = content
   if (!Object.hasOwn(PLATFORMS, platform)) return 'Publishing to this platform is unavailable.'
   const capability = PLATFORMS[platform as PlatformId]
   const { name, charLimit, mediaSupport, accountTypes } = capability
@@ -217,6 +236,43 @@ export function validateDestinationContent(content: DestinationContent, parseXTe
   if (platform === 'WORDPRESS') {
     const normalized = normalizeArticle(article)
     return normalized.ok ? null : normalized.error
+  }
+  // Instagram: one Reels video, or 1-10 images (single photo or carousel).
+  if (platform === 'INSTAGRAM') {
+    if (mediaUrls.length === 0) return 'Instagram requires at least one image or a Reels video.'
+    const kinds = mediaUrls.map((url, index) => mediaTypes?.[index] ?? detectMediaType(url))
+    if (kinds.includes('video')) {
+      if (mediaUrls.length !== 1 || kinds[0] !== 'video') return 'Instagram Reels accept a single video. Remove the other attachments.'
+      const format = mediaFormat(mediaUrls[0])
+      if (!['mp4', 'mov'].includes(format)) return 'Instagram Reels accept MP4 or MOV video.'
+      const bytes = mediaSizesBytes?.[0]
+      if (bytes !== undefined && bytes > 90 * 1024 * 1024) return 'Instagram uploads are limited to 90 MiB through Postify.'
+      if (typeof videoDurationSeconds === 'number' && (videoDurationSeconds < 3 || videoDurationSeconds > 900)) {
+        return 'Instagram Reels must be between 3 seconds and 15 minutes long.'
+      }
+      if (typeof videoWidth === 'number' && typeof videoHeight === 'number' && videoHeight > 0) {
+        const ratio = videoWidth / videoHeight
+        if (ratio < 0.01 || ratio > 10) {
+          return 'Instagram Reels require an aspect ratio between 0.01:1 and 10:1 (9:16 vertical is recommended).'
+        }
+      }
+      if (instagram?.coverUrl) {
+        if (!/^https:\/\//i.test(instagram.coverUrl)) return 'Upload the Reels cover image through Postify before publishing.'
+        if (!/\.jpe?g(?:\?|$)/i.test(instagram.coverUrl)) return 'Instagram Reels cover images must be JPEG.'
+      }
+      return null
+    }
+    if (mediaUrls.length > 10) return 'Instagram supports up to 10 images in a carousel.'
+    for (const [index, url] of mediaUrls.entries()) {
+      if (mediaFormat(url) !== 'jpeg') return 'Instagram accepts these image formats: JPEG.'
+      const bytes = mediaSizesBytes?.[index]
+      if (bytes !== undefined && bytes > MANAGED_IMAGE_MAX_BYTES) return 'Instagram allows up to 8 MiB per image.'
+    }
+    if (instagram?.coverUrl) {
+      if (!/^https:\/\//i.test(instagram.coverUrl)) return 'Upload the Reels cover image through Postify before publishing.'
+      if (!/\.jpe?g(?:\?|$)/i.test(instagram.coverUrl)) return 'Instagram Reels cover images must be JPEG.'
+    }
+    return null
   }
   // YouTube videos carry their own metadata and take exactly one video.
   if (platform === 'YOUTUBE') {

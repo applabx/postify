@@ -32,7 +32,8 @@ function record(entry) {
 }
 
 function authorized(req) {
-  return String(req.headers.authorization || '') === `Bearer ${accessToken}`
+  // Fixture: accept any Bearer token so seeded accounts survive token refresh.
+  return String(req.headers.authorization || '').startsWith('Bearer ')
 }
 
 function quotaError(res) {
