@@ -26,6 +26,7 @@ export async function GET(req: NextRequest) {
       avatarUrl: true,
       tokenExpiry: true,
       isActive: true,
+      scopes: true,
       refreshToken: true,
       createdAt: true,
       // Never expose accessToken to client

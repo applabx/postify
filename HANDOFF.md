@@ -2,6 +2,18 @@
 
 Update at the end of every session (keep it short).
 
+## TikTok Content Posting (2026-12-07)
+
+- Feasibility: Login Kit + Content Posting API implemented. Direct Post needs TikTok approval for `video.publish`; unaudited clients are restricted to private viewing until TikTok's audit. Upload/inbox mode (`video.upload`) is implemented as the fallback and is explicitly "awaiting creator action" — never shown as published. No unofficial APIs or URL-pull assumptions; Cloudinary is not a verified TikTok domain, so delivery uses official chunked `FILE_UPLOAD`.
+- OAuth: Login Kit v2 (`/v2/auth/authorize` + `/v2/oauth/token`), scopes user.info.basic/profile + video.upload/video.publish, refresh-token rotation, multiple accounts by open_id, scopes stored per account to decide which delivery modes are offered. Health/readiness use `/v2/user/info/`.
+- Composer: TikTok panel only with an attached video; creator info fetched live (`creator_info/query`) to populate privacy options and disabled comment/duet/stitch flags (no hardcoded choices). Direct Post shows caption, privacy, interaction toggles, cover timestamp, paid-partnership/brand-organic/AIGC disclosures and a required consent confirmation. Inbox mode explains that the creator finishes inside TikTok. Duration validated against the creator maximum and the 10-minute API cap; 360–4096 px; MP4/MOV/WebM; 90 MiB cap.
+- Publishing: one init (publish_id + upload_url persisted), sequential chunks (5–64 MB rule, <64 MB single chunk), resume from `uploaded_bytes` on interruption, bounded status polling (`PROCESSING_*`/`PUBLISH_COMPLETE`/`SEND_TO_USER_INBOX`/`FAILED`). Direct publishes store the publish id and build a View TikTok URL only from a provider-returned public post id + creator username. Inbox uploads have no public link. Provider FAILED clears the session; processing timeouts stay `processing` and the read-only status refresh resolves them (also finishes inbox posts the creator later published).
+- TikTok has no native scheduled-posting field; Postify's scheduler owns timing.
+- Schema: Platform.TIKTOK, SocialAccount.scopes, PostTarget TikTok settings/consent (additive).
+- Verified: 221 tests, tsc, lint, build; desktop + mobile Chromium acceptance (11 checks) against a fixture TikTok OAuth/Content Posting API plus Meta/YouTube/Telegram/Cloudinary: consent denial, connect, health, creator-specific options, Direct Post with resumed upload + View TikTok, inbox awaiting creator action, provider rejection, one video to five destinations, scheduled worker post, mobile.
+- Gaps: no real TikTok app/creator was used (fixture only; nothing sent to TikTok). Real Direct Post requires TikTok app review/audit and the creator's authorization. `TIKTOK_API_ORIGIN`/`TIKTOK_AUTH_ORIGIN` and APP_REDIRECT_BASE are fixture seams only.
+
+
 ## Facebook Reels (2026-12-07)
 
 - Dedicated Reels API workflow: `POST /{page}/video_reels?upload_phase=start` -> binary `POST {upload_url}` with `Authorization: OAuth`, `offset`/`file_size` -> `upload_phase=finish&video_state=PUBLISHED&description` -> `GET /{video}?fields=status` (uploading/processing/publishing phases + bytes_transfered). Native Page video (`/{page}/videos`) is untouched and remains the default format.

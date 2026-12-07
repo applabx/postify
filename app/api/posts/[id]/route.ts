@@ -11,6 +11,7 @@ import { YouTubeMapSchema } from '@/lib/youtube-schema'
 import { normalizeYouTubeMeta, type YouTubeMeta } from '@/lib/youtube-meta'
 import { InstagramMapSchema } from '@/lib/instagram-schema'
 import { FacebookMapSchema } from '@/lib/facebook-schema'
+import { TikTokMapSchema, type TikTokSettingsStored } from '@/lib/tiktok-schema'
 import { z } from 'zod'
 import { detectMediaType, effectiveDestinationText } from '@/lib/platforms'
 import { validateServerDestinationContent } from '@/lib/platform-validation'
@@ -114,6 +115,7 @@ const EditPostSchema = z.object({
   youtube: YouTubeMapSchema,
   instagram: InstagramMapSchema,
   facebook: FacebookMapSchema,
+  tiktok: TikTokMapSchema,
   scheduledAt: z.string().datetime({ offset: true }).nullable().optional(),
   expectedUpdatedAt: z.string().datetime().optional(),
 })
@@ -214,6 +216,23 @@ export async function PATCH(
     if (!targetIdSet.has(accountId)) continue
     facebookByAccount.set(accountId, { format: input.format === 'reel' ? 'reel' : 'video' })
   }
+  const tiktokByAccount = new Map<string, TikTokSettingsStored>()
+  for (const [accountId, input] of Object.entries(body.tiktok ?? {})) {
+    if (!targetIdSet.has(accountId)) continue
+    tiktokByAccount.set(accountId, {
+      delivery: input.delivery === 'direct' ? 'direct' : 'inbox',
+      privacy: input.privacy,
+      disableComment: input.disableComment,
+      disableDuet: input.disableDuet,
+      disableStitch: input.disableStitch,
+      coverTimestampMs: input.coverTimestampMs,
+      brandContent: input.brandContent,
+      brandOrganic: input.brandOrganic,
+      aigc: input.aigc,
+      consent: input.consent,
+      creatorMaxDurationSeconds: input.creatorMaxDurationSeconds,
+    })
+  }
   const youtubeByAccount = new Map<string, YouTubeMeta>()
   for (const [accountId, input] of Object.entries(body.youtube ?? {})) {
     if (!targetIdSet.has(accountId)) continue
@@ -272,6 +291,19 @@ export async function PATCH(
     const instagramSettings = instagramByAccount.get(accountId) ?? originalInstagram(original)
     const facebookSettings = facebookByAccount.get(accountId) ??
       (original?.facebookFormat ? { format: original.facebookFormat === 'reel' ? 'reel' as const : 'video' as const } : null)
+    const tiktokSettings: TikTokSettingsStored | null = tiktokByAccount.get(accountId) ??
+      (original?.tiktokDelivery ? {
+        delivery: original.tiktokDelivery === 'direct' ? 'direct' : 'inbox',
+        privacy: original.tiktokPrivacy ?? undefined,
+        disableComment: original.tiktokCommentDisabled ?? undefined,
+        disableDuet: original.tiktokDuetDisabled ?? undefined,
+        disableStitch: original.tiktokStitchDisabled ?? undefined,
+        coverTimestampMs: original.tiktokCoverTimestampMs ?? undefined,
+        brandContent: original.tiktokBrandContent ?? undefined,
+        brandOrganic: original.tiktokBrandOrganic ?? undefined,
+        aigc: original.tiktokAigc ?? undefined,
+        consent: original.tiktokConsent ?? undefined,
+      } : null)
     return {
       accountId,
       original,
@@ -280,6 +312,7 @@ export async function PATCH(
       video,
       instagramSettings,
       facebookSettings,
+      tiktokSettings,
       content: article?.content ?? (body.overrides?.[accountId]?.trim() ?? original?.content ?? null),
     }
   })
@@ -289,7 +322,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Select at least one destination before scheduling' }, { status: 400 })
     }
     const mediaSizesBytes = mediaUrls.map(getManagedImageSize)
-    for (const { accountId, account, content, article, video, instagramSettings, facebookSettings } of targets) {
+    for (const { accountId, account, content, article, video, instagramSettings, facebookSettings, tiktokSettings } of targets) {
       if (!account?.isActive || account.userId !== session.user.id) {
         return NextResponse.json({ error: 'Reconnect or remove the unavailable destination' }, { status: 400 })
       }
@@ -318,6 +351,7 @@ export async function PATCH(
         ...(video && { youtube: video }),
         ...(instagramSettings && { instagram: instagramSettings }),
         ...(facebookSettings && { facebook: facebookSettings }),
+        ...(tiktokSettings && { tiktok: tiktokSettings }),
       })
       if (error) return NextResponse.json({ error, accountId }, { status: 400 })
     }
@@ -348,6 +382,18 @@ export async function PATCH(
             instagramCoverUrl: target.instagramSettings.coverUrl ?? null,
           }),
           ...(target.facebookSettings && { facebookFormat: target.facebookSettings.format ?? null }),
+          ...(target.tiktokSettings && {
+            tiktokDelivery: target.tiktokSettings.delivery ?? null,
+            tiktokPrivacy: target.tiktokSettings.privacy ?? null,
+            tiktokCommentDisabled: target.tiktokSettings.disableComment ?? null,
+            tiktokDuetDisabled: target.tiktokSettings.disableDuet ?? null,
+            tiktokStitchDisabled: target.tiktokSettings.disableStitch ?? null,
+            tiktokCoverTimestampMs: target.tiktokSettings.coverTimestampMs ?? null,
+            tiktokBrandContent: target.tiktokSettings.brandContent ?? null,
+            tiktokBrandOrganic: target.tiktokSettings.brandOrganic ?? null,
+            tiktokAigc: target.tiktokSettings.aigc ?? null,
+            tiktokConsent: target.tiktokSettings.consent ?? null,
+          }),
           ...(target.video && {
             youtubeTitle: target.video.title,
             youtubeDescription: target.video.description || null,
@@ -362,9 +408,23 @@ export async function PATCH(
         })),
       })
     }
-    for (const { accountId, original, content, article, video, instagramSettings, facebookSettings } of targets) {
+    for (const { accountId, original, content, article, video, instagramSettings, facebookSettings, tiktokSettings } of targets) {
       if (!original) continue
       const data: Record<string, unknown> = {}
+      if (tiktokByAccount.has(accountId) && tiktokSettings) {
+        Object.assign(data, {
+          tiktokDelivery: tiktokSettings.delivery ?? null,
+          tiktokPrivacy: tiktokSettings.privacy ?? null,
+          tiktokCommentDisabled: tiktokSettings.disableComment ?? null,
+          tiktokDuetDisabled: tiktokSettings.disableDuet ?? null,
+          tiktokStitchDisabled: tiktokSettings.disableStitch ?? null,
+          tiktokCoverTimestampMs: tiktokSettings.coverTimestampMs ?? null,
+          tiktokBrandContent: tiktokSettings.brandContent ?? null,
+          tiktokBrandOrganic: tiktokSettings.brandOrganic ?? null,
+          tiktokAigc: tiktokSettings.aigc ?? null,
+          tiktokConsent: tiktokSettings.consent ?? null,
+        })
+      }
       if (facebookByAccount.has(accountId) && facebookSettings) data.facebookFormat = facebookSettings.format
       if (instagramByAccount.has(accountId) && instagramSettings) {
         Object.assign(data, {

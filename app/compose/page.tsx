@@ -28,6 +28,45 @@ function emptyArticle(): WordPressArticleState {
 
 type WordPressTerm = { id: number; name: string; slug: string; count: number }
 
+type TikTokState = {
+  delivery: 'direct' | 'inbox'
+  privacy: string
+  disableComment: boolean
+  disableDuet: boolean
+  disableStitch: boolean
+  coverSeconds: string
+  brandContent: boolean
+  brandOrganic: boolean
+  aigc: boolean
+  consent: boolean
+}
+
+function emptyTikTok(delivery: 'direct' | 'inbox' = 'inbox'): TikTokState {
+  return {
+    delivery,
+    privacy: '',
+    disableComment: false,
+    disableDuet: false,
+    disableStitch: false,
+    coverSeconds: '',
+    brandContent: false,
+    brandOrganic: false,
+    aigc: false,
+    consent: false,
+  }
+}
+
+type TikTokCreator = {
+  nickname: string
+  username: string
+  avatarUrl: string | null
+  privacyOptions: string[]
+  commentDisabled: boolean
+  duetDisabled: boolean
+  stitchDisabled: boolean
+  maxVideoPostDurationSeconds: number
+}
+
 type FacebookState = {
   format: 'video' | 'reel'
 }
@@ -92,6 +131,7 @@ interface SocialAccount {
   handle?: string
   avatarUrl?: string
   isExpired?: boolean
+  scopes?: string[]
 }
 
 interface GroupedAccounts {
@@ -108,11 +148,13 @@ function getReadinessIssues(params: {
   youtube: Record<string, YouTubeState>
   instagram: Record<string, InstagramState>
   facebook: Record<string, FacebookState>
+  tiktok: Record<string, TikTokState>
+  tiktokCreators: Record<string, TikTokCreator | null>
   videoMeta: Record<string, VideoMetadata>
   parseXText?: XTextParser
   xValidationFailed: boolean
 }): string[] {
-  const { accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, facebook, videoMeta, parseXText, xValidationFailed } = params
+  const { accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, facebook, tiktok, tiktokCreators, videoMeta, parseXText, xValidationFailed } = params
   const issues: string[] = []
   for (const account of Object.values(accounts).flat()) {
     if (!selectedAccountIds.has(account.id)) continue
@@ -130,6 +172,28 @@ function getReadinessIssues(params: {
       ...(account.platform === 'YOUTUBE' && { youtube: youtube[account.id] }),
       ...(account.platform === 'INSTAGRAM' && {
         instagram: instagram[account.id],
+        ...(videoMeta[mediaUrls[0]] && {
+          videoDurationSeconds: videoMeta[mediaUrls[0]].duration,
+          videoWidth: videoMeta[mediaUrls[0]].width,
+          videoHeight: videoMeta[mediaUrls[0]].height,
+        }),
+      }),
+      ...(account.platform === 'TIKTOK' && {
+        tiktok: {
+          delivery: tiktok[account.id]?.delivery,
+          privacy: tiktok[account.id]?.privacy,
+          disableComment: tiktok[account.id]?.disableComment,
+          disableDuet: tiktok[account.id]?.disableDuet,
+          disableStitch: tiktok[account.id]?.disableStitch,
+          coverTimestampMs: tiktok[account.id]?.coverSeconds
+            ? Math.round(Number(tiktok[account.id].coverSeconds) * 1000)
+            : undefined,
+          brandContent: tiktok[account.id]?.brandContent,
+          brandOrganic: tiktok[account.id]?.brandOrganic,
+          aigc: tiktok[account.id]?.aigc,
+          consent: tiktok[account.id]?.consent,
+          creatorMaxDurationSeconds: tiktokCreators[account.id]?.maxVideoPostDurationSeconds,
+        },
         ...(videoMeta[mediaUrls[0]] && {
           videoDurationSeconds: videoMeta[mediaUrls[0]].duration,
           videoWidth: videoMeta[mediaUrls[0]].width,
@@ -174,12 +238,16 @@ export default function ComposePage() {
   const [youtubeThumbUploads, setYoutubeThumbUploads] = useState<Record<string, number | null>>({})
   const [instagram, setInstagram] = useState<Record<string, InstagramState>>({})
   const [facebook, setFacebook] = useState<Record<string, FacebookState>>({})
+  const [tiktok, setTikTok] = useState<Record<string, TikTokState>>({})
+  const [tiktokCreators, setTikTokCreators] = useState<Record<string, TikTokCreator | null>>({})
+  const [tiktokCreatorErrors, setTikTokCreatorErrors] = useState<Record<string, string>>({})
+  const tiktokRequested = useRef<Set<string>>(new Set())
   const [instagramCovers, setInstagramCovers] = useState<Record<string, number | null>>({})
   const [videoMeta, setVideoMeta] = useState<Record<string, VideoMetadata>>({})
   const [draftId, setDraftId] = useState<string | null>(null)
   const [draftUpdatedAt, setDraftUpdatedAt] = useState<string | null>(null)
   const [autosave, setAutosave] = useState<'idle' | 'saving' | 'saved'>('idle')
-  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; articles?: Record<string, WordPressArticleState>; youtube?: Record<string, YouTubeState>; instagram?: Record<string, InstagramState>; facebook?: Record<string, FacebookState>; targetAccountIds: string[] } | null>(null)
+  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; articles?: Record<string, WordPressArticleState>; youtube?: Record<string, YouTubeState>; instagram?: Record<string, InstagramState>; facebook?: Record<string, FacebookState>; tiktok?: Record<string, TikTokState>; targetAccountIds: string[] } | null>(null)
   const [draftBusy, setDraftBusy] = useState(false)
   // One stable key per submit intent: repeat clicks cannot create duplicates.
   const [submissionKey, setSubmissionKey] = useState(() => (globalThis.crypto?.randomUUID?.() ?? String(Date.now())))
@@ -198,7 +266,7 @@ export default function ComposePage() {
   }, [xSelected, parseXText])
 
   const readinessIssues = getReadinessIssues({
-    accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, facebook, videoMeta,
+    accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, facebook, tiktok, tiktokCreators, videoMeta,
     parseXText, xValidationFailed: !parseXText && xValidationFailed,
   })
   const publishBlocked = readinessIssues.length > 0
@@ -228,6 +296,7 @@ export default function ComposePage() {
           const vids: Record<string, YouTubeState> = {}
           const igs: Record<string, InstagramState> = {}
           const fbs: Record<string, FacebookState> = {}
+          const tks: Record<string, TikTokState> = {}
           for (const t of post.targets) {
             const id = t.socialAccountId ?? t.socialAccount?.id
             if (!id) continue
@@ -257,6 +326,20 @@ export default function ComposePage() {
             } else if (t.socialAccount?.platform === 'FACEBOOK') {
               fbs[id] = { format: t.facebookFormat === 'reel' ? 'reel' : 'video' }
               if (t.content) ov[id] = t.content
+            } else if (t.socialAccount?.platform === 'TIKTOK') {
+              tks[id] = {
+                delivery: t.tiktokDelivery === 'direct' ? 'direct' : 'inbox',
+                privacy: t.tiktokPrivacy ?? '',
+                disableComment: Boolean(t.tiktokCommentDisabled),
+                disableDuet: Boolean(t.tiktokDuetDisabled),
+                disableStitch: Boolean(t.tiktokStitchDisabled),
+                coverSeconds: t.tiktokCoverTimestampMs ? String(t.tiktokCoverTimestampMs / 1000) : '',
+                brandContent: Boolean(t.tiktokBrandContent),
+                brandOrganic: Boolean(t.tiktokBrandOrganic),
+                aigc: Boolean(t.tiktokAigc),
+                consent: Boolean(t.tiktokConsent),
+              }
+              if (t.content) ov[id] = t.content
             } else if (t.socialAccount?.platform === 'INSTAGRAM') {
               igs[id] = {
                 shareToFeed: t.instagramShareToFeed !== false,
@@ -272,6 +355,7 @@ export default function ComposePage() {
           setYouTube(vids)
           setInstagram(igs)
           setFacebook(fbs)
+          setTikTok(tks)
           if (!isDuplicate) { setDraftId(post.id); setDraftUpdatedAt(post.updatedAt) }
           if (post.scheduledAt) {
             setScheduledAt(dayKeyInZone(post.scheduledAt))
@@ -296,6 +380,7 @@ export default function ComposePage() {
             youtube: saved.youtube || {},
             instagram: saved.instagram || {},
             facebook: saved.facebook || {},
+            tiktok: saved.tiktok || {},
             targetAccountIds: saved.targetAccountIds || [],
           })
         }
@@ -309,12 +394,12 @@ export default function ComposePage() {
     const timer = setTimeout(() => {
       try {
         setAutosave('saving')
-        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, articles, youtube, instagram, facebook, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
+        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, articles, youtube, instagram, facebook, tiktok, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
         setAutosave('saved')
       } catch { /* storage full/blocked */ }
     }, 700)
     return () => clearTimeout(timer)
-  }, [text, mediaUrls, overrides, articles, youtube, instagram, facebook, selectedAccountIds, session?.user?.id])
+  }, [text, mediaUrls, overrides, articles, youtube, instagram, facebook, tiktok, selectedAccountIds, session?.user?.id])
 
   // Load connected accounts
   useEffect(() => {
@@ -346,15 +431,16 @@ export default function ComposePage() {
   useEffect(() => {
     const wordpressSelected = Object.values(accounts).flat()
       .filter(account => selectedAccountIds.has(account.id) && account.platform === 'WORDPRESS')
-    if (!wordpressSelected.length) return
-    setArticles(prev => {
-      let changed = false
-      const next = { ...prev }
-      for (const account of wordpressSelected) {
-        if (!next[account.id]) { next[account.id] = emptyArticle(); changed = true }
-      }
-      return changed ? next : prev
-    })
+    if (wordpressSelected.length) {
+      setArticles(prev => {
+        let changed = false
+        const next = { ...prev }
+        for (const account of wordpressSelected) {
+          if (!next[account.id]) { next[account.id] = emptyArticle(); changed = true }
+        }
+        return changed ? next : prev
+      })
+    }
     const youtubeSelected = Object.values(accounts).flat()
       .filter(account => selectedAccountIds.has(account.id) && account.platform === 'YOUTUBE')
     if (youtubeSelected.length) {
@@ -390,6 +476,63 @@ export default function ComposePage() {
         }
         return changed ? next : prev
       })
+    }
+    const tiktokSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'TIKTOK')
+    if (tiktokSelected.length) {
+      setTikTok(prev => {
+        let changed = false
+        const next = { ...prev }
+        for (const account of tiktokSelected) {
+          if (!next[account.id]) {
+            const scopes = account.scopes ?? []
+            const delivery = scopes.includes('video.publish') ? 'direct' : 'inbox'
+            next[account.id] = emptyTikTok(delivery)
+            changed = true
+          }
+        }
+        return changed ? next : prev
+      })
+    }
+  }, [selectedAccountIds, accounts])
+
+  // Fetch TikTok creator info once per selected account (privacy options and
+  // disabled interaction flags are creator-specific and must not be hardcoded).
+  useEffect(() => {
+    const selected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'TIKTOK')
+    for (const account of selected) {
+      if (tiktokRequested.current.has(account.id)) continue
+      tiktokRequested.current.add(account.id)
+      fetch(`/api/accounts/${account.id}/tiktok-creator`)
+        .then(async response => {
+          const data = await response.json().catch(() => ({}))
+          if (!response.ok) throw new Error(data.error || 'Could not load TikTok creator information')
+          const creator = data.creator as TikTokCreator
+          setTikTokCreators(prev => ({ ...prev, [account.id]: creator }))
+          setTikTokCreatorErrors(prev => ({ ...prev, [account.id]: '' }))
+          setTikTok(prev => {
+            const current = prev[account.id] ?? emptyTikTok()
+            return {
+              ...prev,
+              [account.id]: {
+                ...current,
+                privacy: creator.privacyOptions.includes(current.privacy) ? current.privacy : creator.privacyOptions[0],
+                disableComment: creator.commentDisabled ? true : current.disableComment,
+                disableDuet: creator.duetDisabled ? true : current.disableDuet,
+                disableStitch: creator.stitchDisabled ? true : current.disableStitch,
+              },
+            }
+          })
+        })
+        .catch(error => {
+          tiktokRequested.current.delete(account.id)
+          setTikTokCreators(prev => ({ ...prev, [account.id]: null }))
+          setTikTokCreatorErrors(prev => ({
+            ...prev,
+            [account.id]: error instanceof Error ? error.message : 'Could not load TikTok creator information',
+          }))
+        })
     }
   }, [selectedAccountIds, accounts])
 
@@ -443,6 +586,30 @@ export default function ComposePage() {
       const settings = facebook[account.id]
       if (settings) facebookPayload[account.id] = settings
     }
+    const tiktokSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'TIKTOK')
+    const tiktokPayload: Record<string, any> = {}
+    for (const account of tiktokSelected) {
+      const settings = tiktok[account.id]
+      if (!settings) continue
+      tiktokPayload[account.id] = {
+        delivery: settings.delivery,
+        ...(settings.delivery === 'direct' && {
+          privacy: settings.privacy,
+          disableComment: settings.disableComment,
+          disableDuet: settings.disableDuet,
+          disableStitch: settings.disableStitch,
+          ...(settings.coverSeconds && { coverTimestampMs: Math.round(Number(settings.coverSeconds) * 1000) }),
+        }),
+        brandContent: settings.brandContent,
+        brandOrganic: settings.brandOrganic,
+        aigc: settings.aigc,
+        consent: settings.consent,
+        ...(tiktokCreators[account.id] && {
+          creatorMaxDurationSeconds: tiktokCreators[account.id]?.maxVideoPostDurationSeconds,
+        }),
+      }
+    }
     if (!text.trim() && !mediaUrls.length && !Object.values(overrides).some(value => value.trim()) &&
         !Object.values(articlePayload).some(article => article.content.trim()) &&
         !Object.values(youtubePayload).some(video => video.title.trim())) {
@@ -460,6 +627,7 @@ export default function ComposePage() {
         ...(Object.keys(youtubePayload).length > 0 && { youtube: youtubePayload }),
         ...(Object.keys(instagramPayload).length > 0 && { instagram: instagramPayload }),
         ...(Object.keys(facebookPayload).length > 0 && { facebook: facebookPayload }),
+        ...(Object.keys(tiktokPayload).length > 0 && { tiktok: tiktokPayload }),
         isDraft: true,
       }
       const res = draftId
@@ -510,6 +678,30 @@ export default function ComposePage() {
       const settings = facebook[account.id]
       if (settings) facebookPayload[account.id] = settings
     }
+    const tiktokSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'TIKTOK')
+    const tiktokPayload: Record<string, any> = {}
+    for (const account of tiktokSelected) {
+      const settings = tiktok[account.id]
+      if (!settings) continue
+      tiktokPayload[account.id] = {
+        delivery: settings.delivery,
+        ...(settings.delivery === 'direct' && {
+          privacy: settings.privacy,
+          disableComment: settings.disableComment,
+          disableDuet: settings.disableDuet,
+          disableStitch: settings.disableStitch,
+          ...(settings.coverSeconds && { coverTimestampMs: Math.round(Number(settings.coverSeconds) * 1000) }),
+        }),
+        brandContent: settings.brandContent,
+        brandOrganic: settings.brandOrganic,
+        aigc: settings.aigc,
+        consent: settings.consent,
+        ...(tiktokCreators[account.id] && {
+          creatorMaxDurationSeconds: tiktokCreators[account.id]?.maxVideoPostDurationSeconds,
+        }),
+      }
+    }
     if (!text.trim() && !Object.values(articlePayload).some(article => article.content.trim()) &&
         !Object.values(youtubePayload).some(video => video.title.trim())) {
       setResult({ type: 'error', msg: 'Write a caption or add article content first.' })
@@ -540,6 +732,7 @@ export default function ComposePage() {
       ...(Object.keys(youtubePayload).length > 0 && { youtube: youtubePayload }),
       ...(Object.keys(instagramPayload).length > 0 && { instagram: instagramPayload }),
       ...(Object.keys(facebookPayload).length > 0 && { facebook: facebookPayload }),
+      ...(Object.keys(tiktokPayload).length > 0 && { tiktok: tiktokPayload }),
     }
 
     if (schedule) {
@@ -941,6 +1134,34 @@ export default function ComposePage() {
           </div>
         )}
 
+        {/* TikTok Content Posting settings — only for an attached video */}
+        {selectedAccounts.some(account => account.platform === 'TIKTOK') &&
+         mediaUrls.some(url => mediaKindOf(url) === 'video') && (
+          <div style={s.card}>
+            <div style={s.cardLabel}>TikTok</div>
+            <div style={{ fontSize: 11, color: '#8888a0', marginBottom: 10 }}>
+              TikTok has no native scheduled post: Postify publishes (or delivers to the inbox) at the scheduled time.
+              Unaudited TikTok apps are restricted to private viewing; Direct Post requires TikTok approval for <code>video.publish</code>.
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {selectedAccounts.filter(account => account.platform === 'TIKTOK').map(account => (
+                <TikTokEditor
+                  key={account.id}
+                  account={account}
+                  value={tiktok[account.id] ?? emptyTikTok((account.scopes ?? []).includes('video.publish') ? 'direct' : 'inbox')}
+                  creator={tiktokCreators[account.id] ?? null}
+                  creatorError={tiktokCreatorErrors[account.id] ?? ''}
+                  metadata={mediaUrls[0] ? videoMeta[mediaUrls[0]] : undefined}
+                  onChange={patch => setTikTok(prev => ({
+                    ...prev,
+                    [account.id]: { ...(prev[account.id] ?? emptyTikTok()), ...patch },
+                  }))}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Instagram Reels settings — only for a single attached video */}
         {selectedAccounts.some(account => account.platform === 'INSTAGRAM') &&
          mediaUrls.some(url => mediaKindOf(url) === 'video') && (
@@ -1054,6 +1275,7 @@ export default function ComposePage() {
               setYouTube(restorable.youtube || {})
               setInstagram(restorable.instagram || {})
               setFacebook(restorable.facebook || {})
+              setTikTok(restorable.tiktok || {})
               setRestorable(null)
             }}>Restore</button>
             <button style={{ ...s.btn, padding: '4px 10px', fontSize: 12 }} onClick={() => {
@@ -1818,6 +2040,178 @@ function FacebookFormatPicker({ account, value, metadata, onChange }: {
           <div style={{ marginTop: 3 }}>The Reel caption uses “Post Content” or this Page’s destination override. YouTube/Instagram/Telegram keep their own requirements.</div>
         )}
       </div>
+    </div>
+  )
+}
+
+
+function TikTokEditor({ account, value, creator, creatorError, metadata, onChange }: {
+  account: SocialAccount
+  value: TikTokState
+  creator: TikTokCreator | null
+  creatorError: string
+  metadata?: VideoMetadata
+  onChange: (patch: Partial<TikTokState>) => void
+}) {
+  const scopes = account.scopes ?? []
+  const directAllowed = scopes.length === 0 || scopes.includes('video.publish')
+  const inboxAllowed = scopes.length === 0 || scopes.includes('video.upload')
+  const duration = metadata ? Math.round(metadata.duration * 10) / 10 : null
+  const maxDuration = creator ? creator.maxVideoPostDurationSeconds : 600
+  const durationOk = duration === null || duration <= Math.min(maxDuration, 600)
+  const dimensionsOk = !metadata || (
+    metadata.width >= 360 && metadata.height >= 360 && metadata.width <= 4096 && metadata.height <= 4096
+  )
+  return (
+    <div style={{ border: '1px solid rgba(0,0,0,0.09)', borderRadius: 10, padding: 12, background: '#fbfbfd' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+        <span style={{ width: 22, height: 22, borderRadius: 5, background: '#01010112', color: '#010101', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700 }}>♪</span>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: '#1a1a2e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{account.name}</div>
+          {creator && <div style={{ fontSize: 11, color: '#888899' }}>@{creator.username || account.handle}</div>}
+        </div>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}>
+        <div>
+          <div style={s.inputLabel}>Delivery</div>
+          <select
+            style={s.input}
+            aria-label="TikTok delivery"
+            value={value.delivery}
+            onChange={e => onChange({ delivery: e.target.value as TikTokState['delivery'] })}
+          >
+            <option value="inbox" disabled={!inboxAllowed}>Upload to TikTok inbox (creator finishes)</option>
+            <option value="direct" disabled={!directAllowed}>Direct Post (requires TikTok approval)</option>
+          </select>
+        </div>
+        {value.delivery === 'direct' && (
+          <div>
+            <div style={s.inputLabel}>Privacy</div>
+            <select
+              style={s.input}
+              aria-label="TikTok privacy"
+              value={value.privacy}
+              onChange={e => onChange({ privacy: e.target.value })}
+            >
+              <option value="">{creator ? 'Choose privacy' : 'Loading creator options…'}</option>
+              {(creator?.privacyOptions ?? []).map(option => (
+                <option key={option} value={option}>{option.replaceAll('_', ' ').toLowerCase()}</option>
+              ))}
+            </select>
+          </div>
+        )}
+      </div>
+
+      {creatorError && value.delivery === 'direct' && (
+        <div style={{ marginTop: 6, fontSize: 11, color: '#d94040' }}>{creatorError}</div>
+      )}
+
+      {value.delivery === 'inbox' ? (
+        <div style={{ marginTop: 8, fontSize: 11, color: '#777790' }}>
+          The video is delivered as a draft to this creator's TikTok inbox. They choose the caption, privacy and publish it inside TikTok.
+          History will show “Awaiting creator action”; no public link exists until they finish.
+        </div>
+      ) : (
+        <div style={{ marginTop: 8 }}>
+          <div style={{ fontSize: 11, color: '#777790', marginBottom: 6 }}>
+            Caption uses “Post Content” or this destination override. Interaction settings are limited by what the creator allows.
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, fontSize: 12, color: '#33334d' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <input
+                type="checkbox"
+                aria-label="TikTok allow comments"
+                checked={!value.disableComment}
+                disabled={creator?.commentDisabled === true}
+                onChange={e => onChange({ disableComment: !e.target.checked })}
+              />
+              Allow comments
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <input
+                type="checkbox"
+                aria-label="TikTok allow duets"
+                checked={!value.disableDuet}
+                disabled={creator?.duetDisabled === true}
+                onChange={e => onChange({ disableDuet: !e.target.checked })}
+              />
+              Allow duets
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <input
+                type="checkbox"
+                aria-label="TikTok allow stitches"
+                checked={!value.disableStitch}
+                disabled={creator?.stitchDisabled === true}
+                onChange={e => onChange({ disableStitch: !e.target.checked })}
+              />
+              Allow stitches
+            </label>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8, marginTop: 8 }}>
+            <div>
+              <div style={s.inputLabel}>Cover timestamp (seconds, optional)</div>
+              <input
+                style={s.input}
+                type="number"
+                min={0}
+                aria-label="TikTok cover timestamp"
+                value={value.coverSeconds}
+                onChange={e => onChange({ coverSeconds: e.target.value })}
+              />
+            </div>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, fontSize: 12, color: '#33334d', marginTop: 8 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <input
+                type="checkbox"
+                aria-label="TikTok brand content"
+                checked={value.brandContent}
+                onChange={e => onChange({ brandContent: e.target.checked })}
+              />
+              Paid partnership
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <input
+                type="checkbox"
+                aria-label="TikTok brand organic"
+                checked={value.brandOrganic}
+                onChange={e => onChange({ brandOrganic: e.target.checked })}
+              />
+              Promotes my business
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <input
+                type="checkbox"
+                aria-label="TikTok AI-generated"
+                checked={value.aigc}
+                onChange={e => onChange({ aigc: e.target.checked })}
+              />
+              AI-generated content
+            </label>
+          </div>
+        </div>
+      )}
+
+      <div style={{ marginTop: 8, fontSize: 11, color: !durationOk || !dimensionsOk ? '#d94040' : '#777790' }}>
+        {metadata
+          ? `Detected ${metadata.width}×${metadata.height} · ${duration?.toFixed(1)}s${!durationOk ? ` — TikTok allows up to ${Math.min(maxDuration, 600)}s for this creator` : ''}${!dimensionsOk ? ' — sides must be 360–4096 px' : ''}`
+          : 'Waiting for the video metadata…'}
+      </div>
+
+      <label style={{ display: 'flex', alignItems: 'flex-start', gap: 6, marginTop: 8, fontSize: 12, color: '#33334d' }}>
+        <input
+          type="checkbox"
+          aria-label="TikTok consent"
+          checked={value.consent}
+          onChange={e => onChange({ consent: e.target.checked })}
+        />
+        <span>
+          I confirm I have permission to send this video to TikTok and that it follows TikTok's content rules.
+          {value.delivery === 'direct' ? ' Direct Post publishes immediately when TikTok accepts it.' : ''}
+        </span>
+      </label>
     </div>
   )
 }

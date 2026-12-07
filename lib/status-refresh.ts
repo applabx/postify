@@ -2,6 +2,7 @@ import { prisma } from './prisma'
 import { decryptSecret } from './secrets'
 import { getYouTubeVideoState } from './youtube'
 import { getFacebookReelStatus, getInstagramContainerStatus } from './oauth/meta'
+import { getTikTokPublishStatus, tiktokVideoUrl } from './oauth/tiktok'
 
 /**
  * Lightweight status refresh for delivered-but-not-final assets.
@@ -47,6 +48,12 @@ export async function refreshDeliveredStatuses(options: { limit?: number; now?: 
           externalPostId: { not: null },
           socialAccount: { platform: 'FACEBOOK' },
         },
+        {
+          status: 'SUCCESS',
+          externalStatus: { in: ['processing', 'inbox'] },
+          externalPostId: { not: null },
+          socialAccount: { platform: 'TIKTOK' },
+        },
       ],
     },
     select: {
@@ -54,7 +61,8 @@ export async function refreshDeliveredStatuses(options: { limit?: number; now?: 
       status: true,
       externalPostId: true,
       providerContainerId: true,
-      socialAccount: { select: { platform: true, accessToken: true, pageToken: true } },
+      tiktokDelivery: true,
+      socialAccount: { select: { platform: true, accessToken: true, pageToken: true, handle: true } },
     },
     orderBy: { post: { updatedAt: 'asc' } },
     take: limit,
@@ -77,6 +85,26 @@ export async function refreshDeliveredStatuses(options: { limit?: number; now?: 
           await prisma.postTarget.updateMany({
             where: { id: target.id, externalStatus: 'processing' },
             data: { externalStatus: state.privacyStatus },
+          })
+          refreshed++
+        }
+        continue
+      }
+
+      if (target.socialAccount.platform === 'TIKTOK' && target.externalPostId) {
+        const token = decryptSecret(target.socialAccount.accessToken)
+        const status = await getTikTokPublishStatus(token, target.externalPostId)
+        let next: string | null = null
+        if (status.status === 'PUBLISH_COMPLETE') next = 'published'
+        else if (status.status === 'SEND_TO_USER_INBOX') next = 'inbox'
+        else if (status.status === 'FAILED') next = 'failed'
+        if (next) {
+          const url = next === 'published'
+            ? tiktokVideoUrl(target.socialAccount.handle, status.publicPostIds[0])
+            : null
+          await prisma.postTarget.updateMany({
+            where: { id: target.id, externalStatus: { in: ['processing', 'inbox'] } },
+            data: { externalStatus: next, ...(url && { externalUrl: url }) },
           })
           refreshed++
         }

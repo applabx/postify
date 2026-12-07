@@ -140,6 +140,16 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [ ] Owner: confirm Page eligibility, pages_manage_posts/read_engagement, App Review; publish a real test Reel
 - [ ] Optional: expose Reel thumb/audio settings if Meta adds them to the finish phase
 
+## TikTok (2026-12-07)
+
+- [x] Login Kit OAuth, creator identity, scopes, multiple accounts, refresh, health
+- [x] Direct Post (video.publish) + Upload/inbox (video.upload) with consent and creator options
+- [x] Chunked FILE_UPLOAD with resume, bounded status polling, publish id persistence, duplicate guards
+- [x] Processing/inbox/published/failed states, read-only status refresh, View TikTok only with a real post id
+- [x] Composer per-account delivery/privacy/interaction/cover/brand/AIGC settings; five-destination video
+- [ ] Owner: create TikTok app, add Login Kit + Content Posting products, request video.upload/video.publish, pass TikTok audit for public Direct Post, add TIKTOK_CLIENT_KEY/SECRET and callback URI
+- [ ] Optional: real Direct Post/inbox verification with an authorized creator (not run here)
+
 ## P3 / features
 
 - [ ] Drafts, edit/reschedule, retry failed targets, content calendar

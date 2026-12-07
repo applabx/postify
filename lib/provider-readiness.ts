@@ -6,6 +6,7 @@ import { getFacebookPages, getInstagramAccount, getMetaEffectiveExpiry, getMetaT
 import { inspectTelegramChannel } from './oauth/telegram'
 import { inspectWordPressSite, splitBasicCredential } from './oauth/wordpress'
 import { listYouTubeChannels } from './youtube'
+import { getTikTokUser } from './oauth/tiktok'
 
 const META_PUBLISH_SCOPES = ['pages_manage_posts', 'pages_show_list', 'instagram_content_publish'] as const
 const bearer = (token: string) => ({
@@ -73,6 +74,16 @@ export async function inspectProviderAccount(account: SocialAccount) {
         pageTasks: page?.tasks?.filter((task: unknown) => typeof task === 'string') ?? null,
         instagramLinked: linked,
         publishAccess: 'unverified',
+      }
+    }
+    case 'TIKTOK': {
+      const user = await getTikTokUser(token)
+      return {
+        version: 'v2',
+        tokenAccepted: true,
+        identityMatches: user.openId === account.externalId,
+        publishAccess: 'unverified',
+        creatorUsername: user.username,
       }
     }
     case 'YOUTUBE': {
