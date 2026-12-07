@@ -89,6 +89,24 @@ test('WordPress validates the article fields instead of the social caption', () 
   assert.match(validateDestinationContent({ ...wp, accountType: 'PAGE', article }) ?? '', /Reconnect this WordPress site/)
 })
 
+test('Facebook Reels enforce the documented 9:16, 3-90s and resolution rules', () => {
+  const fb = { platform: 'FACEBOOK', accountType: 'PAGE', text: 'Caption', mediaUrls: [] as string[] }
+  const reel = {
+    mediaUrls: [mp4], mediaTypes: ['video'], facebook: { format: 'reel' as const },
+    videoDurationSeconds: 30, videoWidth: 1080, videoHeight: 1920, mediaSizesBytes: [1_000_000],
+  }
+  assert.equal(validateDestinationContent({ ...fb, ...reel }), null)
+  assert.match(validateDestinationContent({ ...fb, ...reel, videoDurationSeconds: 2 }) ?? '', /3 and 90 seconds/)
+  assert.match(validateDestinationContent({ ...fb, ...reel, videoDurationSeconds: 91 }) ?? '', /3 and 90 seconds/)
+  assert.match(validateDestinationContent({ ...fb, ...reel, videoWidth: 480, videoHeight: 854 }) ?? '', /540×960/)
+  assert.match(validateDestinationContent({ ...fb, ...reel, videoWidth: 1080, videoHeight: 1080 }) ?? '', /9:16/)
+  assert.match(validateDestinationContent({ ...fb, mediaUrls: [mp4.replace('.mp4', '.mov')], mediaTypes: ['video'], facebook: { format: 'reel' } }) ?? '', /MP4/)
+  assert.match(validateDestinationContent({ ...fb, mediaUrls: [jpeg], mediaTypes: ['image'], facebook: { format: 'reel' } }) ?? '', /need a single video/)
+  // Native Page video keeps accepting MP4/MOV without Reels-only restrictions.
+  assert.equal(validateDestinationContent({ ...fb, mediaUrls: [mp4], mediaTypes: ['video'], facebook: { format: 'video' } }), null)
+  assert.equal(validateDestinationContent({ ...fb, mediaUrls: [mp4.replace('.mp4', '.mov')], mediaTypes: ['video'], facebook: { format: 'video' } }), null)
+})
+
 test('Instagram Reels validate format, duration, aspect and carousel limits', () => {
   const ig = { platform: 'INSTAGRAM', accountType: 'PERSONAL', text: 'Caption', mediaUrls: [] as string[] }
   const video = { mediaUrls: [mp4], mediaTypes: ['video'], videoDurationSeconds: 12, videoWidth: 1080, videoHeight: 1920 }

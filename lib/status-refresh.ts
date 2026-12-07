@@ -1,7 +1,7 @@
 import { prisma } from './prisma'
 import { decryptSecret } from './secrets'
 import { getYouTubeVideoState } from './youtube'
-import { getInstagramContainerStatus } from './oauth/meta'
+import { getFacebookReelStatus, getInstagramContainerStatus } from './oauth/meta'
 
 /**
  * Lightweight status refresh for delivered-but-not-final assets.
@@ -41,6 +41,12 @@ export async function refreshDeliveredStatuses(options: { limit?: number; now?: 
           providerContainerId: { not: null },
           socialAccount: { platform: 'INSTAGRAM' },
         },
+        {
+          status: 'SUCCESS',
+          externalStatus: 'processing',
+          externalPostId: { not: null },
+          socialAccount: { platform: 'FACEBOOK' },
+        },
       ],
     },
     select: {
@@ -71,6 +77,22 @@ export async function refreshDeliveredStatuses(options: { limit?: number; now?: 
           await prisma.postTarget.updateMany({
             where: { id: target.id, externalStatus: 'processing' },
             data: { externalStatus: state.privacyStatus },
+          })
+          refreshed++
+        }
+        continue
+      }
+
+      if (target.socialAccount.platform === 'FACEBOOK' && target.externalPostId) {
+        const token = decryptSecret(target.socialAccount.pageToken || target.socialAccount.accessToken)
+        const status = await getFacebookReelStatus({ videoId: target.externalPostId, pageAccessToken: token })
+        const failed = status.processingError || status.videoStatus === 'error'
+        const ready = status.videoStatus === 'ready' ||
+          (status.uploadingStatus === 'complete' && status.processingStatus === 'complete' && status.publishingStatus === 'complete')
+        if (failed || ready) {
+          await prisma.postTarget.updateMany({
+            where: { id: target.id, externalStatus: 'processing' },
+            data: { externalStatus: failed ? 'failed' : 'published' },
           })
           refreshed++
         }

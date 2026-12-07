@@ -2,6 +2,17 @@
 
 Update at the end of every session (keep it short).
 
+## Facebook Reels (2026-12-07)
+
+- Dedicated Reels API workflow: `POST /{page}/video_reels?upload_phase=start` -> binary `POST {upload_url}` with `Authorization: OAuth`, `offset`/`file_size` -> `upload_phase=finish&video_state=PUBLISHED&description` -> `GET /{video}?fields=status` (uploading/processing/publishing phases + bytes_transfered). Native Page video (`/{page}/videos`) is untouched and remains the default format.
+- Specs enforced from the official Reels guide: MP4, 9:16, min 540×960 (1080×1920 recommended), 3–90 s, Postify's 90 MiB cap. Duration/dimensions come from browser video metadata; native video still accepts MP4/MOV.
+- Interrupted uploads resume from the provider's `bytes_transfered` (verified in unit + browser fixture); the session id and byte offset are persisted on the target, so a retry reuses the session instead of starting a new upload. Upload acceptance is not reported as publication: the finish step is the publication request, and a still-processing Reel is stored as SUCCESS with `externalStatus=processing` and a canonical `https://www.facebook.com/reel/<id>` link.
+- Processing failures clear the session and fail with the provider reason. The finish call is fenced/dispatched once; a network failure leaves the target uncertain and is never retried automatically. Background status refresh now finalizes Facebook Reels (processing -> published/failed) as well as YouTube/Instagram, without uploading or finishing.
+- Composer: a per-Page Facebook Video / Facebook Reel selector appears only for an attached video, with detected duration/resolution warnings and a short explanation. One video can publish to Facebook Reel + Instagram Reel + YouTube + Telegram with independent validation. History shows Processing/Published/Failed and a View Reel link.
+- Verified: 212 tests, tsc, lint, build; desktop + mobile Chromium acceptance (11 checks) against fixture Meta Graph + YouTube/Telegram/Cloudinary: resumed upload, canonical link, processing state, processing failure, FB text/image/native video regression, four-destination video, scheduled worker Reel, mobile.
+- Gaps: no real Meta app/Page approval was used (fixture only; no real Reels). Reels require `pages_manage_posts`/`pages_read_engagement` and Page CREATE_CONTENT; App Review applies to production accounts. `META_GRAPH_ORIGIN` remains a fixture-only seam.
+
+
 ## Instagram Reels + processing-status refresh (2026-12-07)
 
 - Reels use the current Instagram Graph API: `POST /<IG_ID>/media` with `media_type=REELS`, `video_url`, caption, optional `share_to_feed` and `cover_url`, then `GET /<container>?fields=status_code` (EXPIRED/ERROR/FINISHED/IN_PROGRESS/PUBLISHED) and `POST /<IG_ID>/media_publish`. Container ids are persisted (`providerContainerId`) before polling; publication ids remain `externalPostId`.

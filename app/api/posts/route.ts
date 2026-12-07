@@ -15,6 +15,7 @@ import { normalizeArticle, type ArticleFields } from '@/lib/wordpress-article'
 import { YouTubeMapSchema } from '@/lib/youtube-schema'
 import { normalizeYouTubeMeta, type YouTubeMeta } from '@/lib/youtube-meta'
 import { InstagramMapSchema } from '@/lib/instagram-schema'
+import { FacebookMapSchema } from '@/lib/facebook-schema'
 
 const POST_STATUSES = ['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED', 'CANCELLED'] as const
 
@@ -31,6 +32,8 @@ const CreatePostSchema = z.object({
   youtube: YouTubeMapSchema,
   // Instagram Reels settings per destination account.
   instagram: InstagramMapSchema,
+  // Facebook publication format per Page destination.
+  facebook: FacebookMapSchema,
   // Drafts are stored but never published or scheduled.
   isDraft: z.boolean().optional(),
   // Durable owner-scoped idempotency key: repeated submits of the same click
@@ -78,7 +81,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: formatValidationError(details), details }, { status: 400 })
   }
 
-  const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, articles, youtube, instagram, isDraft, submissionKey } = parsed.data
+  const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, articles, youtube, instagram, facebook, isDraft, submissionKey } = parsed.data
 
   if ((!isDraft && targetAccountIds.length === 0) || new Set(targetAccountIds).size !== targetAccountIds.length) {
     return NextResponse.json({ error: 'Select valid, distinct destinations.' }, { status: 400 })
@@ -124,6 +127,13 @@ export async function POST(req: NextRequest) {
     })
   }
 
+  const facebookByAccount = new Map<string, { format: 'video' | 'reel' }>()
+  for (const accountId of targetAccountIds) {
+    const input = facebook?.[accountId]
+    if (!input) continue
+    facebookByAccount.set(accountId, { format: input.format === 'reel' ? 'reel' : 'video' })
+  }
+
   const submission = {
     userId: session.user.id,
     submissionKey,
@@ -142,6 +152,7 @@ export async function POST(req: NextRequest) {
         }),
         ...(video ? { youtube: video } : {}),
         ...(instagramByAccount.has(accountId) ? { instagram: instagramByAccount.get(accountId) } : {}),
+        ...(facebookByAccount.has(accountId) ? { facebook: facebookByAccount.get(accountId) } : {}),
       }
     }),
   }
@@ -197,6 +208,7 @@ export async function POST(req: NextRequest) {
       const article = articleByAccount.get(account.id)
       const video = youtubeByAccount.get(account.id)
       const instagramSettings = instagramByAccount.get(account.id)
+      const facebookSettings = facebookByAccount.get(account.id)
       if (account.platform === 'YOUTUBE') {
         if (!video) return NextResponse.json({ error: 'Add a title and metadata for this YouTube channel.', accountId: account.id }, { status: 400 })
         if (video.thumbnailUrl) {
@@ -223,6 +235,7 @@ export async function POST(req: NextRequest) {
         ...(article && { article }),
         ...(video && { youtube: video }),
         ...(instagramSettings && { instagram: instagramSettings }),
+        ...(facebookSettings && { facebook: facebookSettings }),
       })
       if (error) return NextResponse.json({ error, accountId: account.id }, { status: 400 })
     }

@@ -188,6 +188,11 @@ export default function HistoryPage() {
               const youtubeAllProcessing = youtubeOnly && youtubeStatuses.every(status => status === 'processing')
               const youtubeAllPublic = youtubeOnly && youtubeStatuses.every(status => status === 'public')
               const youtubeFailed = youtubeOnly && youtubeStatuses.includes('failed')
+              const facebookSuccesses = successes.filter(t => t.socialAccount.platform === 'FACEBOOK')
+              const facebookOnly = successes.length > 0 && successes.every(t => t.socialAccount.platform === 'FACEBOOK')
+              const facebookStatuses = facebookSuccesses.map(t => t.externalStatus || 'published')
+              const facebookAllProcessing = facebookOnly && facebookStatuses.every(status => status === 'processing')
+              const facebookAnyFailed = facebookOnly && facebookStatuses.includes('failed')
               const statusColor = STATUS_COLORS[post.status] || '#9999aa'
 
               return (
@@ -216,7 +221,11 @@ export default function HistoryPage() {
                               ? 'Draft saved to WordPress'
                               : youtubeFailed
                                 ? 'YouTube upload failed'
-                                : youtubeOnly && !youtubeAllPublic
+                                : facebookAnyFailed
+                                  ? 'Facebook Reel processing failed'
+                                  : facebookAllProcessing
+                                    ? 'Uploaded to Facebook (processing)'
+                                    : youtubeOnly && !youtubeAllPublic
                                   ? `Uploaded to YouTube${youtubeAllProcessing ? ' (processing)' : ''}`
                                   : `Published to ${successCount}`)
                             : post.status === 'PARTIAL' ? `${successCount}/${totalCount} succeeded` : post.status === 'FAILED' ? 'Failed' : post.status.toLowerCase()}
@@ -313,7 +322,10 @@ export default function HistoryPage() {
                                 )}
                                 {externalUrl ? (
                                   <a href={externalUrl} target="_blank" rel="noopener noreferrer" style={{ fontSize: 11 }}>
-                                    {target.socialAccount.platform === 'WORDPRESS' ? 'View article' : target.socialAccount.platform === 'YOUTUBE' ? 'View video' : 'View publication'}
+                                    {target.socialAccount.platform === 'WORDPRESS' ? 'View article'
+                                      : target.socialAccount.platform === 'YOUTUBE' ? 'View video'
+                                        : target.socialAccount.platform === 'FACEBOOK' && String(externalUrl).includes('/reel/') ? 'View Reel'
+                                          : 'View publication'}
                                   </a>
                                 ) : isSuccess && target.externalPostId && (
                                   <div style={{ fontSize: 11, color: '#888899', marginTop: 2 }}>Publication ID {target.externalPostId}</div>
@@ -342,7 +354,19 @@ export default function HistoryPage() {
                                             : 'Processing'}
                                   </span>
                                 )}
-                                {isSuccess && target.socialAccount.platform !== 'WORDPRESS' && target.socialAccount.platform !== 'YOUTUBE' && (
+                                {isSuccess && target.socialAccount.platform === 'FACEBOOK' && target.externalStatus && (
+                                  <span style={{
+                                    fontSize: 11,
+                                    padding: '2px 7px',
+                                    borderRadius: 4,
+                                    color: target.externalStatus === 'processing' ? '#b26a00' : target.externalStatus === 'failed' ? '#d94040' : '#1a9e65',
+                                    background: target.externalStatus === 'processing' ? 'rgba(196,125,0,0.10)' : target.externalStatus === 'failed' ? 'rgba(217,64,64,0.08)' : 'rgba(26,158,101,0.08)',
+                                  }}>
+                                    {target.externalStatus === 'processing' ? 'Processing' : target.externalStatus === 'failed' ? 'Failed' : '✓ Published'}
+                                  </span>
+                                )}
+                                {isSuccess && target.socialAccount.platform !== 'WORDPRESS' && target.socialAccount.platform !== 'YOUTUBE' &&
+                                  !(target.socialAccount.platform === 'FACEBOOK' && target.externalStatus) && (
                                   <span style={{ fontSize: 11, color: '#1a9e65', background: 'rgba(26,158,101,0.08)', padding: '2px 7px', borderRadius: 4 }}>✓ Published</span>
                                 )}
                                 {isFailed && target.socialAccount.platform === 'INSTAGRAM' && target.externalStatus === 'ready' && (

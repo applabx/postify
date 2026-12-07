@@ -28,6 +28,14 @@ function emptyArticle(): WordPressArticleState {
 
 type WordPressTerm = { id: number; name: string; slug: string; count: number }
 
+type FacebookState = {
+  format: 'video' | 'reel'
+}
+
+function emptyFacebook(): FacebookState {
+  return { format: 'video' }
+}
+
 type InstagramState = {
   shareToFeed: boolean
   coverUrl: string
@@ -99,11 +107,12 @@ function getReadinessIssues(params: {
   articles: Record<string, WordPressArticleState>
   youtube: Record<string, YouTubeState>
   instagram: Record<string, InstagramState>
+  facebook: Record<string, FacebookState>
   videoMeta: Record<string, VideoMetadata>
   parseXText?: XTextParser
   xValidationFailed: boolean
 }): string[] {
-  const { accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, videoMeta, parseXText, xValidationFailed } = params
+  const { accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, facebook, videoMeta, parseXText, xValidationFailed } = params
   const issues: string[] = []
   for (const account of Object.values(accounts).flat()) {
     if (!selectedAccountIds.has(account.id)) continue
@@ -121,6 +130,14 @@ function getReadinessIssues(params: {
       ...(account.platform === 'YOUTUBE' && { youtube: youtube[account.id] }),
       ...(account.platform === 'INSTAGRAM' && {
         instagram: instagram[account.id],
+        ...(videoMeta[mediaUrls[0]] && {
+          videoDurationSeconds: videoMeta[mediaUrls[0]].duration,
+          videoWidth: videoMeta[mediaUrls[0]].width,
+          videoHeight: videoMeta[mediaUrls[0]].height,
+        }),
+      }),
+      ...(account.platform === 'FACEBOOK' && {
+        facebook: facebook[account.id],
         ...(videoMeta[mediaUrls[0]] && {
           videoDurationSeconds: videoMeta[mediaUrls[0]].duration,
           videoWidth: videoMeta[mediaUrls[0]].width,
@@ -156,12 +173,13 @@ export default function ComposePage() {
   const [youtube, setYouTube] = useState<Record<string, YouTubeState>>({})
   const [youtubeThumbUploads, setYoutubeThumbUploads] = useState<Record<string, number | null>>({})
   const [instagram, setInstagram] = useState<Record<string, InstagramState>>({})
+  const [facebook, setFacebook] = useState<Record<string, FacebookState>>({})
   const [instagramCovers, setInstagramCovers] = useState<Record<string, number | null>>({})
   const [videoMeta, setVideoMeta] = useState<Record<string, VideoMetadata>>({})
   const [draftId, setDraftId] = useState<string | null>(null)
   const [draftUpdatedAt, setDraftUpdatedAt] = useState<string | null>(null)
   const [autosave, setAutosave] = useState<'idle' | 'saving' | 'saved'>('idle')
-  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; articles?: Record<string, WordPressArticleState>; youtube?: Record<string, YouTubeState>; instagram?: Record<string, InstagramState>; targetAccountIds: string[] } | null>(null)
+  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; articles?: Record<string, WordPressArticleState>; youtube?: Record<string, YouTubeState>; instagram?: Record<string, InstagramState>; facebook?: Record<string, FacebookState>; targetAccountIds: string[] } | null>(null)
   const [draftBusy, setDraftBusy] = useState(false)
   // One stable key per submit intent: repeat clicks cannot create duplicates.
   const [submissionKey, setSubmissionKey] = useState(() => (globalThis.crypto?.randomUUID?.() ?? String(Date.now())))
@@ -180,7 +198,7 @@ export default function ComposePage() {
   }, [xSelected, parseXText])
 
   const readinessIssues = getReadinessIssues({
-    accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, videoMeta,
+    accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, facebook, videoMeta,
     parseXText, xValidationFailed: !parseXText && xValidationFailed,
   })
   const publishBlocked = readinessIssues.length > 0
@@ -209,6 +227,7 @@ export default function ComposePage() {
           const arts: Record<string, WordPressArticleState> = {}
           const vids: Record<string, YouTubeState> = {}
           const igs: Record<string, InstagramState> = {}
+          const fbs: Record<string, FacebookState> = {}
           for (const t of post.targets) {
             const id = t.socialAccountId ?? t.socialAccount?.id
             if (!id) continue
@@ -235,6 +254,9 @@ export default function ComposePage() {
                 thumbnailUrl: t.youtubeThumbnailUrl ?? '',
                 playlistId: t.youtubePlaylistId ?? '',
               }
+            } else if (t.socialAccount?.platform === 'FACEBOOK') {
+              fbs[id] = { format: t.facebookFormat === 'reel' ? 'reel' : 'video' }
+              if (t.content) ov[id] = t.content
             } else if (t.socialAccount?.platform === 'INSTAGRAM') {
               igs[id] = {
                 shareToFeed: t.instagramShareToFeed !== false,
@@ -249,6 +271,7 @@ export default function ComposePage() {
           setArticles(arts)
           setYouTube(vids)
           setInstagram(igs)
+          setFacebook(fbs)
           if (!isDuplicate) { setDraftId(post.id); setDraftUpdatedAt(post.updatedAt) }
           if (post.scheduledAt) {
             setScheduledAt(dayKeyInZone(post.scheduledAt))
@@ -272,6 +295,7 @@ export default function ComposePage() {
             articles: saved.articles || {},
             youtube: saved.youtube || {},
             instagram: saved.instagram || {},
+            facebook: saved.facebook || {},
             targetAccountIds: saved.targetAccountIds || [],
           })
         }
@@ -285,12 +309,12 @@ export default function ComposePage() {
     const timer = setTimeout(() => {
       try {
         setAutosave('saving')
-        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, articles, youtube, instagram, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
+        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, articles, youtube, instagram, facebook, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
         setAutosave('saved')
       } catch { /* storage full/blocked */ }
     }, 700)
     return () => clearTimeout(timer)
-  }, [text, mediaUrls, overrides, articles, youtube, instagram, selectedAccountIds, session?.user?.id])
+  }, [text, mediaUrls, overrides, articles, youtube, instagram, facebook, selectedAccountIds, session?.user?.id])
 
   // Load connected accounts
   useEffect(() => {
@@ -355,6 +379,18 @@ export default function ComposePage() {
         return changed ? next : prev
       })
     }
+    const facebookSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'FACEBOOK')
+    if (facebookSelected.length) {
+      setFacebook(prev => {
+        let changed = false
+        const next = { ...prev }
+        for (const account of facebookSelected) {
+          if (!next[account.id]) { next[account.id] = emptyFacebook(); changed = true }
+        }
+        return changed ? next : prev
+      })
+    }
   }, [selectedAccountIds, accounts])
 
   const toggleAccount = (id: string) => {
@@ -400,6 +436,13 @@ export default function ComposePage() {
       const settings = instagram[account.id]
       if (settings) instagramPayload[account.id] = settings
     }
+    const facebookSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'FACEBOOK')
+    const facebookPayload: Record<string, FacebookState> = {}
+    for (const account of facebookSelected) {
+      const settings = facebook[account.id]
+      if (settings) facebookPayload[account.id] = settings
+    }
     if (!text.trim() && !mediaUrls.length && !Object.values(overrides).some(value => value.trim()) &&
         !Object.values(articlePayload).some(article => article.content.trim()) &&
         !Object.values(youtubePayload).some(video => video.title.trim())) {
@@ -416,6 +459,7 @@ export default function ComposePage() {
         ...(Object.keys(articlePayload).length > 0 && { articles: articlePayload }),
         ...(Object.keys(youtubePayload).length > 0 && { youtube: youtubePayload }),
         ...(Object.keys(instagramPayload).length > 0 && { instagram: instagramPayload }),
+        ...(Object.keys(facebookPayload).length > 0 && { facebook: facebookPayload }),
         isDraft: true,
       }
       const res = draftId
@@ -459,6 +503,13 @@ export default function ComposePage() {
       const settings = instagram[account.id]
       if (settings) instagramPayload[account.id] = settings
     }
+    const facebookSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'FACEBOOK')
+    const facebookPayload: Record<string, FacebookState> = {}
+    for (const account of facebookSelected) {
+      const settings = facebook[account.id]
+      if (settings) facebookPayload[account.id] = settings
+    }
     if (!text.trim() && !Object.values(articlePayload).some(article => article.content.trim()) &&
         !Object.values(youtubePayload).some(video => video.title.trim())) {
       setResult({ type: 'error', msg: 'Write a caption or add article content first.' })
@@ -488,6 +539,7 @@ export default function ComposePage() {
       ...(Object.keys(articlePayload).length > 0 && { articles: articlePayload }),
       ...(Object.keys(youtubePayload).length > 0 && { youtube: youtubePayload }),
       ...(Object.keys(instagramPayload).length > 0 && { instagram: instagramPayload }),
+      ...(Object.keys(facebookPayload).length > 0 && { facebook: facebookPayload }),
     }
 
     if (schedule) {
@@ -863,6 +915,32 @@ export default function ComposePage() {
           </div>
         )}
 
+        {/* Facebook publication format — only for an attached video */}
+        {selectedAccounts.some(account => account.platform === 'FACEBOOK') &&
+         mediaUrls.some(url => mediaKindOf(url) === 'video') && (
+          <div style={s.card}>
+            <div style={s.cardLabel}>Facebook video format</div>
+            <div style={{ fontSize: 11, color: '#8888a0', marginBottom: 10 }}>
+              <strong>Facebook Video</strong> posts to the Page video feed. <strong>Facebook Reel</strong> uses the dedicated Reels API
+              (9:16 MP4, 3–90 seconds, at least 540×960). Each Page can choose separately.
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {selectedAccounts.filter(account => account.platform === 'FACEBOOK').map(account => (
+                <FacebookFormatPicker
+                  key={account.id}
+                  account={account}
+                  value={facebook[account.id] ?? emptyFacebook()}
+                  metadata={mediaUrls[0] ? videoMeta[mediaUrls[0]] : undefined}
+                  onChange={format => setFacebook(prev => ({
+                    ...prev,
+                    [account.id]: { format },
+                  }))}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Instagram Reels settings — only for a single attached video */}
         {selectedAccounts.some(account => account.platform === 'INSTAGRAM') &&
          mediaUrls.some(url => mediaKindOf(url) === 'video') && (
@@ -975,6 +1053,7 @@ export default function ComposePage() {
               setArticles(restorable.articles || {})
               setYouTube(restorable.youtube || {})
               setInstagram(restorable.instagram || {})
+              setFacebook(restorable.facebook || {})
               setRestorable(null)
             }}>Restore</button>
             <button style={{ ...s.btn, padding: '4px 10px', fontSize: 12 }} onClick={() => {
@@ -1685,6 +1764,58 @@ function InstagramEditor({ account, value, metadata, uploadProgress, onChange, o
             />
             {uploadProgress !== null ? `Uploading… ${uploadProgress}%` : 'Upload cover image'}
           </label>
+        )}
+      </div>
+    </div>
+  )
+}
+
+
+function FacebookFormatPicker({ account, value, metadata, onChange }: {
+  account: SocialAccount
+  value: FacebookState
+  metadata?: VideoMetadata
+  onChange: (format: 'video' | 'reel') => void
+}) {
+  const duration = metadata ? Math.round(metadata.duration * 10) / 10 : null
+  const ratio = metadata && metadata.height > 0 ? metadata.width / metadata.height : null
+  const reelDurationOk = duration === null || (duration >= 3 && duration <= 90)
+  const reelRatioOk = ratio === null || (ratio >= 0.55 && ratio <= 0.58)
+  const reelResolutionOk = !metadata || (metadata.width >= 540 && metadata.height >= 960)
+  return (
+    <div style={{ border: '1px solid rgba(0,0,0,0.09)', borderRadius: 10, padding: 12, background: '#fbfbfd' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+        <span style={{ width: 22, height: 22, borderRadius: 5, background: '#1877f222', color: '#1877f2', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, fontWeight: 700 }}>f</span>
+        <div style={{ fontSize: 13, fontWeight: 600, color: '#1a1a2e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{account.name}</div>
+      </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, fontSize: 12, color: '#33334d' }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          <input
+            type="radio"
+            name={`facebook-format-${account.id}`}
+            aria-label="Facebook Video format"
+            checked={value.format === 'video'}
+            onChange={() => onChange('video')}
+          />
+          Facebook Video
+        </label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          <input
+            type="radio"
+            name={`facebook-format-${account.id}`}
+            aria-label="Facebook Reel format"
+            checked={value.format === 'reel'}
+            onChange={() => onChange('reel')}
+          />
+          Facebook Reel
+        </label>
+      </div>
+      <div style={{ marginTop: 8, fontSize: 11, color: value.format === 'reel' && (!reelDurationOk || !reelRatioOk || !reelResolutionOk) ? '#d94040' : '#777790' }}>
+        {metadata
+          ? `Detected ${metadata.width}×${metadata.height} · ${duration?.toFixed(1)}s${value.format === 'reel' && !reelDurationOk ? ' — Reels need 3–90s' : ''}${value.format === 'reel' && !reelRatioOk ? ' — Reels need 9:16' : ''}${value.format === 'reel' && !reelResolutionOk ? ' — at least 540×960' : ''}`
+          : 'Waiting for the video metadata…'}
+        {value.format === 'reel' && (
+          <div style={{ marginTop: 3 }}>The Reel caption uses “Post Content” or this Page’s destination override. YouTube/Instagram/Telegram keep their own requirements.</div>
         )}
       </div>
     </div>

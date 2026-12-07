@@ -29,6 +29,7 @@ function payloadHash(input: {
     article?: ArticleFields | null
     youtube?: YouTubeMeta | null
     instagram?: { shareToFeed?: boolean; coverUrl?: string } | null
+    facebook?: { format?: 'video' | 'reel' } | null
   }>
 }): string {
   const canonical = JSON.stringify({
@@ -37,7 +38,7 @@ function payloadHash(input: {
     status: input.status,
     scheduledAt: input.scheduledAt ? input.scheduledAt.toISOString() : null,
     targets: [...input.targets]
-      .map((t) => `${t.socialAccountId}:${(t.content ?? '').trim()}:${t.article ? JSON.stringify(t.article) : ''}:${t.youtube ? JSON.stringify(t.youtube) : ''}:${t.instagram ? JSON.stringify(t.instagram) : ''}`)
+      .map((t) => `${t.socialAccountId}:${(t.content ?? '').trim()}:${t.article ? JSON.stringify(t.article) : ''}:${t.youtube ? JSON.stringify(t.youtube) : ''}:${t.instagram ? JSON.stringify(t.instagram) : ''}:${t.facebook ? JSON.stringify(t.facebook) : ''}`)
       .sort(),
   })
   return createHash('sha256').update(canonical).digest('hex')
@@ -57,6 +58,7 @@ type Submission = {
     article?: ArticleFields | null
     youtube?: YouTubeMeta | null
     instagram?: { shareToFeed?: boolean; coverUrl?: string } | null
+    facebook?: { format?: 'video' | 'reel' } | null
   }>
 }
 
@@ -121,6 +123,7 @@ export async function createPostIdempotent(input: Submission): Promise<{ post: {
               instagramShareToFeed: t.instagram.shareToFeed ?? null,
               instagramCoverUrl: t.instagram.coverUrl ?? null,
             }),
+            ...(t.facebook && { facebookFormat: t.facebook.format ?? null }),
           })),
         },
       },

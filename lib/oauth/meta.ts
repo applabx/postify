@@ -342,6 +342,181 @@ export async function waitForInstagramContainer(params: {
   return status
 }
 
+// ─── Facebook Reels ────────────────────────────────────────────────────────
+
+/** Actionable Facebook Reels failure; 4xx responses stay definitive. */
+export class FacebookReelError extends Error {
+  readonly response?: { status: number; data: unknown }
+
+  constructor(message: string, response?: { status: number; data: unknown }) {
+    super(message)
+    if (response && response.status < 500 && response.status !== 408 && response.status !== 409) {
+      this.response = response
+    }
+  }
+}
+
+function facebookReelError(error: unknown): FacebookReelError {
+  const response = (error as { response?: { status?: number; data?: { error?: { code?: number; message?: string; error_user_msg?: string } } } })?.response
+  const status = response?.status ?? 0
+  const code = response?.data?.error?.code
+  const message = String(response?.data?.error?.error_user_msg || response?.data?.error?.message || '')
+  let text: string
+  if (code === 190) text = 'Facebook rejected the stored Page authorization. Reconnect the Page in Accounts.'
+  else if (code === 4 || code === 17 || code === 32 || code === 613 || /rate limit|too many/i.test(message)) {
+    text = 'Facebook rate-limited Reels publishing. Wait a few minutes before retrying.'
+  }
+  else if (/30 posts|publishing limit|24 hours/i.test(message)) text = 'This Page reached the Facebook Reels publishing limit (30 in 24 hours). Try again later.'
+  else if (/resolution|540|aspect|9:16|portrait/i.test(message)) text = 'Facebook rejected the Reel format. Use a 9:16 MP4, at least 540×960, between 3 and 90 seconds.'
+  else if (/duration|too short|too long/i.test(message)) text = 'Facebook rejected the Reel duration. It must be between 3 and 90 seconds.'
+  else if (status >= 500) text = 'Facebook is unavailable right now — the Reel may not have been published. Check the Page before retrying.'
+  else text = `Facebook rejected the Reel${message ? `: ${message.slice(0, 160)}` : '.'}`
+  return new FacebookReelError(text, response?.status ? { status: response.status, data: response.data } : undefined)
+}
+
+export type FacebookReelStatus = {
+  videoStatus: string
+  uploadingStatus: string
+  bytesTransferred: number
+  processingStatus: string
+  processingError: string | null
+  publishingStatus: string
+}
+
+/**
+ * Reads the Reels upload/processing/publishing phases. Also provides the
+ * `bytes_transfered` value used to resume an interrupted upload.
+ */
+export async function getFacebookReelStatus(params: {
+  videoId: string
+  pageAccessToken: string
+}): Promise<FacebookReelStatus> {
+  try {
+    const res = await http.get(`${META_GRAPH}/${params.videoId}`, {
+      params: { fields: 'status', access_token: params.pageAccessToken },
+    })
+    const status = res.data?.status ?? {}
+    return {
+      videoStatus: String(status.video_status || 'processing'),
+      uploadingStatus: String(status.uploading_phase?.status || 'not_started'),
+      bytesTransferred: Number(status.uploading_phase?.bytes_transfered) || 0,
+      processingStatus: String(status.processing_phase?.status || 'not_started'),
+      processingError: status.processing_phase?.error?.message ? String(status.processing_phase.error.message) : null,
+      publishingStatus: String(status.publishing_phase?.status || 'not_started'),
+    }
+  } catch (error) {
+    throw facebookReelError(error)
+  }
+}
+
+/** Step 1: start a Reels upload session. */
+export async function initializeFacebookReel(params: {
+  pageId: string
+  pageAccessToken: string
+}): Promise<{ videoId: string; uploadUrl: string }> {
+  try {
+    const res = await http.post(`${META_GRAPH}/${params.pageId}/video_reels`, null, {
+      params: { upload_phase: 'start', access_token: params.pageAccessToken },
+    })
+    const videoId = res.data?.video_id
+    const uploadUrl = res.data?.upload_url
+    if (!videoId || !uploadUrl) throw new FacebookReelError('Facebook did not return a Reels upload session.', { status: 502, data: res.data })
+    return { videoId: String(videoId), uploadUrl: String(uploadUrl) }
+  } catch (error) {
+    if (error instanceof FacebookReelError) throw error
+    throw facebookReelError(error)
+  }
+}
+
+/**
+ * Step 2: upload bytes to the session URL. `offset` is the first byte to send;
+ * retries resume from the provider-reported `bytes_transfered` offset.
+ */
+export async function uploadFacebookReel(params: {
+  uploadUrl: string
+  pageAccessToken: string
+  video: Buffer
+  offset?: number
+  timeoutMs?: number
+}): Promise<number> {
+  const offset = Math.min(Math.max(params.offset ?? 0, 0), params.video.length)
+  const remaining = params.video.subarray(offset)
+  const res = await http.post(params.uploadUrl, remaining, {
+    headers: {
+      Authorization: `OAuth ${params.pageAccessToken}`,
+      offset: String(offset),
+      file_size: String(params.video.length),
+      'Content-Type': 'application/octet-stream',
+    },
+    timeout: params.timeoutMs ?? 180_000,
+    maxBodyLength: Infinity,
+    maxContentLength: 2 * 1024 * 1024,
+  })
+  if (res.data?.success === false) {
+    throw new FacebookReelError('Facebook did not accept the Reels upload.', { status: 502, data: res.data })
+  }
+  return params.video.length
+}
+
+/** Step 3: finalize the Reel (publishes it). */
+export async function finishFacebookReel(params: {
+  pageId: string
+  pageAccessToken: string
+  videoId: string
+  description: string
+  videoState?: 'PUBLISHED' | 'DRAFT'
+}): Promise<void> {
+  try {
+    const res = await http.post(`${META_GRAPH}/${params.pageId}/video_reels`, null, {
+      params: {
+        access_token: params.pageAccessToken,
+        video_id: params.videoId,
+        upload_phase: 'finish',
+        video_state: params.videoState ?? 'PUBLISHED',
+        ...(params.description ? { description: params.description } : {}),
+      },
+    })
+    if (res.data?.success !== true) {
+      throw new FacebookReelError('Facebook did not confirm the Reel publication.', { status: 502, data: res.data })
+    }
+  } catch (error) {
+    if (error instanceof FacebookReelError) throw error
+    throw facebookReelError(error)
+  }
+}
+
+/**
+ * Bounded Reels status polling. Returns the last status; callers decide whether
+ * "still processing" is a success (publication already requested) or a retry.
+ */
+export async function waitForFacebookReel(params: {
+  videoId: string
+  pageAccessToken: string
+  attempts?: number
+  intervalMs?: number
+  sleep?: (ms: number) => Promise<void>
+}): Promise<FacebookReelStatus> {
+  const attempts = Math.max(1, params.attempts ?? Number(process.env.FACEBOOK_REEL_CHECKS || 6))
+  const intervalMs = Math.max(0, params.intervalMs ?? Number(process.env.FACEBOOK_REEL_INTERVAL_MS || 4000))
+  const sleep = params.sleep ?? ((ms: number) => new Promise(resolve => setTimeout(resolve, ms)))
+  let status = await getFacebookReelStatus(params)
+  const finished = (state: FacebookReelStatus) =>
+    state.videoStatus === 'ready' ||
+    (state.uploadingStatus === 'complete' && state.processingStatus === 'complete' && state.publishingStatus === 'complete') ||
+    Boolean(state.processingError) || state.videoStatus === 'error'
+  for (let check = 1; check < attempts && !finished(status); check++) {
+    await sleep(intervalMs)
+    status = await getFacebookReelStatus(params)
+  }
+  return status
+}
+
+export function facebookReelPermalink(videoId: string | null | undefined): string | null {
+  return typeof videoId === 'string' && /^[0-9]{5,25}$/.test(videoId)
+    ? `https://www.facebook.com/reel/${videoId}`
+    : null
+}
+
 // Post to Facebook Page
 export async function postToFacebookPage(params: {
   pageId: string
