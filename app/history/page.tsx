@@ -187,6 +187,7 @@ export default function HistoryPage() {
               const youtubeStatuses = successes.filter(t => t.socialAccount.platform === 'YOUTUBE').map(t => t.externalStatus || 'processing')
               const youtubeAllProcessing = youtubeOnly && youtubeStatuses.every(status => status === 'processing')
               const youtubeAllPublic = youtubeOnly && youtubeStatuses.every(status => status === 'public')
+              const youtubeFailed = youtubeOnly && youtubeStatuses.includes('failed')
               const statusColor = STATUS_COLORS[post.status] || '#9999aa'
 
               return (
@@ -213,9 +214,11 @@ export default function HistoryPage() {
                           {post.status === 'PUBLISHED'
                             ? (draftsOnly
                               ? 'Draft saved to WordPress'
-                              : youtubeOnly && !youtubeAllPublic
-                                ? `Uploaded to YouTube${youtubeAllProcessing ? ' (processing)' : ''}`
-                                : `Published to ${successCount}`)
+                              : youtubeFailed
+                                ? 'YouTube upload failed'
+                                : youtubeOnly && !youtubeAllPublic
+                                  ? `Uploaded to YouTube${youtubeAllProcessing ? ' (processing)' : ''}`
+                                  : `Published to ${successCount}`)
                             : post.status === 'PARTIAL' ? `${successCount}/${totalCount} succeeded` : post.status === 'FAILED' ? 'Failed' : post.status.toLowerCase()}
                         </span>
                         {post.mediaUrls.length > 0 && ` · ${post.mediaUrls.length} media`}
@@ -325,16 +328,29 @@ export default function HistoryPage() {
                                     fontSize: 11,
                                     padding: '2px 7px',
                                     borderRadius: 4,
-                                    color: target.externalStatus === 'public' ? '#1a9e65' : target.externalStatus === 'processing' ? '#b26a00' : '#555570',
-                                    background: target.externalStatus === 'public' ? 'rgba(26,158,101,0.08)' : target.externalStatus === 'processing' ? 'rgba(196,125,0,0.10)' : 'rgba(0,0,0,0.05)',
+                                    color: target.externalStatus === 'public' ? '#1a9e65'
+                                      : target.externalStatus === 'failed' ? '#d94040'
+                                        : target.externalStatus === 'processing' ? '#b26a00' : '#555570',
+                                    background: target.externalStatus === 'public' ? 'rgba(26,158,101,0.08)'
+                                      : target.externalStatus === 'failed' ? 'rgba(217,64,64,0.08)'
+                                        : target.externalStatus === 'processing' ? 'rgba(196,125,0,0.10)' : 'rgba(0,0,0,0.05)',
                                   }}>
-                                    {target.externalStatus === 'public' ? '✓ Public' : target.externalStatus === 'unlisted' ? 'Unlisted' : target.externalStatus === 'private' ? 'Private' : 'Processing'}
+                                    {target.externalStatus === 'public' ? '✓ Public'
+                                      : target.externalStatus === 'unlisted' ? 'Unlisted'
+                                        : target.externalStatus === 'private' ? 'Private'
+                                          : target.externalStatus === 'failed' ? 'Failed'
+                                            : 'Processing'}
                                   </span>
                                 )}
                                 {isSuccess && target.socialAccount.platform !== 'WORDPRESS' && target.socialAccount.platform !== 'YOUTUBE' && (
                                   <span style={{ fontSize: 11, color: '#1a9e65', background: 'rgba(26,158,101,0.08)', padding: '2px 7px', borderRadius: 4 }}>✓ Published</span>
                                 )}
-                                {isFailed && <span style={{ fontSize: 11, color: '#d94040', background: 'rgba(217,64,64,0.08)', padding: '2px 7px', borderRadius: 4 }}>✕ Failed</span>}
+                                {isFailed && target.socialAccount.platform === 'INSTAGRAM' && target.externalStatus === 'ready' && (
+                                  <span style={{ fontSize: 11, color: '#1a9e65', background: 'rgba(26,158,101,0.08)', padding: '2px 7px', borderRadius: 4 }}>Ready — retry</span>
+                                )}
+                                {isFailed && !(target.socialAccount.platform === 'INSTAGRAM' && target.externalStatus === 'ready') && (
+                                  <span style={{ fontSize: 11, color: '#d94040', background: 'rgba(217,64,64,0.08)', padding: '2px 7px', borderRadius: 4 }}>✕ Failed</span>
+                                )}
                                 {target.status === 'PENDING' && <span style={{ fontSize: 11, color: '#777790', background: 'rgba(0,0,0,0.05)', padding: '2px 7px', borderRadius: 4 }}>Pending</span>}
                               </div>
                             </div>

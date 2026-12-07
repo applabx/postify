@@ -28,6 +28,17 @@ function emptyArticle(): WordPressArticleState {
 
 type WordPressTerm = { id: number; name: string; slug: string; count: number }
 
+type InstagramState = {
+  shareToFeed: boolean
+  coverUrl: string
+}
+
+function emptyInstagram(): InstagramState {
+  return { shareToFeed: true, coverUrl: '' }
+}
+
+type VideoMetadata = { duration: number; width: number; height: number }
+
 type YouTubeState = {
   title: string
   description: string
@@ -87,10 +98,12 @@ function getReadinessIssues(params: {
   overrides: Record<string, string>
   articles: Record<string, WordPressArticleState>
   youtube: Record<string, YouTubeState>
+  instagram: Record<string, InstagramState>
+  videoMeta: Record<string, VideoMetadata>
   parseXText?: XTextParser
   xValidationFailed: boolean
 }): string[] {
-  const { accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, parseXText, xValidationFailed } = params
+  const { accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, videoMeta, parseXText, xValidationFailed } = params
   const issues: string[] = []
   for (const account of Object.values(accounts).flat()) {
     if (!selectedAccountIds.has(account.id)) continue
@@ -106,6 +119,14 @@ function getReadinessIssues(params: {
       mediaUrls,
       ...(account.platform === 'WORDPRESS' && { article: articles[account.id] }),
       ...(account.platform === 'YOUTUBE' && { youtube: youtube[account.id] }),
+      ...(account.platform === 'INSTAGRAM' && {
+        instagram: instagram[account.id],
+        ...(videoMeta[mediaUrls[0]] && {
+          videoDurationSeconds: videoMeta[mediaUrls[0]].duration,
+          videoWidth: videoMeta[mediaUrls[0]].width,
+          videoHeight: videoMeta[mediaUrls[0]].height,
+        }),
+      }),
     }, parseXText)
     if (error) issues.push(`${account.name}: ${error}`)
   }
@@ -134,10 +155,13 @@ export default function ComposePage() {
   const [featuredUploads, setFeaturedUploads] = useState<Record<string, number | null>>({})
   const [youtube, setYouTube] = useState<Record<string, YouTubeState>>({})
   const [youtubeThumbUploads, setYoutubeThumbUploads] = useState<Record<string, number | null>>({})
+  const [instagram, setInstagram] = useState<Record<string, InstagramState>>({})
+  const [instagramCovers, setInstagramCovers] = useState<Record<string, number | null>>({})
+  const [videoMeta, setVideoMeta] = useState<Record<string, VideoMetadata>>({})
   const [draftId, setDraftId] = useState<string | null>(null)
   const [draftUpdatedAt, setDraftUpdatedAt] = useState<string | null>(null)
   const [autosave, setAutosave] = useState<'idle' | 'saving' | 'saved'>('idle')
-  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; articles?: Record<string, WordPressArticleState>; youtube?: Record<string, YouTubeState>; targetAccountIds: string[] } | null>(null)
+  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; articles?: Record<string, WordPressArticleState>; youtube?: Record<string, YouTubeState>; instagram?: Record<string, InstagramState>; targetAccountIds: string[] } | null>(null)
   const [draftBusy, setDraftBusy] = useState(false)
   // One stable key per submit intent: repeat clicks cannot create duplicates.
   const [submissionKey, setSubmissionKey] = useState(() => (globalThis.crypto?.randomUUID?.() ?? String(Date.now())))
@@ -155,7 +179,10 @@ export default function ComposePage() {
     return () => { cancelled = true }
   }, [xSelected, parseXText])
 
-  const readinessIssues = getReadinessIssues({ accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, parseXText, xValidationFailed: !parseXText && xValidationFailed })
+  const readinessIssues = getReadinessIssues({
+    accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, videoMeta,
+    parseXText, xValidationFailed: !parseXText && xValidationFailed,
+  })
   const publishBlocked = readinessIssues.length > 0
 
   // Redirect if not logged in
@@ -181,6 +208,7 @@ export default function ComposePage() {
           const ov: Record<string, string> = {}
           const arts: Record<string, WordPressArticleState> = {}
           const vids: Record<string, YouTubeState> = {}
+          const igs: Record<string, InstagramState> = {}
           for (const t of post.targets) {
             const id = t.socialAccountId ?? t.socialAccount?.id
             if (!id) continue
@@ -207,6 +235,12 @@ export default function ComposePage() {
                 thumbnailUrl: t.youtubeThumbnailUrl ?? '',
                 playlistId: t.youtubePlaylistId ?? '',
               }
+            } else if (t.socialAccount?.platform === 'INSTAGRAM') {
+              igs[id] = {
+                shareToFeed: t.instagramShareToFeed !== false,
+                coverUrl: t.instagramCoverUrl ?? '',
+              }
+              if (t.content) ov[id] = t.content
             } else if (t.content) {
               ov[id] = t.content
             }
@@ -214,6 +248,7 @@ export default function ComposePage() {
           setOverrides(ov)
           setArticles(arts)
           setYouTube(vids)
+          setInstagram(igs)
           if (!isDuplicate) { setDraftId(post.id); setDraftUpdatedAt(post.updatedAt) }
           if (post.scheduledAt) {
             setScheduledAt(dayKeyInZone(post.scheduledAt))
@@ -236,6 +271,7 @@ export default function ComposePage() {
             overrides: saved.overrides || {},
             articles: saved.articles || {},
             youtube: saved.youtube || {},
+            instagram: saved.instagram || {},
             targetAccountIds: saved.targetAccountIds || [],
           })
         }
@@ -249,12 +285,12 @@ export default function ComposePage() {
     const timer = setTimeout(() => {
       try {
         setAutosave('saving')
-        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, articles, youtube, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
+        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, articles, youtube, instagram, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
         setAutosave('saved')
       } catch { /* storage full/blocked */ }
     }, 700)
     return () => clearTimeout(timer)
-  }, [text, mediaUrls, overrides, articles, youtube, selectedAccountIds, session?.user?.id])
+  }, [text, mediaUrls, overrides, articles, youtube, instagram, selectedAccountIds, session?.user?.id])
 
   // Load connected accounts
   useEffect(() => {
@@ -307,6 +343,18 @@ export default function ComposePage() {
         return changed ? next : prev
       })
     }
+    const instagramSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'INSTAGRAM')
+    if (instagramSelected.length) {
+      setInstagram(prev => {
+        let changed = false
+        const next = { ...prev }
+        for (const account of instagramSelected) {
+          if (!next[account.id]) { next[account.id] = emptyInstagram(); changed = true }
+        }
+        return changed ? next : prev
+      })
+    }
   }, [selectedAccountIds, accounts])
 
   const toggleAccount = (id: string) => {
@@ -345,6 +393,13 @@ export default function ComposePage() {
       const video = youtube[account.id]
       if (video) youtubePayload[account.id] = video
     }
+    const instagramSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'INSTAGRAM')
+    const instagramPayload: Record<string, InstagramState> = {}
+    for (const account of instagramSelected) {
+      const settings = instagram[account.id]
+      if (settings) instagramPayload[account.id] = settings
+    }
     if (!text.trim() && !mediaUrls.length && !Object.values(overrides).some(value => value.trim()) &&
         !Object.values(articlePayload).some(article => article.content.trim()) &&
         !Object.values(youtubePayload).some(video => video.title.trim())) {
@@ -360,6 +415,7 @@ export default function ComposePage() {
         overrides,
         ...(Object.keys(articlePayload).length > 0 && { articles: articlePayload }),
         ...(Object.keys(youtubePayload).length > 0 && { youtube: youtubePayload }),
+        ...(Object.keys(instagramPayload).length > 0 && { instagram: instagramPayload }),
         isDraft: true,
       }
       const res = draftId
@@ -396,6 +452,13 @@ export default function ComposePage() {
       const video = youtube[account.id]
       if (video) youtubePayload[account.id] = video
     }
+    const instagramSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'INSTAGRAM')
+    const instagramPayload: Record<string, InstagramState> = {}
+    for (const account of instagramSelected) {
+      const settings = instagram[account.id]
+      if (settings) instagramPayload[account.id] = settings
+    }
     if (!text.trim() && !Object.values(articlePayload).some(article => article.content.trim()) &&
         !Object.values(youtubePayload).some(video => video.title.trim())) {
       setResult({ type: 'error', msg: 'Write a caption or add article content first.' })
@@ -424,6 +487,7 @@ export default function ComposePage() {
       ...(Object.keys(cleanedOverrides).length > 0 && { overrides: cleanedOverrides }),
       ...(Object.keys(articlePayload).length > 0 && { articles: articlePayload }),
       ...(Object.keys(youtubePayload).length > 0 && { youtube: youtubePayload }),
+      ...(Object.keys(instagramPayload).length > 0 && { instagram: instagramPayload }),
     }
 
     if (schedule) {
@@ -522,6 +586,55 @@ export default function ComposePage() {
       uploadPending.current = false
       setUploadProgress(null)
     }
+  }
+
+  const recordVideoMeta = (url: string, element: HTMLVideoElement) => {
+    if (!element.videoWidth || !element.videoHeight) return
+    const next = { duration: element.duration, width: element.videoWidth, height: element.videoHeight }
+    setVideoMeta(prev => {
+      const current = prev[url]
+      if (current && current.duration === next.duration && current.width === next.width && current.height === next.height) return prev
+      return { ...prev, [url]: next }
+    })
+  }
+
+  const uploadInstagramCover = (accountId: string, file: File) => {
+    if (file.type !== 'image/jpeg') {
+      setResult({ type: 'error', msg: 'Instagram Reels cover images must be JPEG.' })
+      return
+    }
+    if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
+      setResult({ type: 'error', msg: `That cover image is ${formatMiB(file.size)}. Images are limited to ${formatMiB(MAX_IMAGE_UPLOAD_BYTES)}.` })
+      return
+    }
+    if (instagramCovers[accountId] !== undefined && instagramCovers[accountId] !== null) return
+    setInstagramCovers(prev => ({ ...prev, [accountId]: 0 }))
+    const formData = new FormData()
+    formData.append('file', file)
+    const request = new XMLHttpRequest()
+    request.open('POST', '/api/upload')
+    request.timeout = 60_000
+    request.responseType = 'json'
+    request.upload.onprogress = event => {
+      if (event.lengthComputable) setInstagramCovers(prev => ({ ...prev, [accountId]: Math.round(event.loaded / event.total * 100) }))
+    }
+    const finish = () => setInstagramCovers(prev => ({ ...prev, [accountId]: null }))
+    request.onload = () => {
+      if (request.status >= 200 && request.status < 300 && typeof request.response?.url === 'string') {
+        const url = request.response.url as string
+        setInstagram(prev => ({ ...prev, [accountId]: { ...(prev[accountId] ?? emptyInstagram()), coverUrl: url } }))
+      } else {
+        setResult({ type: 'error', msg: request.response?.error || 'Cover upload failed' })
+      }
+      finish()
+    }
+    request.onerror = () => { setResult({ type: 'error', msg: 'Network error while uploading the cover' }); finish() }
+    request.ontimeout = () => { setResult({ type: 'error', msg: 'Cover upload timed out' }); finish() }
+    request.send(formData)
+  }
+
+  const removeInstagramCover = (accountId: string) => {
+    setInstagram(prev => ({ ...prev, [accountId]: { ...(prev[accountId] ?? emptyInstagram()), coverUrl: '' } }))
   }
 
   const uploadFeaturedImage = (accountId: string, file: File) => {
@@ -684,7 +797,7 @@ export default function ComposePage() {
               {mediaUrls.map((url, i) => (
                 <div key={url} style={s.mediaThumb}>
                   {mediaKindOf(url) === 'video'
-                    ? <video src={url} controls muted playsInline preload="metadata" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    ? <video src={url} controls muted playsInline preload="metadata" onLoadedMetadata={e => recordVideoMeta(url, e.currentTarget)} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                     : <img src={url} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
                   <button
                     type="button"
@@ -744,6 +857,35 @@ export default function ComposePage() {
                   uploadProgress={youtubeThumbUploads[account.id] ?? null}
                   onUploadThumbnail={file => uploadYouTubeThumbnail(account.id, file)}
                   onRemoveThumbnail={() => removeYouTubeThumbnail(account.id)}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Instagram Reels settings — only for a single attached video */}
+        {selectedAccounts.some(account => account.platform === 'INSTAGRAM') &&
+         mediaUrls.some(url => mediaKindOf(url) === 'video') && (
+          <div style={s.card}>
+            <div style={s.cardLabel}>Instagram Reels</div>
+            <div style={{ fontSize: 11, color: '#8888a0', marginBottom: 10 }}>
+              One vertical video (MP4/MOV, 3 seconds–15 minutes). The caption uses “Post Content” or this destination’s override.
+              Instagram processes the video before publishing; containers are reused on retry.
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {selectedAccounts.filter(account => account.platform === 'INSTAGRAM').map(account => (
+                <InstagramEditor
+                  key={account.id}
+                  account={account}
+                  value={instagram[account.id] ?? emptyInstagram()}
+                  metadata={mediaUrls[0] ? videoMeta[mediaUrls[0]] : undefined}
+                  uploadProgress={instagramCovers[account.id] ?? null}
+                  onChange={patch => setInstagram(prev => ({
+                    ...prev,
+                    [account.id]: { ...(prev[account.id] ?? emptyInstagram()), ...patch },
+                  }))}
+                  onUploadCover={file => uploadInstagramCover(account.id, file)}
+                  onRemoveCover={() => removeInstagramCover(account.id)}
                 />
               ))}
             </div>
@@ -832,6 +974,7 @@ export default function ComposePage() {
               setOverrides(restorable.overrides)
               setArticles(restorable.articles || {})
               setYouTube(restorable.youtube || {})
+              setInstagram(restorable.instagram || {})
               setRestorable(null)
             }}>Restore</button>
             <button style={{ ...s.btn, padding: '4px 10px', fontSize: 12 }} onClick={() => {
@@ -1074,7 +1217,7 @@ export default function ComposePage() {
             <div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: mediaUrls.length === 1 ? '1fr' : 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
               {mediaUrls.map((url, i) => (
                 mediaKindOf(url) === 'video'
-                  ? <video key={url} src={url} controls muted playsInline preload="metadata" style={{ width: '100%', aspectRatio: '16/9', objectFit: 'cover', borderRadius: 6, background: '#000' }} />
+                  ? <video key={url} src={url} controls muted playsInline preload="metadata" onLoadedMetadata={e => recordVideoMeta(url, e.currentTarget)} style={{ width: '100%', aspectRatio: '16/9', objectFit: 'cover', borderRadius: 6, background: '#000' }} />
                   : <img key={url} src={url} alt="" style={{ width: '100%', aspectRatio: '16/9', objectFit: 'cover', borderRadius: 6 }} />
               ))}
             </div>
@@ -1475,6 +1618,74 @@ function YouTubeEditor({ account, value, onChange, uploadProgress, onUploadThumb
         >
           Add #Shorts to the title
         </button>
+      </div>
+    </div>
+  )
+}
+
+
+function InstagramEditor({ account, value, metadata, uploadProgress, onChange, onUploadCover, onRemoveCover }: {
+  account: SocialAccount
+  value: InstagramState
+  metadata?: VideoMetadata
+  uploadProgress: number | null
+  onChange: (patch: Partial<InstagramState>) => void
+  onUploadCover: (file: File) => void
+  onRemoveCover: () => void
+}) {
+  const duration = metadata ? Math.round(metadata.duration * 10) / 10 : null
+  const ratio = metadata && metadata.height > 0 ? metadata.width / metadata.height : null
+  const durationOk = duration === null || (duration >= 3 && duration <= 900)
+  const ratioOk = ratio === null || (ratio >= 0.01 && ratio <= 10)
+  return (
+    <div style={{ border: '1px solid rgba(0,0,0,0.09)', borderRadius: 10, padding: 12, background: '#fbfbfd' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+        <span style={{ width: 22, height: 22, borderRadius: 5, background: '#e1306c22', color: '#e1306c', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, fontWeight: 700 }}>◈</span>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: '#1a1a2e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{account.name}</div>
+          <div style={{ fontSize: 11, color: '#888899' }}>Reels · 9:16 recommended</div>
+        </div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: '#555570', cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            aria-label="Share Reel to feed"
+            checked={value.shareToFeed}
+            onChange={e => onChange({ shareToFeed: e.target.checked })}
+          />
+          Share to feed
+        </label>
+      </div>
+
+      <div style={{ fontSize: 11, color: !durationOk || !ratioOk ? '#d94040' : '#777790', marginBottom: 8 }}>
+        {metadata
+          ? `Detected ${metadata.width}×${metadata.height} · ${duration?.toFixed(1)}s${!durationOk ? ' — outside 3s–15min' : ''}${!ratioOk ? ' — aspect outside 0.01:1–10:1' : ''}`
+          : 'Waiting for the video metadata…'}
+      </div>
+
+      <div>
+        <div style={s.inputLabel}>Cover image (optional, JPEG/PNG · max 8 MiB)</div>
+        {value.coverUrl ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={value.coverUrl} alt="" style={{ width: 54, height: 96, objectFit: 'cover', borderRadius: 6, border: '1px solid rgba(0,0,0,0.08)' }} />
+            <button type="button" style={s.btnLink} onClick={onRemoveCover}>Remove Reel cover</button>
+          </div>
+        ) : (
+          <label style={{ display: 'inline-block', padding: '7px 10px', border: '1px dashed rgba(0,0,0,0.15)', borderRadius: 7, fontSize: 12, color: '#777790', cursor: 'pointer' }}>
+            <input
+              type="file"
+              accept="image/jpeg"
+              aria-label="Upload Reel cover"
+              style={{ display: 'none' }}
+              onChange={e => {
+                const file = e.target.files?.[0]
+                if (file) onUploadCover(file)
+                e.target.value = ''
+              }}
+            />
+            {uploadProgress !== null ? `Uploading… ${uploadProgress}%` : 'Upload cover image'}
+          </label>
+        )}
       </div>
     </div>
   )

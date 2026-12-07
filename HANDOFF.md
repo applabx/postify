@@ -2,6 +2,18 @@
 
 Update at the end of every session (keep it short).
 
+## Instagram Reels + processing-status refresh (2026-12-07)
+
+- Reels use the current Instagram Graph API: `POST /<IG_ID>/media` with `media_type=REELS`, `video_url`, caption, optional `share_to_feed` and `cover_url`, then `GET /<container>?fields=status_code` (EXPIRED/ERROR/FINISHED/IN_PROGRESS/PUBLISHED) and `POST /<IG_ID>/media_publish`. Container ids are persisted (`providerContainerId`) before polling; publication ids remain `externalPostId`.
+- Limits from the official reference: MP4/MOV, 3 s–15 min, ≤300 MB (Postify keeps 90 MiB), aspect 0.01:1–10:1 with 9:16 recommended, cover JPEG ≤8 MB. Browser-measured duration/dimensions validate the Reels rules; the API only knows structural facts. `share_to_feed` and a JPEG cover are exposed; Stories are not.
+- Processing timeout is a definitive, retryable failure that keeps the container and tells the owner to retry: a retry re-checks the container and publishes it once. A container that is already PUBLISHED is never republished (recorded as uncertain). ERROR/EXPIRED clear the container so a retry creates a fresh one.
+- Images and carousels are preserved (single JPEG; 2–10 image carousel re-enabled through the existing carousel code path).
+- Status refresh: a slow Bull repeatable job (`*/10 * * * *`, read-only, bounded to 10 recent targets) finalizes YouTube `processing` videos to the visibility YouTube reports (or `failed`) and marks finished Instagram containers as `ready` on the failed target with a retry hint. It never uploads, creates containers or publishes.
+- History shows Instagram publications with the canonical Reel permalink (existing publication route, `/reel/...` accepted), and "Ready — retry" for refreshed containers.
+- Verified: 203 tests, tsc, lint, build; desktop + mobile Chromium acceptance (10 checks) against fixture Meta Graph + YouTube/Telegram/Cloudinary: Reels publish, metadata, share-to-feed, cover, canonical link, image + carousel regression, processing timeout, one video to IG+YouTube+Telegram, scheduled worker Reel, mobile.
+- Gaps: no real Meta app/account (fixture only; no real posts). Eligibility/App Review note added to the Instagram account card. Real processing latency is usually longer than the fixture; the refresh job handles the remainder. `META_GRAPH_ORIGIN` is a local fixture seam only.
+
+
 ## YouTube + Shorts publishing (2026-12-06)
 
 - Google OAuth (offline access, prompt=consent) with scopes `youtube.upload`, `youtube.readonly` and — for playlist assignment — `youtube.force-ssl` (disable with `YOUTUBE_PLAYLIST_WRITES=false`). The callback reads `channels.list?mine=true`, stores every returned channel with encrypted access/refresh tokens and expiry, and upserts on reconnect.

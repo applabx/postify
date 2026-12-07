@@ -183,6 +183,12 @@ model PostTarget {
   resumableUploadUri    String?
   resumableUploadOffset Int?
 
+  // Instagram Reels: container persisted before processing/publish, plus the
+  // supported Reels settings (share to feed, custom cover).
+  providerContainerId   String?
+  instagramShareToFeed  Boolean?
+  instagramCoverUrl     String?
+
   @@unique([postId, socialAccountId])
 }
 

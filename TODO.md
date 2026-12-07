@@ -120,6 +120,16 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [ ] Owner: create the Google project, enable YouTube Data API v3, add callback URI + credentials, decide OAuth verification/API audit for public uploads
 - [ ] Optional: real end-to-end upload with an authorized channel (not run here; no paid quota used)
 
+## Instagram Reels (2026-12-07)
+
+- [x] Reels container -> bounded processing poll -> publish, with persisted container ids
+- [x] share_to_feed, JPEG cover, caption, duration/aspect/format/size validation
+- [x] Processing timeout retry that reuses the container; duplicate-publication guard
+- [x] Image and image-carousel regression preserved
+- [x] Slow status-refresh job for YouTube processing and Instagram containers (read-only)
+- [ ] Owner: confirm Instagram professional account + Page link, instagram_content_publish, and Meta App Review before real Reels
+- [ ] Optional: real Reels publish with an authorized account (not run here)
+
 ## P3 / features
 
 - [ ] Drafts, edit/reschedule, retry failed targets, content calendar

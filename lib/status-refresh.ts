@@ -1,0 +1,113 @@
+import { prisma } from './prisma'
+import { decryptSecret } from './secrets'
+import { getYouTubeVideoState } from './youtube'
+import { getInstagramContainerStatus } from './oauth/meta'
+
+/**
+ * Lightweight status refresh for delivered-but-not-final assets.
+ *
+ * - YouTube: a video uploaded while processing was still running is stored as
+ *   SUCCESS with externalStatus=processing. Refresh reads videos.list and
+ *   replaces the status with the visibility YouTube now reports (or 'failed').
+ * - Instagram: a Reels container that outlived the dispatch polling window is
+ *   stored on a FAILED target with externalStatus=processing. Refresh reads the
+ *   container status; when it is FINISHED the owner can retry and publish the
+ *   existing container. Refresh never publishes and never uploads.
+ *
+ * Bounded to recently touched targets and a small batch, invoked by the
+ * existing Bull worker on a slow repeatable schedule.
+ */
+const STALE_AFTER_MS = 6 * 60 * 60 * 1000
+
+export async function refreshDeliveredStatuses(options: { limit?: number; now?: number } = {}): Promise<{
+  checked: number
+  refreshed: number
+}> {
+  const limit = Math.min(Math.max(options.limit ?? 10, 1), 50)
+  const now = options.now ?? Date.now()
+  const targets = await prisma.postTarget.findMany({
+    where: {
+      post: { updatedAt: { gte: new Date(now - STALE_AFTER_MS) } },
+      OR: [
+        {
+          status: 'SUCCESS',
+          externalStatus: 'processing',
+          socialAccount: { platform: 'YOUTUBE' },
+          externalPostId: { not: null },
+        },
+        {
+          status: 'FAILED',
+          externalStatus: 'processing',
+          providerContainerId: { not: null },
+          socialAccount: { platform: 'INSTAGRAM' },
+        },
+      ],
+    },
+    select: {
+      id: true,
+      status: true,
+      externalPostId: true,
+      providerContainerId: true,
+      socialAccount: { select: { platform: true, accessToken: true, pageToken: true } },
+    },
+    orderBy: { post: { updatedAt: 'asc' } },
+    take: limit,
+  })
+
+  let refreshed = 0
+  for (const target of targets) {
+    try {
+      if (target.socialAccount.platform === 'YOUTUBE' && target.externalPostId) {
+        const token = decryptSecret(target.socialAccount.accessToken)
+        const state = await getYouTubeVideoState(token, target.externalPostId)
+        if (state.uploadStatus === 'failed' || state.uploadStatus === 'rejected' ||
+            state.processingStatus === 'failed' || state.failureReason || state.rejectionReason) {
+          await prisma.postTarget.updateMany({
+            where: { id: target.id, externalStatus: 'processing' },
+            data: { externalStatus: 'failed' },
+          })
+          refreshed++
+        } else if (state.processingStatus === 'succeeded' && state.privacyStatus !== 'processing') {
+          await prisma.postTarget.updateMany({
+            where: { id: target.id, externalStatus: 'processing' },
+            data: { externalStatus: state.privacyStatus },
+          })
+          refreshed++
+        }
+        continue
+      }
+
+      if (target.socialAccount.platform === 'INSTAGRAM' && target.providerContainerId) {
+        const token = decryptSecret(target.socialAccount.pageToken || target.socialAccount.accessToken)
+        const status = await getInstagramContainerStatus({
+          containerId: target.providerContainerId,
+          pageAccessToken: token,
+        })
+        if (status === 'FINISHED') {
+          await prisma.postTarget.updateMany({
+            where: { id: target.id, externalStatus: 'processing' },
+            data: {
+              externalStatus: 'ready',
+              errorMessage: 'Instagram finished processing this Reel. Retry this destination to publish it — the existing container is reused.',
+            },
+          })
+          refreshed++
+        } else if (status === 'ERROR' || status === 'EXPIRED') {
+          await prisma.postTarget.updateMany({
+            where: { id: target.id, externalStatus: 'processing' },
+            data: {
+              externalStatus: 'failed',
+              errorMessage: status === 'EXPIRED'
+                ? 'Instagram expired the Reel container. Retry to create a new container.'
+                : 'Instagram could not process this Reel. Retry with a supported video.',
+            },
+          })
+          refreshed++
+        }
+      }
+    } catch {
+      // Provider unreachable or token expired: leave the state for the next tick.
+    }
+  }
+  return { checked: targets.length, refreshed }
+}

@@ -14,6 +14,7 @@ import { ArticleMapSchema } from '@/lib/article-schema'
 import { normalizeArticle, type ArticleFields } from '@/lib/wordpress-article'
 import { YouTubeMapSchema } from '@/lib/youtube-schema'
 import { normalizeYouTubeMeta, type YouTubeMeta } from '@/lib/youtube-meta'
+import { InstagramMapSchema } from '@/lib/instagram-schema'
 
 const POST_STATUSES = ['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED', 'CANCELLED'] as const
 
@@ -28,6 +29,8 @@ const CreatePostSchema = z.object({
   articles: ArticleMapSchema,
   // YouTube video metadata per destination channel.
   youtube: YouTubeMapSchema,
+  // Instagram Reels settings per destination account.
+  instagram: InstagramMapSchema,
   // Drafts are stored but never published or scheduled.
   isDraft: z.boolean().optional(),
   // Durable owner-scoped idempotency key: repeated submits of the same click
@@ -75,7 +78,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: formatValidationError(details), details }, { status: 400 })
   }
 
-  const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, articles, youtube, isDraft, submissionKey } = parsed.data
+  const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, articles, youtube, instagram, isDraft, submissionKey } = parsed.data
 
   if ((!isDraft && targetAccountIds.length === 0) || new Set(targetAccountIds).size !== targetAccountIds.length) {
     return NextResponse.json({ error: 'Select valid, distinct destinations.' }, { status: 400 })
@@ -106,6 +109,21 @@ export async function POST(req: NextRequest) {
     youtubeByAccount.set(accountId, normalized.meta)
   }
 
+  const instagramByAccount = new Map<string, { shareToFeed?: boolean; coverUrl?: string }>()
+  for (const accountId of targetAccountIds) {
+    const input = instagram?.[accountId]
+    if (!input) continue
+    const coverUrl = String(input.coverUrl ?? '').trim()
+    if (coverUrl) {
+      const imageError = validateManagedMedia([coverUrl], ['image'], { ownerId: session.user.id })
+      if (imageError) return NextResponse.json({ error: imageError, accountId }, { status: 400 })
+    }
+    instagramByAccount.set(accountId, {
+      shareToFeed: input.shareToFeed !== false,
+      coverUrl: coverUrl || undefined,
+    })
+  }
+
   const submission = {
     userId: session.user.id,
     submissionKey,
@@ -123,6 +141,7 @@ export async function POST(req: NextRequest) {
           content: overrides?.[accountId]?.trim() ? overrides[accountId] : null,
         }),
         ...(video ? { youtube: video } : {}),
+        ...(instagramByAccount.has(accountId) ? { instagram: instagramByAccount.get(accountId) } : {}),
       }
     }),
   }
@@ -177,6 +196,7 @@ export async function POST(req: NextRequest) {
     for (const account of accounts) {
       const article = articleByAccount.get(account.id)
       const video = youtubeByAccount.get(account.id)
+      const instagramSettings = instagramByAccount.get(account.id)
       if (account.platform === 'YOUTUBE') {
         if (!video) return NextResponse.json({ error: 'Add a title and metadata for this YouTube channel.', accountId: account.id }, { status: 400 })
         if (video.thumbnailUrl) {
@@ -202,6 +222,7 @@ export async function POST(req: NextRequest) {
         mediaSizesBytes: mediaUrls.map(getManagedImageSize),
         ...(article && { article }),
         ...(video && { youtube: video }),
+        ...(instagramSettings && { instagram: instagramSettings }),
       })
       if (error) return NextResponse.json({ error, accountId: account.id }, { status: 400 })
     }
