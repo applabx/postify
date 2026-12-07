@@ -186,6 +186,8 @@ model PostTarget {
   // Resumable upload session, persisted so an interrupted upload can resume.
   resumableUploadUri    String?
   resumableUploadOffset Int?
+  // Provider-specific resumable upload session (e.g. LinkedIn video parts).
+  providerUploadState   Json?
 
   // Instagram Reels: container persisted before processing/publish, plus the
   // supported Reels settings (share to feed, custom cover).
@@ -207,6 +209,9 @@ model PostTarget {
   tiktokBrandOrganic      Boolean?
   tiktokAigc              Boolean?
   tiktokConsent           Boolean?
+
+  // LinkedIn native video metadata.
+  linkedinVideoTitle      String?
 
   @@unique([postId, socialAccountId])
 }

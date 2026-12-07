@@ -186,6 +186,191 @@ export async function postToLinkedIn(params: {
   return res.headers['x-restli-id'] || res.data.id
 }
 
+// ─── Native video (Videos API + versioned Posts API) ───────────────────────
+
+export class LinkedInVideoError extends Error {
+  readonly response?: { status: number; data: unknown }
+  constructor(message: string, response?: { status: number; data: unknown }) {
+    super(message)
+    if (response && response.status < 500 && response.status !== 408 && response.status !== 409) {
+      this.response = response
+    }
+  }
+}
+
+function linkedInVideoError(error: unknown): LinkedInVideoError {
+  const response = (error as { response?: { status?: number; data?: { message?: string; code?: string } } })?.response
+  const status = response?.status
+  const provider = String(response?.data?.message || '')
+  let text: string
+  if (status === 401) text = 'LinkedIn rejected the stored authorization. Reconnect the account in Accounts.'
+  else if (status === 403) {
+    text = 'LinkedIn denied access to video publishing. Reconnect with the Share on LinkedIn (w_member_social) permission and make sure this member owns the video.'
+  }
+  else if (status === 429) text = 'LinkedIn rate-limited the video upload. Wait a few minutes before retrying.'
+  else if (status === 400) text = `LinkedIn rejected the video request${provider ? `: ${provider.slice(0, 160)}` : '.'}`
+  else if (status && status >= 500) text = 'LinkedIn is unavailable right now — the request may not have completed. Check the account before retrying.'
+  else text = 'LinkedIn could not be reached — the request may not have completed.'
+  return new LinkedInVideoError(text, response?.status ? { status: response.status, data: response.data } : undefined)
+}
+
+export type LinkedInVideoInstruction = { uploadUrl: string; firstByte: number; lastByte: number }
+
+export type LinkedInVideoUploadState = {
+  videoUrn: string
+  uploadToken: string
+  uploadUrlsExpireAt: number | null
+  instructions: LinkedInVideoInstruction[]
+  parts: Record<string, string>
+  finalized?: boolean
+}
+
+export interface LinkedInVideoSession {
+  videoUrn: string
+  uploadToken: string
+  uploadUrlsExpireAt: number | null
+  instructions: LinkedInVideoInstruction[]
+}
+
+/** Step 1: initialize a multipart video upload for a member. */
+export async function initializeLinkedInVideoUpload(
+  accessToken: string,
+  ownerUrn: string,
+  fileSizeBytes: number,
+): Promise<LinkedInVideoSession> {
+  requireLinkedInMemberUrn(ownerUrn)
+  let res
+  try {
+    res = await withLinkedInRetry(() => http.post(
+      `${LINKEDIN_REST}/videos?action=initializeUpload`,
+      {
+        initializeUploadRequest: {
+          owner: ownerUrn,
+          fileSizeBytes,
+          uploadCaptions: false,
+          uploadThumbnail: false,
+        },
+      },
+      { headers: linkedInRestHeaders(accessToken, { 'Content-Type': 'application/json' }) },
+    ))
+  } catch (error) {
+    throw linkedInVideoError(error)
+  }
+  const value = res.data?.value as {
+    video?: string
+    uploadToken?: string
+    uploadUrlsExpireAt?: number
+    uploadInstructions?: Array<{ uploadUrl?: string; firstByte?: number; lastByte?: number }>
+  } | undefined
+  if (!value?.video || !value.uploadToken || !Array.isArray(value.uploadInstructions) || !value.uploadInstructions.length) {
+    throw new LinkedInVideoError('LinkedIn did not return a video upload session.', { status: 502, data: res.data })
+  }
+  return {
+    videoUrn: String(value.video),
+    uploadToken: String(value.uploadToken),
+    uploadUrlsExpireAt: typeof value.uploadUrlsExpireAt === 'number' ? value.uploadUrlsExpireAt : null,
+    instructions: value.uploadInstructions.map(instruction => ({
+      uploadUrl: String(instruction.uploadUrl),
+      firstByte: Number(instruction.firstByte),
+      lastByte: Number(instruction.lastByte),
+    })),
+  }
+}
+
+/** Step 2: PUT one part; returns the ETag used as uploadedPartId. */
+export async function uploadLinkedInVideoPart(
+  accessToken: string,
+  uploadUrl: string,
+  bytes: Uint8Array,
+): Promise<string> {
+  let res
+  try {
+    res = await withLinkedInRetry(() => http.put(uploadUrl, bytes, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/octet-stream',
+      },
+      maxBodyLength: Infinity,
+      maxContentLength: Infinity,
+      timeout: 180_000,
+    }))
+  } catch (error) {
+    throw linkedInVideoError(error)
+  }
+  const etag = res.headers?.etag || res.headers?.ETag
+  if (typeof etag !== 'string' || !etag.replace(/"/g, '')) {
+    throw new LinkedInVideoError('LinkedIn did not return an ETag for an uploaded video part.', { status: 502, data: res.data })
+  }
+  return etag.replace(/"/g, '')
+}
+
+/** Step 3: finalize the multipart upload (idempotent; safe to retry). */
+export async function finalizeLinkedInVideoUpload(
+  accessToken: string,
+  session: LinkedInVideoSession,
+  uploadedPartIds: string[],
+): Promise<void> {
+  try {
+    await withLinkedInRetry(() => http.post(
+      `${LINKEDIN_REST}/videos?action=finalizeUpload`,
+      {
+        finalizeUploadRequest: {
+          video: session.videoUrn,
+          uploadToken: session.uploadToken,
+          uploadedPartIds,
+        },
+      },
+      { headers: linkedInRestHeaders(accessToken, { 'Content-Type': 'application/json' }) },
+    ))
+  } catch (error) {
+    throw linkedInVideoError(error)
+  }
+}
+
+export type LinkedInVideoStatus = {
+  status: string
+  processingFailureReason: string | null
+  durationMs: number | null
+}
+
+/** Step 4: read processing status of the uploaded video asset. */
+export async function getLinkedInVideoStatus(accessToken: string, videoUrn: string): Promise<LinkedInVideoStatus> {
+  let res
+  try {
+    res = await withLinkedInRetry(() => http.get(
+      `${LINKEDIN_REST}/videos/${encodeURIComponent(videoUrn)}`,
+      { headers: linkedInRestHeaders(accessToken) },
+    ))
+  } catch (error) {
+    throw linkedInVideoError(error)
+  }
+  return {
+    status: String(res.data?.status || 'PROCESSING'),
+    processingFailureReason: res.data?.processingFailureReason ? String(res.data.processingFailureReason) : null,
+    durationMs: typeof res.data?.duration === 'number' ? res.data.duration : null,
+  }
+}
+
+/** Bounded processing wait: a few reads, never an unbounded poll. */
+export async function waitForLinkedInVideo(params: {
+  accessToken: string
+  videoUrn: string
+  attempts?: number
+  intervalMs?: number
+  sleep?: (ms: number) => Promise<void>
+}): Promise<LinkedInVideoStatus> {
+  const attempts = Math.max(1, params.attempts ?? Number(process.env.LINKEDIN_VIDEO_CHECKS || 10))
+  const intervalMs = Math.max(0, params.intervalMs ?? Number(process.env.LINKEDIN_VIDEO_INTERVAL_MS || 5000))
+  const sleep = params.sleep ?? ((ms: number) => new Promise(resolve => setTimeout(resolve, ms)))
+  let status = await getLinkedInVideoStatus(params.accessToken, params.videoUrn)
+  for (let check = 1; check < attempts; check++) {
+    if (status.status === 'AVAILABLE' || status.status === 'PROCESSING_FAILED') return status
+    await sleep(intervalMs)
+    status = await getLinkedInVideoStatus(params.accessToken, params.videoUrn)
+  }
+  return status
+}
+
 export interface LinkedInPage {
   id: string
   urn: string
@@ -202,7 +387,9 @@ export interface LinkedInPage {
 //   PUT  <uploadUrl>            (binary upload)
 // Organization scopes are NOT approved; page publishing stays behind that gate.
 
-const LINKEDIN_REST = 'https://api.linkedin.com/rest'
+// LINKEDIN_REST_ORIGIN is a local-fixture override; production uses api.linkedin.com.
+const LINKEDIN_REST_ORIGIN = process.env.LINKEDIN_REST_ORIGIN || 'https://api.linkedin.com'
+const LINKEDIN_REST = `${LINKEDIN_REST_ORIGIN}/rest`
 const LINKEDIN_MEMBER_ID = /^[A-Za-z0-9_-]+$/
 const LINKEDIN_MEMBER_URN = /^urn:li:person:[A-Za-z0-9_-]+$/
 
@@ -350,9 +537,11 @@ export async function postToLinkedInMember(params: {
   authorUrn: string
   text: string
   imageUrn?: string
+  videoUrn?: string
+  videoTitle?: string
 }): Promise<string> {
   requireLinkedInMemberUrn(params.authorUrn)
-  if (!params.text?.trim() && !params.imageUrn) {
+  if (!params.text?.trim() && !params.imageUrn && !params.videoUrn) {
     throw new Error('LinkedIn requires text or an image')
   }
 
@@ -370,6 +559,13 @@ export async function postToLinkedInMember(params: {
   }
   if (params.imageUrn) {
     body.content = { media: { id: params.imageUrn } }
+  } else if (params.videoUrn) {
+    body.content = {
+      media: {
+        id: params.videoUrn,
+        ...(params.videoTitle?.trim() && { title: params.videoTitle.trim().slice(0, 200) }),
+      },
+    }
   }
 
   const headers = linkedInRestHeaders(params.accessToken, { 'Content-Type': 'application/json' })

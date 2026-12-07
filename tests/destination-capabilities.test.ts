@@ -37,7 +37,7 @@ test('attachment limits enforce count, image formats and verified sizes', () => 
   assert.match(validateDestinationContent({ ...destination, mediaUrls: [jpeg], mediaSizesBytes: [MANAGED_IMAGE_MAX_BYTES + 1] }) ?? '', /8 MiB/)
   assert.match(validateDestinationContent({ ...destination, mediaUrls: [jpeg, png] }) ?? '', /single image/)
   assert.match(validateDestinationContent({ ...destination, mediaUrls: [mp4], mediaTypes: ['image'] }) ?? '', /image formats/)
-  assert.match(validateDestinationContent({ ...destination, mediaUrls: [jpeg], mediaTypes: ['video'] }) ?? '', /video publishing/)
+  assert.match(validateDestinationContent({ ...destination, mediaUrls: [jpeg], mediaTypes: ['video'] }) ?? '', /MP4/)
   assert.match(validateDestinationContent({ ...destination, platform: 'TWITTER', mediaUrls: [jpeg] }) ?? '', /media publishing is not available/)
   assert.match(validateDestinationContent({ ...destination, platform: 'INSTAGRAM' }) ?? '', /requires at least one image/)
   assert.match(validateDestinationContent({ ...destination, platform: 'INSTAGRAM', mediaUrls: [png] }) ?? '', /JPEG/)
@@ -87,6 +87,16 @@ test('WordPress validates the article fields instead of the social caption', () 
     /categories/,
   )
   assert.match(validateDestinationContent({ ...wp, accountType: 'PAGE', article }) ?? '', /Reconnect this WordPress site/)
+})
+
+test('LinkedIn native video validates MP4, duration and single-video rules', () => {
+  const li = { platform: 'LINKEDIN', accountType: 'PERSONAL', text: 'Commentary', mediaUrls: [mp4], mediaTypes: ['video'] as const }
+  assert.equal(validateDestinationContent({ ...li, videoDurationSeconds: 60 }), null)
+  assert.equal(validateDestinationContent({ ...li, videoDurationSeconds: 60, linkedin: { videoTitle: 'Title' } }), null)
+  assert.match(validateDestinationContent({ ...li, videoDurationSeconds: 2 }) ?? '', /3 seconds and 30 minutes/)
+  assert.match(validateDestinationContent({ ...li, videoDurationSeconds: 1801 }) ?? '', /3 seconds and 30 minutes/)
+  assert.match(validateDestinationContent({ ...li, mediaUrls: [mp4.replace('.mp4', '.mov')], mediaTypes: ['video'] }) ?? '', /MP4/)
+  assert.match(validateDestinationContent({ ...li, mediaUrls: [mp4, mp4], mediaTypes: ['video', 'video'] }) ?? '', /single video/)
 })
 
 test('TikTok requires consent and applies creator-specific limits', () => {

@@ -1,5 +1,7 @@
 import { lookup } from 'node:dns/promises'
 import { get } from 'node:https'
+import { basename, join } from 'node:path'
+import { readFile } from 'node:fs/promises'
 import type { IncomingMessage } from 'node:http'
 import type { TLSSocket } from 'node:tls'
 import { ipIsPrivate } from './media-url'
@@ -57,6 +59,19 @@ export async function downloadManagedImage(
 ) {
   const media = parseManagedImage(raw, scope)
   if (!media) throw new Error('Image is not an authorized managed upload')
+
+  // Local fixture seam (never enabled in production): serve managed image bytes
+  // from FAKE_CLOUDINARY_MEDIA_DIR for browser acceptance runs.
+  if (process.env.ALLOW_MEDIA_FIXTURES === 'true' && process.env.MEDIA_DOWNLOAD_FIXTURE_DIR) {
+    try {
+      const buffer = await readFile(join(process.env.MEDIA_DOWNLOAD_FIXTURE_DIR, basename(media.url.pathname)))
+      if (buffer.length > maximumBytes) throw new Error('Image exceeds the destination size limit')
+      if (detectImageMime(buffer) !== media.mimeType) throw new Error('Media bytes do not match the declared image type')
+      return { buffer, mimeType: media.mimeType }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
 
   return new Promise<{ buffer: Buffer; mimeType: string }>((resolve, reject) => {
     const req = get(media.url, {

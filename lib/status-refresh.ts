@@ -3,6 +3,7 @@ import { decryptSecret } from './secrets'
 import { getYouTubeVideoState } from './youtube'
 import { getFacebookReelStatus, getInstagramContainerStatus } from './oauth/meta'
 import { getTikTokPublishStatus, tiktokVideoUrl } from './oauth/tiktok'
+import { getLinkedInVideoStatus } from './oauth/linkedin'
 
 /**
  * Lightweight status refresh for delivered-but-not-final assets.
@@ -54,10 +55,17 @@ export async function refreshDeliveredStatuses(options: { limit?: number; now?: 
           externalPostId: { not: null },
           socialAccount: { platform: 'TIKTOK' },
         },
+        {
+          status: 'FAILED',
+          externalStatus: 'processing',
+          providerContainerId: { not: null },
+          socialAccount: { platform: 'LINKEDIN' },
+        },
       ],
     },
     select: {
       id: true,
+      postId: true,
       status: true,
       externalPostId: true,
       providerContainerId: true,
@@ -85,6 +93,41 @@ export async function refreshDeliveredStatuses(options: { limit?: number; now?: 
           await prisma.postTarget.updateMany({
             where: { id: target.id, externalStatus: 'processing' },
             data: { externalStatus: state.privacyStatus },
+          })
+          refreshed++
+        }
+        continue
+      }
+
+      if (target.socialAccount.platform === 'LINKEDIN' && target.providerContainerId) {
+        const token = decryptSecret(target.socialAccount.accessToken)
+        const status = await getLinkedInVideoStatus(token, target.providerContainerId)
+        if (status.status === 'AVAILABLE') {
+          // Continue publication exactly once: only a FAILED processing target
+          // with no post id can be reopened, and the conditional update is the
+          // fence against a concurrent refresh or dispatch.
+          const reopened = await prisma.postTarget.updateMany({
+            where: { id: target.id, status: 'FAILED', externalStatus: 'processing' },
+            data: { status: 'PENDING', errorMessage: null, publishedAt: null },
+          })
+          if (reopened.count) {
+            await prisma.post.update({
+              where: { id: target.postId },
+              data: { status: 'PUBLISHING' },
+            })
+            const { publishPost } = await import('./publisher')
+            await publishPost(target.postId)
+            refreshed++
+          }
+        } else if (status.status === 'PROCESSING_FAILED') {
+          await prisma.postTarget.updateMany({
+            where: { id: target.id, externalStatus: 'processing' },
+            data: {
+              externalStatus: 'failed',
+              providerContainerId: null,
+              providerUploadState: null as unknown as object,
+              errorMessage: `LinkedIn could not process the video${status.processingFailureReason ? `: ${status.processingFailureReason.slice(0, 160)}` : '.'}`,
+            },
           })
           refreshed++
         }

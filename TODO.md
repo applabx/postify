@@ -150,6 +150,15 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [ ] Owner: create TikTok app, add Login Kit + Content Posting products, request video.upload/video.publish, pass TikTok audit for public Direct Post, add TIKTOK_CLIENT_KEY/SECRET and callback URI
 - [ ] Optional: real Direct Post/inbox verification with an authorized creator (not run here)
 
+## LinkedIn native video (2026-12-07)
+
+- [x] Videos API init -> multipart upload (ETag parts) -> finalize -> status -> Posts API with video URN/title
+- [x] Persisted upload state, part retry/continuation, processing timeout auto-retry via status refresh
+- [x] Composer video title and validation; six-destination video distribution; text/image/link regression
+- [x] History publication links and auto-retry badge
+- [ ] Owner: reconnect a LinkedIn member if needed (w_member_social); publish one real MP4 test video
+- [ ] Optional: thumbnails/captions upload if LinkedIn adds practical support
+
 ## P3 / features
 
 - [ ] Drafts, edit/reschedule, retry failed targets, content calendar

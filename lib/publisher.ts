@@ -4,8 +4,14 @@ import {
   postToLinkedInMember,
   getLinkedInMemberUrn,
   LinkedInAmbiguousError,
+  LinkedInVideoError,
+  type LinkedInVideoUploadState,
+  finalizeLinkedInVideoUpload,
   initializeLinkedInImageUpload,
+  initializeLinkedInVideoUpload,
   uploadLinkedInImage,
+  uploadLinkedInVideoPart,
+  waitForLinkedInVideo,
 } from '@/lib/oauth/linkedin'
 import {
   FacebookReelError,
@@ -66,6 +72,8 @@ type PostTarget = {
   resumableUploadOffset?: number | null
   externalStatus?: string | null
   providerContainerId?: string | null
+  providerUploadState?: unknown
+  linkedinVideoTitle?: string | null
   facebookFormat?: string | null
   tiktokDelivery?: string | null
   tiktokPrivacy?: string | null
@@ -162,6 +170,8 @@ export async function publishPost(
             resumableUploadOffset: target.resumableUploadOffset,
             externalStatus: target.externalStatus,
             providerContainerId: target.providerContainerId,
+            providerUploadState: target.providerUploadState,
+            linkedinVideoTitle: target.linkedinVideoTitle,
             facebookFormat: target.facebookFormat,
             tiktokDelivery: target.tiktokDelivery,
             tiktokPrivacy: target.tiktokPrivacy,
@@ -264,6 +274,9 @@ async function publishToTarget(
         playlistId: target.youtubePlaylistId ?? undefined,
       },
     }),
+    ...(acc.platform === 'LINKEDIN' && {
+      linkedin: { videoTitle: target.linkedinVideoTitle ?? undefined },
+    }),
     ...(acc.platform === 'INSTAGRAM' && {
       instagram: {
         shareToFeed: target.instagramShareToFeed ?? true,
@@ -321,6 +334,90 @@ async function publishToTarget(
     case 'LINKEDIN': {
       if (acc.pageId) throw new Error('LinkedIn Company Page publishing requires approval. Select a personal profile.')
       const authorUrn = getLinkedInMemberUrn(acc.externalId)
+      const kind = mediaUrls.length === 1 ? (mediaTypes?.[0] ?? detectMediaType(mediaUrls[0])) : null
+
+      if (kind === 'video') {
+        const { buffer } = await downloadManagedVideo(mediaUrls[0], mediaScope, 90 * 1024 * 1024)
+        const persistState = async (state: LinkedInVideoUploadState, streaming = true) => {
+          await prisma.postTarget.updateMany({
+            where: { id: target.id },
+            data: {
+              providerContainerId: state.videoUrn,
+              providerUploadState: state as unknown as object,
+              ...(streaming && { externalStatus: 'uploading' }),
+            },
+          })
+        }
+
+        let state = target.providerUploadState as LinkedInVideoUploadState | null
+        try {
+          if (!state || (!state.finalized && state.uploadUrlsExpireAt && state.uploadUrlsExpireAt < Date.now())) {
+            const session = await initializeLinkedInVideoUpload(accessToken, authorUrn, buffer.length)
+            state = { ...session, parts: {}, finalized: false }
+            await persistState(state)
+          }
+
+          if (!state.finalized) {
+            for (const [index, instruction] of state.instructions.entries()) {
+              if (state.parts[String(index)]) continue
+              const chunk = buffer.subarray(
+                instruction.firstByte,
+                Math.min(instruction.lastByte + 1, buffer.length),
+              )
+              const etag = await uploadLinkedInVideoPart(accessToken, instruction.uploadUrl, chunk)
+              state = { ...state, parts: { ...state.parts, [String(index)]: etag } }
+              await persistState(state)
+            }
+            const partIds = state.instructions.map((_, index) => state?.parts[String(index)]).filter(Boolean) as string[]
+            if (partIds.length !== state.instructions.length) {
+              throw new LinkedInVideoError('Not all LinkedIn video parts were uploaded. Retry to continue.', { status: 422, data: {} })
+            }
+            await finalizeLinkedInVideoUpload(accessToken, state, partIds)
+            state = { ...state, finalized: true }
+            await persistState(state)
+          }
+        } catch (error) {
+          if (error instanceof LinkedInVideoError && error.response) throw error
+          throw new LinkedInVideoError(
+            `${error instanceof Error ? error.message : 'LinkedIn video upload failed'}. Retry this destination; uploaded parts are reused.`,
+            { status: 422, data: {} },
+          )
+        }
+
+        const processing = await waitForLinkedInVideo({ accessToken, videoUrn: state.videoUrn })
+        if (processing.status === 'PROCESSING_FAILED') {
+          await prisma.postTarget.updateMany({
+            where: { id: target.id },
+            data: { providerContainerId: null, providerUploadState: null as unknown as object, externalStatus: 'failed' },
+          })
+          throw new LinkedInVideoError(
+            `LinkedIn could not process the video${processing.processingFailureReason ? `: ${processing.processingFailureReason.slice(0, 160)}` : '.'} Retry with a supported MP4.`,
+            { status: 422, data: {} },
+          )
+        }
+        if (processing.status !== 'AVAILABLE') {
+          await prisma.postTarget.updateMany({
+            where: { id: target.id },
+            data: { externalStatus: 'processing' },
+          })
+          throw new LinkedInVideoError(
+            'LinkedIn is still processing this video. It will be retried automatically; the uploaded video is reused.',
+            { status: 422, data: {} },
+          )
+        }
+
+        return {
+          externalId: await dispatch(() => postToLinkedInMember({
+            accessToken,
+            authorUrn,
+            text,
+            videoUrn: state.videoUrn,
+            videoTitle: target.linkedinVideoTitle ?? undefined,
+          })),
+          externalStatus: 'published',
+        }
+      }
+
       let imageUrn: string | undefined
       if (mediaUrls.length > 0) {
         const { buffer, mimeType } = await downloadManagedImage(
