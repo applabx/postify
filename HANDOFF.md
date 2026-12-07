@@ -2,6 +2,18 @@
 
 Update at the end of every session (keep it short).
 
+## LinkedIn native video (2026-12-07)
+
+- Official versioned Videos API for personal members: `/rest/videos?action=initializeUpload` (owner urn:li:person, fileSizeBytes) -> parts from `uploadInstructions` -> PUT each part (ETag) -> `action=finalizeUpload` (video, uploadToken, uploadedPartIds) -> `GET /rest/videos/{urn}` (PROCESSING/AVAILABLE/PROCESSING_FAILED) -> `POST /rest/posts` with `content.media{id,title}`. Existing `w_member_social` permission covers member video; no new scopes requested. Company Page video remains gated.
+- Upload state (video URN, token, part URLs, ETags, finalized flag) is persisted in `PostTarget.providerUploadState`; retries reuse the session and skip uploaded parts. Expired upload URLs trigger a fresh session. A part-upload interruption is retryable; post creation stays behind the existing ambiguity fence.
+- Processing: bounded checks inside dispatch. If still processing, the target is a retryable failure with the video kept; the background status refresh detects AVAILABLE and reopens exactly one target (conditional update) to publish, and marks PROCESSING_FAILED as failed. It never repeats a potentially successful post request.
+- Composer: LinkedIn video panel only with an attached video; optional video title; MP4 / 3 s–30 min validation (90 MiB Postify cap); commentary uses Post Content or the destination override. One video publishes to LinkedIn + Facebook Reel + Instagram Reel + YouTube + Telegram + TikTok. Text/image/link LinkedIn paths unchanged.
+- History: post URN persisted; View publication via the existing LinkedIn permalink; processing targets show "Processing — auto-retry".
+- Also added a local-only image fixture seam (`ALLOW_MEDIA_FIXTURES`) so acceptance runs can exercise managed images without Cloudinary.
+- Verified: 228 tests, tsc, lint, build; desktop + mobile Chromium acceptance (8 checks) against fixture LinkedIn + Meta/YouTube/Telegram/TikTok/Cloudinary: native video init/parts/finalize/status/post with title, canonical link, text/image regression, six-destination video, scheduled worker post, mobile.
+- Gaps: no real LinkedIn app/account (fixture only; nothing published). Real video acceptance depends on the existing member token still being valid and w_member_social; tests only cover the fixture. Thumbnails/captions upload not implemented.
+
+
 ## TikTok Content Posting (2026-12-07)
 
 - Feasibility: Login Kit + Content Posting API implemented. Direct Post needs TikTok approval for `video.publish`; unaudited clients are restricted to private viewing until TikTok's audit. Upload/inbox mode (`video.upload`) is implemented as the fallback and is explicitly "awaiting creator action" — never shown as published. No unofficial APIs or URL-pull assumptions; Cloudinary is not a verified TikTok domain, so delivery uses official chunked `FILE_UPLOAD`.

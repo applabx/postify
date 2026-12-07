@@ -103,7 +103,9 @@ const DEMO_POSTS: DemoPost[] = [
     text: 'Scheduled demo post: Q3 community update — what shipped and what is next. (Illustrative demo content; this post never fires because its schedule is in the past.)',
     mediaUrls: [],
     status: 'SCHEDULED' as const,
-    scheduledAt: new Date(Date.now() - 1 * 24 * 3600 * 1000),
+    // Future-dated demo queue entries: overdue demo rows can be picked up by
+    // schedule recovery tests that scan the shared database.
+    scheduledAt: new Date(Date.now() + 2 * 24 * 3600 * 1000),
     targets: [
       { socialAccountName: 'LinkedIn Demo Profile', status: 'PENDING' },
     ],
@@ -112,7 +114,7 @@ const DEMO_POSTS: DemoPost[] = [
     text: 'Scheduled demo post: Product tip of the week. (Illustrative demo content; this post never fires because its schedule is in the past.)',
     mediaUrls: ['https://picsum.photos/seed/postify-tip/1200/630'],
     status: 'SCHEDULED' as const,
-    scheduledAt: new Date(Date.now() - 2 * 24 * 3600 * 1000),
+    scheduledAt: new Date(Date.now() + 3 * 24 * 3600 * 1000),
     targets: [
       { socialAccountName: 'LinkedIn Demo Profile', status: 'PENDING' },
       { socialAccountName: 'Demo Company (X)', status: 'PENDING' },

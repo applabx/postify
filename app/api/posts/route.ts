@@ -17,6 +17,7 @@ import { normalizeYouTubeMeta, type YouTubeMeta } from '@/lib/youtube-meta'
 import { InstagramMapSchema } from '@/lib/instagram-schema'
 import { FacebookMapSchema } from '@/lib/facebook-schema'
 import { TikTokMapSchema, type TikTokSettingsStored } from '@/lib/tiktok-schema'
+import { LinkedInMapSchema } from '@/lib/linkedin-schema'
 
 const POST_STATUSES = ['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED', 'CANCELLED'] as const
 
@@ -37,6 +38,8 @@ const CreatePostSchema = z.object({
   facebook: FacebookMapSchema,
   // TikTok Content Posting settings per destination account.
   tiktok: TikTokMapSchema,
+  // LinkedIn native video metadata per destination account.
+  linkedin: LinkedInMapSchema,
   // Drafts are stored but never published or scheduled.
   isDraft: z.boolean().optional(),
   // Durable owner-scoped idempotency key: repeated submits of the same click
@@ -84,7 +87,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: formatValidationError(details), details }, { status: 400 })
   }
 
-  const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, articles, youtube, instagram, facebook, tiktok, isDraft, submissionKey } = parsed.data
+  const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, articles, youtube, instagram, facebook, tiktok, linkedin, isDraft, submissionKey } = parsed.data
 
   if ((!isDraft && targetAccountIds.length === 0) || new Set(targetAccountIds).size !== targetAccountIds.length) {
     return NextResponse.json({ error: 'Select valid, distinct destinations.' }, { status: 400 })
@@ -156,6 +159,15 @@ export async function POST(req: NextRequest) {
     })
   }
 
+  const linkedinByAccount = new Map<string, { videoTitle?: string }>()
+  for (const accountId of targetAccountIds) {
+    const input = linkedin?.[accountId]
+    if (!input) continue
+    const videoTitle = String(input.videoTitle ?? '').trim()
+    if (videoTitle.length > 200) return NextResponse.json({ error: 'LinkedIn video titles are limited to 200 characters.', accountId }, { status: 400 })
+    linkedinByAccount.set(accountId, { videoTitle: videoTitle || undefined })
+  }
+
   const submission = {
     userId: session.user.id,
     submissionKey,
@@ -176,6 +188,7 @@ export async function POST(req: NextRequest) {
         ...(instagramByAccount.has(accountId) ? { instagram: instagramByAccount.get(accountId) } : {}),
         ...(facebookByAccount.has(accountId) ? { facebook: facebookByAccount.get(accountId) } : {}),
         ...(tiktokByAccount.has(accountId) ? { tiktok: tiktokByAccount.get(accountId) } : {}),
+        ...(linkedinByAccount.has(accountId) ? { linkedin: linkedinByAccount.get(accountId) } : {}),
       }
     }),
   }
@@ -233,6 +246,7 @@ export async function POST(req: NextRequest) {
       const instagramSettings = instagramByAccount.get(account.id)
       const facebookSettings = facebookByAccount.get(account.id)
       const tiktokSettings = tiktokByAccount.get(account.id)
+      const linkedinSettings = linkedinByAccount.get(account.id)
       if (account.platform === 'YOUTUBE') {
         if (!video) return NextResponse.json({ error: 'Add a title and metadata for this YouTube channel.', accountId: account.id }, { status: 400 })
         if (video.thumbnailUrl) {
@@ -261,6 +275,7 @@ export async function POST(req: NextRequest) {
         ...(instagramSettings && { instagram: instagramSettings }),
         ...(facebookSettings && { facebook: facebookSettings }),
         ...(tiktokSettings && { tiktok: tiktokSettings }),
+        ...(linkedinSettings && { linkedin: linkedinSettings }),
       })
       if (error) return NextResponse.json({ error, accountId: account.id }, { status: 400 })
     }

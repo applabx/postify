@@ -404,7 +404,11 @@ export default function HistoryPage() {
                                 {isFailed && target.socialAccount.platform === 'INSTAGRAM' && target.externalStatus === 'ready' && (
                                   <span style={{ fontSize: 11, color: '#1a9e65', background: 'rgba(26,158,101,0.08)', padding: '2px 7px', borderRadius: 4 }}>Ready — retry</span>
                                 )}
-                                {isFailed && !(target.socialAccount.platform === 'INSTAGRAM' && target.externalStatus === 'ready') && (
+                                {isFailed && target.socialAccount.platform === 'LINKEDIN' && target.externalStatus === 'processing' && (
+                                  <span style={{ fontSize: 11, color: '#b26a00', background: 'rgba(196,125,0,0.10)', padding: '2px 7px', borderRadius: 4 }}>Processing — auto-retry</span>
+                                )}
+                                {isFailed && !(target.socialAccount.platform === 'INSTAGRAM' && target.externalStatus === 'ready') &&
+                                  !(target.socialAccount.platform === 'LINKEDIN' && target.externalStatus === 'processing') && (
                                   <span style={{ fontSize: 11, color: '#d94040', background: 'rgba(217,64,64,0.08)', padding: '2px 7px', borderRadius: 4 }}>✕ Failed</span>
                                 )}
                                 {target.status === 'PENDING' && <span style={{ fontSize: 11, color: '#777790', background: 'rgba(0,0,0,0.05)', padding: '2px 7px', borderRadius: 4 }}>Pending</span>}

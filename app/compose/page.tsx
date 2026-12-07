@@ -67,6 +67,12 @@ type TikTokCreator = {
   maxVideoPostDurationSeconds: number
 }
 
+type LinkedInState = { videoTitle: string }
+
+function emptyLinkedIn(): LinkedInState {
+  return { videoTitle: '' }
+}
+
 type FacebookState = {
   format: 'video' | 'reel'
 }
@@ -150,11 +156,12 @@ function getReadinessIssues(params: {
   facebook: Record<string, FacebookState>
   tiktok: Record<string, TikTokState>
   tiktokCreators: Record<string, TikTokCreator | null>
+  linkedin: Record<string, LinkedInState>
   videoMeta: Record<string, VideoMetadata>
   parseXText?: XTextParser
   xValidationFailed: boolean
 }): string[] {
-  const { accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, facebook, tiktok, tiktokCreators, videoMeta, parseXText, xValidationFailed } = params
+  const { accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, facebook, tiktok, tiktokCreators, linkedin, videoMeta, parseXText, xValidationFailed } = params
   const issues: string[] = []
   for (const account of Object.values(accounts).flat()) {
     if (!selectedAccountIds.has(account.id)) continue
@@ -172,6 +179,14 @@ function getReadinessIssues(params: {
       ...(account.platform === 'YOUTUBE' && { youtube: youtube[account.id] }),
       ...(account.platform === 'INSTAGRAM' && {
         instagram: instagram[account.id],
+        ...(videoMeta[mediaUrls[0]] && {
+          videoDurationSeconds: videoMeta[mediaUrls[0]].duration,
+          videoWidth: videoMeta[mediaUrls[0]].width,
+          videoHeight: videoMeta[mediaUrls[0]].height,
+        }),
+      }),
+      ...(account.platform === 'LINKEDIN' && {
+        linkedin: linkedin[account.id],
         ...(videoMeta[mediaUrls[0]] && {
           videoDurationSeconds: videoMeta[mediaUrls[0]].duration,
           videoWidth: videoMeta[mediaUrls[0]].width,
@@ -239,6 +254,7 @@ export default function ComposePage() {
   const [instagram, setInstagram] = useState<Record<string, InstagramState>>({})
   const [facebook, setFacebook] = useState<Record<string, FacebookState>>({})
   const [tiktok, setTikTok] = useState<Record<string, TikTokState>>({})
+  const [linkedin, setLinkedIn] = useState<Record<string, LinkedInState>>({})
   const [tiktokCreators, setTikTokCreators] = useState<Record<string, TikTokCreator | null>>({})
   const [tiktokCreatorErrors, setTikTokCreatorErrors] = useState<Record<string, string>>({})
   const tiktokRequested = useRef<Set<string>>(new Set())
@@ -247,7 +263,7 @@ export default function ComposePage() {
   const [draftId, setDraftId] = useState<string | null>(null)
   const [draftUpdatedAt, setDraftUpdatedAt] = useState<string | null>(null)
   const [autosave, setAutosave] = useState<'idle' | 'saving' | 'saved'>('idle')
-  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; articles?: Record<string, WordPressArticleState>; youtube?: Record<string, YouTubeState>; instagram?: Record<string, InstagramState>; facebook?: Record<string, FacebookState>; tiktok?: Record<string, TikTokState>; targetAccountIds: string[] } | null>(null)
+  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; articles?: Record<string, WordPressArticleState>; youtube?: Record<string, YouTubeState>; instagram?: Record<string, InstagramState>; facebook?: Record<string, FacebookState>; tiktok?: Record<string, TikTokState>; linkedin?: Record<string, LinkedInState>; targetAccountIds: string[] } | null>(null)
   const [draftBusy, setDraftBusy] = useState(false)
   // One stable key per submit intent: repeat clicks cannot create duplicates.
   const [submissionKey, setSubmissionKey] = useState(() => (globalThis.crypto?.randomUUID?.() ?? String(Date.now())))
@@ -266,7 +282,7 @@ export default function ComposePage() {
   }, [xSelected, parseXText])
 
   const readinessIssues = getReadinessIssues({
-    accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, facebook, tiktok, tiktokCreators, videoMeta,
+    accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, facebook, tiktok, tiktokCreators, linkedin, videoMeta,
     parseXText, xValidationFailed: !parseXText && xValidationFailed,
   })
   const publishBlocked = readinessIssues.length > 0
@@ -297,6 +313,7 @@ export default function ComposePage() {
           const igs: Record<string, InstagramState> = {}
           const fbs: Record<string, FacebookState> = {}
           const tks: Record<string, TikTokState> = {}
+          const lis: Record<string, LinkedInState> = {}
           for (const t of post.targets) {
             const id = t.socialAccountId ?? t.socialAccount?.id
             if (!id) continue
@@ -325,6 +342,9 @@ export default function ComposePage() {
               }
             } else if (t.socialAccount?.platform === 'FACEBOOK') {
               fbs[id] = { format: t.facebookFormat === 'reel' ? 'reel' : 'video' }
+              if (t.content) ov[id] = t.content
+            } else if (t.socialAccount?.platform === 'LINKEDIN' && t.linkedinVideoTitle) {
+              lis[id] = { videoTitle: t.linkedinVideoTitle }
               if (t.content) ov[id] = t.content
             } else if (t.socialAccount?.platform === 'TIKTOK') {
               tks[id] = {
@@ -356,6 +376,7 @@ export default function ComposePage() {
           setInstagram(igs)
           setFacebook(fbs)
           setTikTok(tks)
+          setLinkedIn(lis)
           if (!isDuplicate) { setDraftId(post.id); setDraftUpdatedAt(post.updatedAt) }
           if (post.scheduledAt) {
             setScheduledAt(dayKeyInZone(post.scheduledAt))
@@ -381,6 +402,7 @@ export default function ComposePage() {
             instagram: saved.instagram || {},
             facebook: saved.facebook || {},
             tiktok: saved.tiktok || {},
+            linkedin: saved.linkedin || {},
             targetAccountIds: saved.targetAccountIds || [],
           })
         }
@@ -394,12 +416,12 @@ export default function ComposePage() {
     const timer = setTimeout(() => {
       try {
         setAutosave('saving')
-        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, articles, youtube, instagram, facebook, tiktok, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
+        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, articles, youtube, instagram, facebook, tiktok, linkedin, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
         setAutosave('saved')
       } catch { /* storage full/blocked */ }
     }, 700)
     return () => clearTimeout(timer)
-  }, [text, mediaUrls, overrides, articles, youtube, instagram, facebook, tiktok, selectedAccountIds, session?.user?.id])
+  }, [text, mediaUrls, overrides, articles, youtube, instagram, facebook, tiktok, linkedin, selectedAccountIds, session?.user?.id])
 
   // Load connected accounts
   useEffect(() => {
@@ -473,6 +495,18 @@ export default function ComposePage() {
         const next = { ...prev }
         for (const account of facebookSelected) {
           if (!next[account.id]) { next[account.id] = emptyFacebook(); changed = true }
+        }
+        return changed ? next : prev
+      })
+    }
+    const linkedinSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'LINKEDIN')
+    if (linkedinSelected.length) {
+      setLinkedIn(prev => {
+        let changed = false
+        const next = { ...prev }
+        for (const account of linkedinSelected) {
+          if (!next[account.id]) { next[account.id] = emptyLinkedIn(); changed = true }
         }
         return changed ? next : prev
       })
@@ -610,6 +644,13 @@ export default function ComposePage() {
         }),
       }
     }
+    const linkedinSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'LINKEDIN')
+    const linkedinPayload: Record<string, LinkedInState> = {}
+    for (const account of linkedinSelected) {
+      const settings = linkedin[account.id]
+      if (settings) linkedinPayload[account.id] = settings
+    }
     if (!text.trim() && !mediaUrls.length && !Object.values(overrides).some(value => value.trim()) &&
         !Object.values(articlePayload).some(article => article.content.trim()) &&
         !Object.values(youtubePayload).some(video => video.title.trim())) {
@@ -628,6 +669,7 @@ export default function ComposePage() {
         ...(Object.keys(instagramPayload).length > 0 && { instagram: instagramPayload }),
         ...(Object.keys(facebookPayload).length > 0 && { facebook: facebookPayload }),
         ...(Object.keys(tiktokPayload).length > 0 && { tiktok: tiktokPayload }),
+        ...(Object.keys(linkedinPayload).length > 0 && { linkedin: linkedinPayload }),
         isDraft: true,
       }
       const res = draftId
@@ -702,6 +744,13 @@ export default function ComposePage() {
         }),
       }
     }
+    const linkedinSelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'LINKEDIN')
+    const linkedinPayload: Record<string, LinkedInState> = {}
+    for (const account of linkedinSelected) {
+      const settings = linkedin[account.id]
+      if (settings) linkedinPayload[account.id] = settings
+    }
     if (!text.trim() && !Object.values(articlePayload).some(article => article.content.trim()) &&
         !Object.values(youtubePayload).some(video => video.title.trim())) {
       setResult({ type: 'error', msg: 'Write a caption or add article content first.' })
@@ -733,6 +782,7 @@ export default function ComposePage() {
       ...(Object.keys(instagramPayload).length > 0 && { instagram: instagramPayload }),
       ...(Object.keys(facebookPayload).length > 0 && { facebook: facebookPayload }),
       ...(Object.keys(tiktokPayload).length > 0 && { tiktok: tiktokPayload }),
+      ...(Object.keys(linkedinPayload).length > 0 && { linkedin: linkedinPayload }),
     }
 
     if (schedule) {
@@ -1134,6 +1184,47 @@ export default function ComposePage() {
           </div>
         )}
 
+        {/* LinkedIn native video settings — only for an attached video */}
+        {selectedAccounts.some(account => account.platform === 'LINKEDIN') &&
+         mediaUrls.some(url => mediaKindOf(url) === 'video') && (
+          <div style={s.card}>
+            <div style={s.cardLabel}>LinkedIn video</div>
+            <div style={{ fontSize: 11, color: '#8888a0', marginBottom: 10 }}>
+              Native LinkedIn member video (MP4, 3 seconds–30 minutes). The post commentary comes from “Post Content” or this destination’s override.
+              Company Page video is not available with this app’s permissions.
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {selectedAccounts.filter(account => account.platform === 'LINKEDIN').map(account => {
+                const settings = linkedin[account.id] ?? emptyLinkedIn()
+                const metadata = mediaUrls[0] ? videoMeta[mediaUrls[0]] : undefined
+                const durationOk = !metadata || (metadata.duration >= 3 && metadata.duration <= 1800)
+                return (
+                  <div key={account.id} style={{ border: '1px solid rgba(0,0,0,0.09)', borderRadius: 10, padding: 12, background: '#fbfbfd' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                      <span style={{ width: 22, height: 22, borderRadius: 5, background: '#0077b522', color: '#0077b5', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, fontWeight: 700 }}>in</span>
+                      <div style={{ fontSize: 13, fontWeight: 600, color: '#1a1a2e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{account.name}</div>
+                    </div>
+                    <div style={s.inputLabel}>Video title (optional, max 200)</div>
+                    <input
+                      style={s.input}
+                      type="text"
+                      aria-label="LinkedIn video title"
+                      maxLength={200}
+                      value={settings.videoTitle}
+                      onChange={e => setLinkedIn(prev => ({ ...prev, [account.id]: { videoTitle: e.target.value } }))}
+                    />
+                    <div style={{ marginTop: 6, fontSize: 11, color: durationOk ? '#777790' : '#d94040' }}>
+                      {metadata
+                        ? `Detected ${metadata.width}×${metadata.height} · ${metadata.duration.toFixed(1)}s${!durationOk ? ' — LinkedIn allows 3s–30min' : ''}`
+                        : 'Waiting for the video metadata…'}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )}
+
         {/* TikTok Content Posting settings — only for an attached video */}
         {selectedAccounts.some(account => account.platform === 'TIKTOK') &&
          mediaUrls.some(url => mediaKindOf(url) === 'video') && (
@@ -1276,6 +1367,7 @@ export default function ComposePage() {
               setInstagram(restorable.instagram || {})
               setFacebook(restorable.facebook || {})
               setTikTok(restorable.tiktok || {})
+              setLinkedIn(restorable.linkedin || {})
               setRestorable(null)
             }}>Restore</button>
             <button style={{ ...s.btn, padding: '4px 10px', fontSize: 12 }} onClick={() => {

@@ -13,8 +13,17 @@ export const PLATFORMS = {
     charLimit: 3000,
     supportsMultiAccount: true,
     accountTypes: ['PERSONAL'],
-    mediaSupport: { image: true, video: false, maxImages: 1, imageFormats: ['jpeg', 'png', 'gif'], maxImageSizeBytes: MANAGED_IMAGE_MAX_BYTES },
-    docsUrl: 'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api',
+    mediaSupport: {
+      image: true,
+      video: true,
+      maxImages: 1,
+      imageFormats: ['jpeg', 'png', 'gif'],
+      maxImageSizeBytes: MANAGED_IMAGE_MAX_BYTES,
+      videoFormats: ['mp4'],
+      maxVideoSizeBytes: 90 * 1024 * 1024,
+    },
+    note: 'Native member video uses the LinkedIn Videos API (MP4, 3 seconds–30 minutes, up to 500 MB). Company Page video needs organization permissions that this app does not have.',
+    docsUrl: 'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api',
   },
   FACEBOOK: {
     id: 'FACEBOOK',
@@ -215,6 +224,8 @@ export interface DestinationContent {
   facebook?: { format?: 'video' | 'reel' }
   /** TikTok Content Posting API settings for this destination. */
   tiktok?: TikTokSettingsInput
+  /** LinkedIn native video settings for this destination. */
+  linkedin?: { videoTitle?: string }
   /** Client-side video facts (browser metadata) used to validate Reels. */
   videoDurationSeconds?: number
   videoWidth?: number
@@ -253,7 +264,7 @@ export function countDestinationCharacters(platform: string, text: string, parse
 export function validateDestinationContent(content: DestinationContent, parseXText?: XTextParser): string | null {
   const {
     platform, accountType, text, mediaUrls, mediaTypes, mediaSizesBytes, article, youtube,
-    instagram, facebook, tiktok, videoDurationSeconds, videoWidth, videoHeight,
+    instagram, facebook, tiktok, linkedin, videoDurationSeconds, videoWidth, videoHeight,
   } = content
   if (!Object.hasOwn(PLATFORMS, platform)) return 'Publishing to this platform is unavailable.'
   const capability = PLATFORMS[platform as PlatformId]
@@ -271,6 +282,22 @@ export function validateDestinationContent(content: DestinationContent, parseXTe
     const normalized = normalizeArticle(article)
     return normalized.ok ? null : normalized.error
   }
+  // LinkedIn: native video (Videos API) or images on a personal profile.
+  if (platform === 'LINKEDIN') {
+    const kinds = mediaUrls.map((url, index) => mediaTypes?.[index] ?? detectMediaType(url))
+    if (kinds.includes('video')) {
+      if (mediaUrls.length !== 1 || kinds[0] !== 'video') return 'LinkedIn accepts a single video per post. Remove the extra attachments.'
+      if (mediaFormat(mediaUrls[0]) !== 'mp4') return 'LinkedIn native video requires an MP4 file.'
+      const bytes = mediaSizesBytes?.[0]
+      if (bytes !== undefined && bytes > 90 * 1024 * 1024) return 'LinkedIn uploads are limited to 90 MiB through Postify.'
+      if (typeof videoDurationSeconds === 'number' && (videoDurationSeconds < 3 || videoDurationSeconds > 1800)) {
+        return 'LinkedIn videos must be between 3 seconds and 30 minutes long.'
+      }
+      if (linkedin?.videoTitle && linkedin.videoTitle.length > 200) return 'LinkedIn video titles are limited to 200 characters.'
+      return null
+    }
+  }
+
   // TikTok: Direct Post or creator-inbox upload, one video per post.
   if (platform === 'TIKTOK') {
     if (mediaUrls.length !== 1) return 'TikTok needs exactly one video. Remove the extra attachments.'
