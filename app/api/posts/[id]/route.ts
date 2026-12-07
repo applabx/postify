@@ -10,6 +10,7 @@ import { articleStorageColumns, normalizeArticle, type ArticleFields } from '@/l
 import { YouTubeMapSchema } from '@/lib/youtube-schema'
 import { normalizeYouTubeMeta, type YouTubeMeta } from '@/lib/youtube-meta'
 import { InstagramMapSchema } from '@/lib/instagram-schema'
+import { FacebookMapSchema } from '@/lib/facebook-schema'
 import { z } from 'zod'
 import { detectMediaType, effectiveDestinationText } from '@/lib/platforms'
 import { validateServerDestinationContent } from '@/lib/platform-validation'
@@ -112,6 +113,7 @@ const EditPostSchema = z.object({
   articles: ArticleMapSchema,
   youtube: YouTubeMapSchema,
   instagram: InstagramMapSchema,
+  facebook: FacebookMapSchema,
   scheduledAt: z.string().datetime({ offset: true }).nullable().optional(),
   expectedUpdatedAt: z.string().datetime().optional(),
 })
@@ -207,6 +209,11 @@ export async function PATCH(
     }
     instagramByAccount.set(accountId, { shareToFeed: input.shareToFeed !== false, coverUrl: coverUrl || undefined })
   }
+  const facebookByAccount = new Map<string, { format: 'video' | 'reel' }>()
+  for (const [accountId, input] of Object.entries(body.facebook ?? {})) {
+    if (!targetIdSet.has(accountId)) continue
+    facebookByAccount.set(accountId, { format: input.format === 'reel' ? 'reel' : 'video' })
+  }
   const youtubeByAccount = new Map<string, YouTubeMeta>()
   for (const [accountId, input] of Object.entries(body.youtube ?? {})) {
     if (!targetIdSet.has(accountId)) continue
@@ -263,6 +270,8 @@ export async function PATCH(
     const article = articleByAccount.get(accountId) ?? originalArticle(original)
     const video = youtubeByAccount.get(accountId) ?? originalYouTube(original)
     const instagramSettings = instagramByAccount.get(accountId) ?? originalInstagram(original)
+    const facebookSettings = facebookByAccount.get(accountId) ??
+      (original?.facebookFormat ? { format: original.facebookFormat === 'reel' ? 'reel' as const : 'video' as const } : null)
     return {
       accountId,
       original,
@@ -270,6 +279,7 @@ export async function PATCH(
       article,
       video,
       instagramSettings,
+      facebookSettings,
       content: article?.content ?? (body.overrides?.[accountId]?.trim() ?? original?.content ?? null),
     }
   })
@@ -279,7 +289,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Select at least one destination before scheduling' }, { status: 400 })
     }
     const mediaSizesBytes = mediaUrls.map(getManagedImageSize)
-    for (const { accountId, account, content, article, video, instagramSettings } of targets) {
+    for (const { accountId, account, content, article, video, instagramSettings, facebookSettings } of targets) {
       if (!account?.isActive || account.userId !== session.user.id) {
         return NextResponse.json({ error: 'Reconnect or remove the unavailable destination' }, { status: 400 })
       }
@@ -307,6 +317,7 @@ export async function PATCH(
         ...(article && { article }),
         ...(video && { youtube: video }),
         ...(instagramSettings && { instagram: instagramSettings }),
+        ...(facebookSettings && { facebook: facebookSettings }),
       })
       if (error) return NextResponse.json({ error, accountId }, { status: 400 })
     }
@@ -336,6 +347,7 @@ export async function PATCH(
             instagramShareToFeed: target.instagramSettings.shareToFeed ?? null,
             instagramCoverUrl: target.instagramSettings.coverUrl ?? null,
           }),
+          ...(target.facebookSettings && { facebookFormat: target.facebookSettings.format ?? null }),
           ...(target.video && {
             youtubeTitle: target.video.title,
             youtubeDescription: target.video.description || null,
@@ -350,9 +362,10 @@ export async function PATCH(
         })),
       })
     }
-    for (const { accountId, original, content, article, video, instagramSettings } of targets) {
+    for (const { accountId, original, content, article, video, instagramSettings, facebookSettings } of targets) {
       if (!original) continue
       const data: Record<string, unknown> = {}
+      if (facebookByAccount.has(accountId) && facebookSettings) data.facebookFormat = facebookSettings.format
       if (instagramByAccount.has(accountId) && instagramSettings) {
         Object.assign(data, {
           instagramShareToFeed: instagramSettings.shareToFeed ?? null,

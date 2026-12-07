@@ -23,8 +23,17 @@ export const PLATFORMS = {
     charLimit: 63206,
     supportsMultiAccount: true,
     accountTypes: ['PAGE'],
-    mediaSupport: { image: true, video: true, maxImages: 10, imageFormats: ['jpeg', 'png'], maxImageSizeBytes: MANAGED_IMAGE_MAX_BYTES },
-    docsUrl: 'https://developers.facebook.com/docs/pages/publishing',
+    mediaSupport: {
+      image: true,
+      video: true,
+      maxImages: 10,
+      imageFormats: ['jpeg', 'png'],
+      maxImageSizeBytes: MANAGED_IMAGE_MAX_BYTES,
+      videoFormats: ['mp4', 'mov'],
+      maxVideoSizeBytes: 90 * 1024 * 1024,
+    },
+    note: 'Facebook Video uses the Page videos API. Facebook Reels use the dedicated Reels API (9:16 MP4, 3–90 seconds, min 540×960).',
+    docsUrl: 'https://developers.facebook.com/docs/video-api/guides/reels-publishing',
   },
   INSTAGRAM: {
     id: 'INSTAGRAM',
@@ -181,6 +190,8 @@ export interface DestinationContent {
   youtube?: YouTubeMetaInput
   /** Instagram Reels settings for this destination. */
   instagram?: { shareToFeed?: boolean; coverUrl?: string }
+  /** Facebook publication format for this destination. */
+  facebook?: { format?: 'video' | 'reel' }
   /** Client-side video facts (browser metadata) used to validate Reels. */
   videoDurationSeconds?: number
   videoWidth?: number
@@ -219,7 +230,7 @@ export function countDestinationCharacters(platform: string, text: string, parse
 export function validateDestinationContent(content: DestinationContent, parseXText?: XTextParser): string | null {
   const {
     platform, accountType, text, mediaUrls, mediaTypes, mediaSizesBytes, article, youtube,
-    instagram, videoDurationSeconds, videoWidth, videoHeight,
+    instagram, facebook, videoDurationSeconds, videoWidth, videoHeight,
   } = content
   if (!Object.hasOwn(PLATFORMS, platform)) return 'Publishing to this platform is unavailable.'
   const capability = PLATFORMS[platform as PlatformId]
@@ -237,6 +248,37 @@ export function validateDestinationContent(content: DestinationContent, parseXTe
     const normalized = normalizeArticle(article)
     return normalized.ok ? null : normalized.error
   }
+  // Facebook: native Page video or the dedicated Reels API.
+  if (platform === 'FACEBOOK') {
+    const kinds = mediaUrls.map((url, index) => mediaTypes?.[index] ?? detectMediaType(url))
+    const hasVideo = kinds.includes('video')
+    if (facebook?.format === 'reel' && !hasVideo) {
+      return 'Facebook Reels need a single video. Attach a video or switch this destination to Facebook Video.'
+    }
+    if (hasVideo) {
+      if (mediaUrls.length !== 1 || kinds[0] !== 'video') return 'Facebook accepts a single video per post. Remove the extra attachments.'
+      const format = mediaFormat(mediaUrls[0])
+      const bytes = mediaSizesBytes?.[0]
+      if (facebook?.format === 'reel') {
+        if (format !== 'mp4') return 'Facebook Reels accept MP4 video.'
+        if (bytes !== undefined && bytes > 90 * 1024 * 1024) return 'Facebook uploads are limited to 90 MiB through Postify.'
+        if (typeof videoDurationSeconds === 'number' && (videoDurationSeconds < 3 || videoDurationSeconds > 90)) {
+          return 'Facebook Reels must be between 3 and 90 seconds long.'
+        }
+        if (typeof videoWidth === 'number' && typeof videoHeight === 'number' && videoHeight > 0) {
+          if (videoWidth < 540 || videoHeight < 960) return 'Facebook Reels require at least 540×960 resolution.'
+          const ratio = videoWidth / videoHeight
+          if (ratio < 0.55 || ratio > 0.58) {
+            return 'Facebook Reels require a 9:16 vertical video (1080×1920 recommended).'
+          }
+        }
+        return null
+      }
+      if (!['mp4', 'mov'].includes(format)) return 'Facebook accepts MP4 or MOV video.'
+      return null
+    }
+  }
+
   // Instagram: one Reels video, or 1-10 images (single photo or carousel).
   if (platform === 'INSTAGRAM') {
     if (mediaUrls.length === 0) return 'Instagram requires at least one image or a Reels video.'

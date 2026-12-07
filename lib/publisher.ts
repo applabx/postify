@@ -8,6 +8,13 @@ import {
   uploadLinkedInImage,
 } from '@/lib/oauth/linkedin'
 import {
+  FacebookReelError,
+  facebookReelPermalink,
+  finishFacebookReel,
+  getFacebookReelStatus,
+  initializeFacebookReel,
+  waitForFacebookReel,
+  uploadFacebookReel,
   createInstagramReelContainer,
   InstagramApiError,
   postToFacebookPage,
@@ -21,6 +28,7 @@ import { normalizeWordPressSite, publishWordPressArticle, splitBasicCredential }
 import { normalizeArticle } from '@/lib/wordpress-article'
 import { publishYouTubeVideo } from '@/lib/youtube'
 import { normalizeYouTubeMeta } from '@/lib/youtube-meta'
+import { downloadManagedVideo } from '@/lib/media-video-download'
 import { getManagedImageSize, validateManagedImages, validateManagedMedia } from '@/lib/managed-media'
 import { downloadManagedImage } from '@/lib/media-download'
 import { getPublishAccount, ReauthRequiredError } from '@/lib/token-refresh'
@@ -55,7 +63,9 @@ type PostTarget = {
   youtubePlaylistId?: string | null
   resumableUploadUri?: string | null
   resumableUploadOffset?: number | null
+  externalStatus?: string | null
   providerContainerId?: string | null
+  facebookFormat?: string | null
   instagramShareToFeed?: boolean | null
   instagramCoverUrl?: string | null
   socialAccount: SocialAccount
@@ -139,7 +149,9 @@ export async function publishPost(
             youtubePlaylistId: target.youtubePlaylistId,
             resumableUploadUri: target.resumableUploadUri,
             resumableUploadOffset: target.resumableUploadOffset,
+            externalStatus: target.externalStatus,
             providerContainerId: target.providerContainerId,
+            facebookFormat: target.facebookFormat,
             instagramShareToFeed: target.instagramShareToFeed,
             instagramCoverUrl: target.instagramCoverUrl,
             articleTitle: target.articleTitle,
@@ -286,15 +298,113 @@ async function publishToTarget(
       return { externalId: await dispatch(() => postToLinkedInMember({ accessToken, authorUrn, text, imageUrn })) }
     }
 
-    case 'FACEBOOK':
+    case 'FACEBOOK': {
+      const fbToken = pageToken || accessToken
+      const isVideo = mediaUrls.length === 1 && (mediaTypes?.[0] ?? detectMediaType(mediaUrls[0])) === 'video'
+      if (isVideo && target.facebookFormat === 'reel') {
+        // Facebook Reels: start session -> upload bytes -> finish (publish) ->
+        // bounded processing checks. Upload acceptance is not publication; the
+        // finish step is the publication request.
+        const { buffer } = await downloadManagedVideo(mediaUrls[0], mediaScope, 90 * 1024 * 1024)
+        let videoId = target.providerContainerId ?? null
+        let uploadUrl = target.resumableUploadUri ?? null
+        let offset = target.resumableUploadOffset ?? 0
+        const alreadyFinished = target.externalStatus === 'processing'
+
+        if (!videoId || !uploadUrl) {
+          const session = await initializeFacebookReel({ pageId: acc.externalId, pageAccessToken: fbToken })
+          videoId = session.videoId
+          uploadUrl = session.uploadUrl
+          offset = 0
+          await prisma.postTarget.updateMany({
+            where: { id: target.id },
+            data: {
+              providerContainerId: videoId,
+              resumableUploadUri: uploadUrl,
+              resumableUploadOffset: 0,
+              externalStatus: 'uploading',
+            },
+          })
+        }
+
+        if (!alreadyFinished) {
+          let resumeAttempts = 0
+          while (offset < buffer.length) {
+            try {
+              offset = await uploadFacebookReel({
+                uploadUrl,
+                pageAccessToken: fbToken,
+                video: buffer,
+                offset,
+              })
+              await prisma.postTarget.updateMany({
+                where: { id: target.id },
+                data: { resumableUploadOffset: offset },
+              })
+            } catch (error) {
+              // Resume from the provider-reported byte offset when possible.
+              resumeAttempts++
+              const status = await getFacebookReelStatus({ videoId, pageAccessToken: fbToken }).catch(() => null)
+              const resumed = Math.max(offset, status?.bytesTransferred ?? 0)
+              if (resumeAttempts > 2 || resumed <= offset) {
+                throw new FacebookReelError(
+                  'The Facebook Reel upload was interrupted. Retry this destination; the existing upload session is reused.',
+                  { status: 422, data: {} },
+                )
+              }
+              offset = resumed
+              await prisma.postTarget.updateMany({
+                where: { id: target.id },
+                data: { resumableUploadOffset: offset },
+              })
+              void error
+            }
+          }
+
+          await dispatch(async () => {
+            await finishFacebookReel({
+              pageId: acc.externalId,
+              pageAccessToken: fbToken,
+              videoId: videoId as string,
+              description: text,
+            })
+            await prisma.postTarget.updateMany({
+              where: { id: target.id },
+              data: { externalStatus: 'processing' },
+            })
+            return videoId as string
+          })
+        }
+
+        const status = await waitForFacebookReel({ videoId: videoId as string, pageAccessToken: fbToken })
+        if (status.processingError || status.videoStatus === 'error') {
+          await prisma.postTarget.updateMany({
+            where: { id: target.id },
+            data: { externalStatus: 'failed', providerContainerId: null, resumableUploadUri: null, resumableUploadOffset: null },
+          })
+          throw new FacebookReelError(
+            `Facebook could not process the Reel${status.processingError ? `: ${status.processingError.slice(0, 160)}` : '.'} Review the video and retry.`,
+            { status: 422, data: {} },
+          )
+        }
+        const ready = status.videoStatus === 'ready' ||
+          (status.uploadingStatus === 'complete' && status.processingStatus === 'complete' && status.publishingStatus === 'complete')
+        return {
+          externalId: videoId as string,
+          externalUrl: facebookReelPermalink(videoId) ?? undefined,
+          externalStatus: ready ? 'published' : 'processing',
+        }
+      }
+
       return {
         externalId: await postToFacebookPage({
           pageId: acc.externalId,
-          pageAccessToken: pageToken || accessToken,
+          pageAccessToken: fbToken,
           message: text,
           mediaUrls,
         }, dispatch),
       }
+    }
 
     case 'INSTAGRAM': {
       const token = pageToken || accessToken

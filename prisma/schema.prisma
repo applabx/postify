@@ -189,6 +189,9 @@ model PostTarget {
   instagramShareToFeed  Boolean?
   instagramCoverUrl     String?
 
+  // Facebook destination format: "video" (native Page video) or "reel".
+  facebookFormat        String?
+
   @@unique([postId, socialAccountId])
 }
 

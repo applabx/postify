@@ -130,6 +130,16 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [ ] Owner: confirm Instagram professional account + Page link, instagram_content_publish, and Meta App Review before real Reels
 - [ ] Optional: real Reels publish with an authorized account (not run here)
 
+## Facebook Reels (2026-12-07)
+
+- [x] Reels start -> resumable binary upload (bytes_transfered resume) -> finish -> bounded status
+- [x] Persisted session/video ids, processing vs published, duplicate-finish guard
+- [x] 9:16 / 540×960 / 3–90 s validation; per-Page Video vs Reel selector; View Reel links
+- [x] Background status refresh finalizes processing Facebook Reels (read-only)
+- [x] FB text/image/native video + multi-destination video regression
+- [ ] Owner: confirm Page eligibility, pages_manage_posts/read_engagement, App Review; publish a real test Reel
+- [ ] Optional: expose Reel thumb/audio settings if Meta adds them to the finish phase
+
 ## P3 / features
 
 - [ ] Drafts, edit/reschedule, retry failed targets, content calendar
