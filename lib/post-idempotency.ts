@@ -2,6 +2,7 @@ import { createHash } from 'crypto'
 import { Prisma } from '@prisma/client'
 import { articleStorageColumns, type ArticleFields } from './wordpress-article'
 import type { YouTubeMeta } from './youtube-meta'
+import type { TikTokSettingsInput } from './tiktok-schema'
 import { prisma } from './prisma'
 
 /**
@@ -30,6 +31,7 @@ function payloadHash(input: {
     youtube?: YouTubeMeta | null
     instagram?: { shareToFeed?: boolean; coverUrl?: string } | null
     facebook?: { format?: 'video' | 'reel' } | null
+    tiktok?: TikTokSettingsInput | null
   }>
 }): string {
   const canonical = JSON.stringify({
@@ -38,7 +40,7 @@ function payloadHash(input: {
     status: input.status,
     scheduledAt: input.scheduledAt ? input.scheduledAt.toISOString() : null,
     targets: [...input.targets]
-      .map((t) => `${t.socialAccountId}:${(t.content ?? '').trim()}:${t.article ? JSON.stringify(t.article) : ''}:${t.youtube ? JSON.stringify(t.youtube) : ''}:${t.instagram ? JSON.stringify(t.instagram) : ''}:${t.facebook ? JSON.stringify(t.facebook) : ''}`)
+      .map((t) => `${t.socialAccountId}:${(t.content ?? '').trim()}:${t.article ? JSON.stringify(t.article) : ''}:${t.youtube ? JSON.stringify(t.youtube) : ''}:${t.instagram ? JSON.stringify(t.instagram) : ''}:${t.facebook ? JSON.stringify(t.facebook) : ''}:${t.tiktok ? JSON.stringify(t.tiktok) : ''}`)
       .sort(),
   })
   return createHash('sha256').update(canonical).digest('hex')
@@ -59,6 +61,7 @@ type Submission = {
     youtube?: YouTubeMeta | null
     instagram?: { shareToFeed?: boolean; coverUrl?: string } | null
     facebook?: { format?: 'video' | 'reel' } | null
+    tiktok?: TikTokSettingsInput | null
   }>
 }
 
@@ -124,6 +127,18 @@ export async function createPostIdempotent(input: Submission): Promise<{ post: {
               instagramCoverUrl: t.instagram.coverUrl ?? null,
             }),
             ...(t.facebook && { facebookFormat: t.facebook.format ?? null }),
+            ...(t.tiktok && {
+              tiktokDelivery: t.tiktok.delivery ?? null,
+              tiktokPrivacy: t.tiktok.privacy ?? null,
+              tiktokCommentDisabled: t.tiktok.disableComment ?? null,
+              tiktokDuetDisabled: t.tiktok.disableDuet ?? null,
+              tiktokStitchDisabled: t.tiktok.disableStitch ?? null,
+              tiktokCoverTimestampMs: t.tiktok.coverTimestampMs ?? null,
+              tiktokBrandContent: t.tiktok.brandContent ?? null,
+              tiktokBrandOrganic: t.tiktok.brandOrganic ?? null,
+              tiktokAigc: t.tiktok.aigc ?? null,
+              tiktokConsent: t.tiktok.consent ?? null,
+            }),
           })),
         },
       },

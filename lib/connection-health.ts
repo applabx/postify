@@ -3,6 +3,7 @@ import { decryptSecret } from './secrets'
 import { inspectTelegramChannel } from './oauth/telegram'
 import { inspectWordPressSite, splitBasicCredential } from './oauth/wordpress'
 import { listYouTubeChannels } from './youtube'
+import { getTikTokUser } from './oauth/tiktok'
 
 /**
  * Non-destructive connection diagnostics.
@@ -73,7 +74,7 @@ export function baseHealth(account: AccountLike, now = Date.now()): HealthResult
     identityDetail: null,
     apiVersion: null,
     publishingCapability: [
-      'LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'TWITTER', 'BLUESKY', 'PINTEREST', 'TUMBLR', 'TELEGRAM', 'WORDPRESS', 'YOUTUBE',
+      'LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'TWITTER', 'BLUESKY', 'PINTEREST', 'TUMBLR', 'TELEGRAM', 'WORDPRESS', 'YOUTUBE', 'TIKTOK',
     ].includes(account.platform) ? 'implemented' : 'unsupported',
     reconnectRequired: account.isActive === false || expired,
     checkedAt: new Date(now).toISOString(),
@@ -132,6 +133,21 @@ export async function probeIdentity(account: AccountLike): Promise<HealthResult>
       case 'PINTEREST': {
         const res = await http.get('https://api.pinterest.com/v5/user_account', { headers, timeout })
         return { ...result, identity: 'confirmed', identityDetail: String(res.data?.username ?? '') }
+      }
+      case 'TIKTOK': {
+        try {
+          const user = await getTikTokUser(token)
+          if (user.openId !== account.externalId) throw new Error('TikTok account identity changed — reconnect.')
+          return { ...result, identity: 'confirmed', identityDetail: user.displayName, apiVersion: 'v2' }
+        } catch (error) {
+          const status = (error as { response?: { status?: number } })?.response?.status
+          return {
+            ...result,
+            identity: 'failed',
+            error: error instanceof Error ? error.message : 'TikTok check failed',
+            reconnectRequired: status === 401 || status === 403 || result.reconnectRequired,
+          }
+        }
       }
       case 'YOUTUBE': {
         try {

@@ -89,6 +89,33 @@ test('WordPress validates the article fields instead of the social caption', () 
   assert.match(validateDestinationContent({ ...wp, accountType: 'PAGE', article }) ?? '', /Reconnect this WordPress site/)
 })
 
+test('TikTok requires consent and applies creator-specific limits', () => {
+  const tt = { platform: 'TIKTOK', accountType: 'PERSONAL', text: 'Caption', mediaUrls: [mp4], mediaTypes: ['video'] as const }
+  const base = {
+    tiktok: {
+      delivery: 'inbox' as const, consent: true,
+      videoDurationSeconds: 30, videoWidth: 1080, videoHeight: 1920,
+    },
+  }
+  assert.equal(validateDestinationContent({ ...tt, ...base }), null)
+  assert.match(validateDestinationContent({ ...tt, ...base, tiktok: { delivery: 'inbox' } }) ?? '', /permission to send this video/)
+  assert.match(
+    validateDestinationContent({ ...tt, ...base, tiktok: { ...base.tiktok, delivery: 'direct' } }) ?? '',
+    /privacy options/,
+  )
+  assert.equal(validateDestinationContent({
+    ...tt, ...base,
+    tiktok: { ...base.tiktok, delivery: 'direct', privacy: 'PUBLIC_TO_EVERYONE' },
+  }), null)
+  assert.match(
+    validateDestinationContent({ ...tt, ...base, tiktok: { ...base.tiktok, creatorMaxDurationSeconds: 30 }, videoDurationSeconds: 31 }) ?? '',
+    /up to 30 seconds/,
+  )
+  assert.match(validateDestinationContent({ ...tt, ...base, videoWidth: 100, videoHeight: 1920 }) ?? '', /360 and 4096/)
+  assert.match(validateDestinationContent({ ...tt, mediaUrls: [mp4, mp4], mediaTypes: ['video', 'video'], tiktok: base.tiktok }) ?? '', /exactly one video/)
+  assert.match(validateDestinationContent({ ...tt, mediaUrls: [jpeg], mediaTypes: ['image'], tiktok: base.tiktok }) ?? '', /video attachments/)
+})
+
 test('Facebook Reels enforce the documented 9:16, 3-90s and resolution rules', () => {
   const fb = { platform: 'FACEBOOK', accountType: 'PAGE', text: 'Caption', mediaUrls: [] as string[] }
   const reel = {

@@ -1,5 +1,6 @@
 import { normalizeArticle, type ArticleInput } from './wordpress-article'
 import { normalizeYouTubeMeta, type YouTubeMetaInput } from './youtube-meta'
+import type { TikTokSettingsInput } from './tiktok-schema'
 
 export const MANAGED_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 
@@ -160,6 +161,26 @@ export const PLATFORMS = {
     note: 'Google OAuth with YouTube Data API v3. OAuth verification is separate from the YouTube API compliance audit. Shorts are classified by YouTube (up to 3 minutes, vertical/square).',
     docsUrl: 'https://developers.google.com/youtube/v3/docs/videos/insert',
   },
+  TIKTOK: {
+    id: 'TIKTOK',
+    name: 'TikTok',
+    icon: '♪',
+    color: '#010101',
+    charLimit: 2200,
+    supportsMultiAccount: true,
+    accountTypes: ['PERSONAL'],
+    mediaSupport: {
+      image: false,
+      video: true,
+      maxImages: 1,
+      imageFormats: [],
+      maxImageSizeBytes: 0,
+      videoFormats: ['mp4', 'mov', 'webm'],
+      maxVideoSizeBytes: 90 * 1024 * 1024,
+    },
+    note: 'Content Posting API. Direct Post needs TikTok approval for video.publish; unaudited apps are restricted to private viewing. Upload to the creator inbox (video.upload) requires the creator to finish the post inside TikTok. TikTok has no native scheduled-posting field.',
+    docsUrl: 'https://developers.tiktok.com/doc/content-posting-api-get-started',
+  },
   WORDPRESS: {
     id: 'WORDPRESS',
     name: 'WordPress',
@@ -192,6 +213,8 @@ export interface DestinationContent {
   instagram?: { shareToFeed?: boolean; coverUrl?: string }
   /** Facebook publication format for this destination. */
   facebook?: { format?: 'video' | 'reel' }
+  /** TikTok Content Posting API settings for this destination. */
+  tiktok?: TikTokSettingsInput
   /** Client-side video facts (browser metadata) used to validate Reels. */
   videoDurationSeconds?: number
   videoWidth?: number
@@ -230,7 +253,7 @@ export function countDestinationCharacters(platform: string, text: string, parse
 export function validateDestinationContent(content: DestinationContent, parseXText?: XTextParser): string | null {
   const {
     platform, accountType, text, mediaUrls, mediaTypes, mediaSizesBytes, article, youtube,
-    instagram, facebook, videoDurationSeconds, videoWidth, videoHeight,
+    instagram, facebook, tiktok, videoDurationSeconds, videoWidth, videoHeight,
   } = content
   if (!Object.hasOwn(PLATFORMS, platform)) return 'Publishing to this platform is unavailable.'
   const capability = PLATFORMS[platform as PlatformId]
@@ -248,6 +271,40 @@ export function validateDestinationContent(content: DestinationContent, parseXTe
     const normalized = normalizeArticle(article)
     return normalized.ok ? null : normalized.error
   }
+  // TikTok: Direct Post or creator-inbox upload, one video per post.
+  if (platform === 'TIKTOK') {
+    if (mediaUrls.length !== 1) return 'TikTok needs exactly one video. Remove the extra attachments.'
+    const kind = mediaTypes?.[0] ?? detectMediaType(mediaUrls[0])
+    if (kind !== 'video') return 'TikTok only accepts video attachments.'
+    const format = mediaFormat(mediaUrls[0])
+    if (!['mp4', 'mov', 'webm'].includes(format)) return 'TikTok accepts MP4, MOV or WebM video.'
+    const bytes = mediaSizesBytes?.[0]
+    if (bytes !== undefined && bytes > 90 * 1024 * 1024) return 'TikTok uploads are limited to 90 MiB through Postify.'
+    if (typeof videoDurationSeconds === 'number') {
+      const max = typeof tiktok?.creatorMaxDurationSeconds === 'number' ? tiktok.creatorMaxDurationSeconds : 600
+      if (videoDurationSeconds <= 0 || videoDurationSeconds > Math.min(max, 600)) {
+        return `TikTok allows up to ${Math.min(max, 600)} seconds for this creator.`
+      }
+    }
+    if (typeof videoWidth === 'number' && typeof videoHeight === 'number') {
+      if (videoWidth < 360 || videoHeight < 360 || videoWidth > 4096 || videoHeight > 4096) {
+        return 'TikTok requires both video sides between 360 and 4096 pixels.'
+      }
+    }
+    const delivery = tiktok?.delivery === 'direct' ? 'direct' : 'inbox'
+    if (!tiktok?.consent) return 'Confirm you have permission to send this video to TikTok.'
+    if (delivery === 'direct') {
+      const privacy = String(tiktok.privacy || '')
+      if (!['PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'SELF_ONLY'].includes(privacy)) {
+        return 'Choose one of the privacy options TikTok reports for this creator.'
+      }
+      if (tiktok.coverTimestampMs !== undefined && (!Number.isInteger(tiktok.coverTimestampMs) || tiktok.coverTimestampMs < 0)) {
+        return 'Choose a valid TikTok cover timestamp.'
+      }
+    }
+    return null
+  }
+
   // Facebook: native Page video or the dedicated Reels API.
   if (platform === 'FACEBOOK') {
     const kinds = mediaUrls.map((url, index) => mediaTypes?.[index] ?? detectMediaType(url))

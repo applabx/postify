@@ -28,6 +28,7 @@ import { normalizeWordPressSite, publishWordPressArticle, splitBasicCredential }
 import { normalizeArticle } from '@/lib/wordpress-article'
 import { publishYouTubeVideo } from '@/lib/youtube'
 import { normalizeYouTubeMeta } from '@/lib/youtube-meta'
+import { publishTikTokVideo, TikTokError } from '@/lib/oauth/tiktok'
 import { downloadManagedVideo } from '@/lib/media-video-download'
 import { getManagedImageSize, validateManagedImages, validateManagedMedia } from '@/lib/managed-media'
 import { downloadManagedImage } from '@/lib/media-download'
@@ -66,6 +67,16 @@ type PostTarget = {
   externalStatus?: string | null
   providerContainerId?: string | null
   facebookFormat?: string | null
+  tiktokDelivery?: string | null
+  tiktokPrivacy?: string | null
+  tiktokCommentDisabled?: boolean | null
+  tiktokDuetDisabled?: boolean | null
+  tiktokStitchDisabled?: boolean | null
+  tiktokCoverTimestampMs?: number | null
+  tiktokBrandContent?: boolean | null
+  tiktokBrandOrganic?: boolean | null
+  tiktokAigc?: boolean | null
+  tiktokConsent?: boolean | null
   instagramShareToFeed?: boolean | null
   instagramCoverUrl?: string | null
   socialAccount: SocialAccount
@@ -152,6 +163,16 @@ export async function publishPost(
             externalStatus: target.externalStatus,
             providerContainerId: target.providerContainerId,
             facebookFormat: target.facebookFormat,
+            tiktokDelivery: target.tiktokDelivery,
+            tiktokPrivacy: target.tiktokPrivacy,
+            tiktokCommentDisabled: target.tiktokCommentDisabled,
+            tiktokDuetDisabled: target.tiktokDuetDisabled,
+            tiktokStitchDisabled: target.tiktokStitchDisabled,
+            tiktokCoverTimestampMs: target.tiktokCoverTimestampMs,
+            tiktokBrandContent: target.tiktokBrandContent,
+            tiktokBrandOrganic: target.tiktokBrandOrganic,
+            tiktokAigc: target.tiktokAigc,
+            tiktokConsent: target.tiktokConsent,
             instagramShareToFeed: target.instagramShareToFeed,
             instagramCoverUrl: target.instagramCoverUrl,
             articleTitle: target.articleTitle,
@@ -247,6 +268,20 @@ async function publishToTarget(
       instagram: {
         shareToFeed: target.instagramShareToFeed ?? true,
         coverUrl: target.instagramCoverUrl ?? undefined,
+      },
+    }),
+    ...(acc.platform === 'TIKTOK' && {
+      tiktok: {
+        delivery: (target.tiktokDelivery as 'direct' | 'inbox' | null) ?? 'inbox',
+        privacy: target.tiktokPrivacy ?? undefined,
+        disableComment: target.tiktokCommentDisabled ?? undefined,
+        disableDuet: target.tiktokDuetDisabled ?? undefined,
+        disableStitch: target.tiktokStitchDisabled ?? undefined,
+        coverTimestampMs: target.tiktokCoverTimestampMs ?? undefined,
+        brandContent: target.tiktokBrandContent ?? false,
+        brandOrganic: target.tiktokBrandOrganic ?? false,
+        aigc: target.tiktokAigc ?? false,
+        consent: target.tiktokConsent === true,
       },
     }),
     ...(acc.platform === 'WORDPRESS' && {
@@ -543,6 +578,68 @@ async function publishToTarget(
           mediaTypes,
         })),
       }
+
+    case 'TIKTOK': {
+      const delivery = target.tiktokDelivery === 'direct' ? 'direct' : 'inbox'
+      let deliveredStatus: 'published' | 'inbox' | 'processing' = 'processing'
+      let deliveredUrl: string | undefined
+      let publishId: string
+      try {
+        publishId = await dispatch(async () => {
+        const result = await publishTikTokVideo({
+          accessToken,
+          videoUrl: mediaUrls[0],
+          delivery,
+          creatorUsername: acc.handle,
+          scope: mediaScope,
+          publishId: target.providerContainerId,
+          uploadUrl: target.resumableUploadUri,
+          offset: target.resumableUploadOffset,
+          postInfo: {
+            caption: text,
+            privacyLevel: String(target.tiktokPrivacy || 'SELF_ONLY'),
+            disableComment: target.tiktokCommentDisabled === true,
+            disableDuet: target.tiktokDuetDisabled === true,
+            disableStitch: target.tiktokStitchDisabled === true,
+            ...(target.tiktokCoverTimestampMs !== null && target.tiktokCoverTimestampMs !== undefined && {
+              coverTimestampMs: target.tiktokCoverTimestampMs,
+            }),
+            brandContent: target.tiktokBrandContent === true,
+            brandOrganic: target.tiktokBrandOrganic === true,
+            isAigc: target.tiktokAigc === true,
+          },
+          onSession: async session => {
+            await prisma.postTarget.updateMany({
+              where: { id: target.id },
+              data: {
+                providerContainerId: session.publishId,
+                resumableUploadUri: session.uploadUrl,
+                resumableUploadOffset: session.offset,
+                externalStatus: 'uploading',
+              },
+            })
+          },
+        })
+        deliveredStatus = result.externalStatus
+        deliveredUrl = result.externalUrl
+        return result.publishId
+        })
+      } catch (error) {
+        if (error instanceof TikTokError && error.code === 'tiktok_publish_failed') {
+          await prisma.postTarget.updateMany({
+            where: { id: target.id },
+            data: {
+              providerContainerId: null,
+              resumableUploadUri: null,
+              resumableUploadOffset: null,
+              externalStatus: 'failed',
+            },
+          })
+        }
+        throw error
+      }
+      return { externalId: publishId, externalStatus: deliveredStatus, externalUrl: deliveredUrl }
+    }
 
     case 'YOUTUBE': {
       const meta = normalizeYouTubeMeta({

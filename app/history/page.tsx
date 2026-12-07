@@ -193,6 +193,12 @@ export default function HistoryPage() {
               const facebookStatuses = facebookSuccesses.map(t => t.externalStatus || 'published')
               const facebookAllProcessing = facebookOnly && facebookStatuses.every(status => status === 'processing')
               const facebookAnyFailed = facebookOnly && facebookStatuses.includes('failed')
+              const tiktokSuccesses = successes.filter(t => t.socialAccount.platform === 'TIKTOK')
+              const tiktokOnly = successes.length > 0 && successes.every(t => t.socialAccount.platform === 'TIKTOK')
+              const tiktokStatuses = tiktokSuccesses.map(t => t.externalStatus || 'published')
+              const tiktokAllInbox = tiktokOnly && tiktokStatuses.every(status => status === 'inbox')
+              const tiktokAllProcessing = tiktokOnly && tiktokStatuses.every(status => status === 'processing')
+              const tiktokAnyFailed = tiktokOnly && tiktokStatuses.includes('failed')
               const statusColor = STATUS_COLORS[post.status] || '#9999aa'
 
               return (
@@ -225,6 +231,12 @@ export default function HistoryPage() {
                                   ? 'Facebook Reel processing failed'
                                   : facebookAllProcessing
                                     ? 'Uploaded to Facebook (processing)'
+                                    : tiktokAnyFailed
+                                      ? 'TikTok post failed'
+                                      : tiktokAllInbox
+                                        ? 'Uploaded to TikTok — awaiting creator action'
+                                        : tiktokAllProcessing
+                                          ? 'Uploaded to TikTok (processing)'
                                     : youtubeOnly && !youtubeAllPublic
                                   ? `Uploaded to YouTube${youtubeAllProcessing ? ' (processing)' : ''}`
                                   : `Published to ${successCount}`)
@@ -325,7 +337,8 @@ export default function HistoryPage() {
                                     {target.socialAccount.platform === 'WORDPRESS' ? 'View article'
                                       : target.socialAccount.platform === 'YOUTUBE' ? 'View video'
                                         : target.socialAccount.platform === 'FACEBOOK' && String(externalUrl).includes('/reel/') ? 'View Reel'
-                                          : 'View publication'}
+                                          : target.socialAccount.platform === 'TIKTOK' ? 'View TikTok'
+                                            : 'View publication'}
                                   </a>
                                 ) : isSuccess && target.externalPostId && (
                                   <div style={{ fontSize: 11, color: '#888899', marginTop: 2 }}>Publication ID {target.externalPostId}</div>
@@ -365,7 +378,26 @@ export default function HistoryPage() {
                                     {target.externalStatus === 'processing' ? 'Processing' : target.externalStatus === 'failed' ? 'Failed' : '✓ Published'}
                                   </span>
                                 )}
-                                {isSuccess && target.socialAccount.platform !== 'WORDPRESS' && target.socialAccount.platform !== 'YOUTUBE' &&
+                                {isSuccess && target.socialAccount.platform === 'TIKTOK' && (
+                                  <span style={{
+                                    fontSize: 11,
+                                    padding: '2px 7px',
+                                    borderRadius: 4,
+                                    color: target.externalStatus === 'inbox' ? '#b26a00' : target.externalStatus === 'processing' ? '#b26a00' : target.externalStatus === 'failed' ? '#d94040' : '#1a9e65',
+                                    background: target.externalStatus === 'inbox' ? 'rgba(196,125,0,0.10)' : target.externalStatus === 'processing' ? 'rgba(196,125,0,0.10)' : target.externalStatus === 'failed' ? 'rgba(217,64,64,0.08)' : 'rgba(26,158,101,0.08)',
+                                  }}>
+                                    {target.externalStatus === 'inbox' ? 'Awaiting creator action' : target.externalStatus === 'processing' ? 'Processing' : target.externalStatus === 'failed' ? 'Failed' : '✓ Published'}
+                                  </span>
+                                )}
+                                {isSuccess && target.socialAccount.platform === 'TIKTOK' && target.externalStatus === 'inbox' && (
+                                  <div style={{ fontSize: 11, color: '#b26a00', marginTop: 2 }}>Open TikTok → Inbox to finish this post.</div>
+                                )}
+                                {isSuccess && target.socialAccount.platform === 'TIKTOK' && target.externalStatus === 'published' && (
+                                  <div style={{ fontSize: 10, color: '#888899', marginTop: 2 }}>
+                                    TikTok visibility is chosen at publish; unaudited apps are limited to private viewing.
+                                  </div>
+                                )}
+                                {isSuccess && target.socialAccount.platform !== 'WORDPRESS' && target.socialAccount.platform !== 'YOUTUBE' && target.socialAccount.platform !== 'TIKTOK' &&
                                   !(target.socialAccount.platform === 'FACEBOOK' && target.externalStatus) && (
                                   <span style={{ fontSize: 11, color: '#1a9e65', background: 'rgba(26,158,101,0.08)', padding: '2px 7px', borderRadius: 4 }}>✓ Published</span>
                                 )}

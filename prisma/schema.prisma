@@ -57,6 +57,9 @@ model SocialAccount {
   pageId        String?  // For pages/groups that need a separate ID
   pageToken     String?  // Page-level access token (Facebook)
 
+  // OAuth scopes granted by the provider (used to enable provider features).
+  scopes        String[] @default([])
+
   isActive      Boolean  @default(true)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
@@ -85,6 +88,7 @@ enum Platform {
   TELEGRAM
   WORDPRESS
   YOUTUBE
+  TIKTOK
 }
 
 enum AccountType {
@@ -191,6 +195,18 @@ model PostTarget {
 
   // Facebook destination format: "video" (native Page video) or "reel".
   facebookFormat        String?
+
+  // TikTok Content Posting API destination settings.
+  tiktokDelivery          String?  // "direct" | "inbox"
+  tiktokPrivacy           String?  // creator-provided privacy_level
+  tiktokCommentDisabled   Boolean?
+  tiktokDuetDisabled      Boolean?
+  tiktokStitchDisabled    Boolean?
+  tiktokCoverTimestampMs  Int?
+  tiktokBrandContent      Boolean?
+  tiktokBrandOrganic      Boolean?
+  tiktokAigc              Boolean?
+  tiktokConsent           Boolean?
 
   @@unique([postId, socialAccountId])
 }
