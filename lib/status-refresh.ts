@@ -4,6 +4,7 @@ import { getYouTubeVideoState } from './youtube'
 import { getFacebookReelStatus, getInstagramContainerStatus } from './oauth/meta'
 import { getTikTokPublishStatus, tiktokVideoUrl } from './oauth/tiktok'
 import { getLinkedInVideoStatus } from './oauth/linkedin'
+import { getThreadsContainerStatus } from './oauth/threads'
 
 /**
  * Lightweight status refresh for delivered-but-not-final assets.
@@ -61,6 +62,12 @@ export async function refreshDeliveredStatuses(options: { limit?: number; now?: 
           providerContainerId: { not: null },
           socialAccount: { platform: 'LINKEDIN' },
         },
+        {
+          status: 'FAILED',
+          externalStatus: 'processing',
+          providerContainerId: { not: null },
+          socialAccount: { platform: 'THREADS' },
+        },
       ],
     },
     select: {
@@ -69,6 +76,7 @@ export async function refreshDeliveredStatuses(options: { limit?: number; now?: 
       status: true,
       externalPostId: true,
       providerContainerId: true,
+      providerUploadState: true,
       tiktokDelivery: true,
       socialAccount: { select: { platform: true, accessToken: true, pageToken: true, handle: true } },
     },
@@ -93,6 +101,40 @@ export async function refreshDeliveredStatuses(options: { limit?: number; now?: 
           await prisma.postTarget.updateMany({
             where: { id: target.id, externalStatus: 'processing' },
             data: { externalStatus: state.privacyStatus },
+          })
+          refreshed++
+        }
+        continue
+      }
+
+      if (target.socialAccount.platform === 'THREADS' && target.providerContainerId) {
+        const token = decryptSecret(target.socialAccount.accessToken)
+        const status = await getThreadsContainerStatus(token, target.providerContainerId)
+        const uploadState = target.providerUploadState as { published?: boolean; publishAttempted?: boolean } | null
+        if (uploadState?.published || uploadState?.publishAttempted) {
+          // A publish may already have reached Threads; never publish again.
+          continue
+        }
+        if (status.status === 'FINISHED') {
+          const reopened = await prisma.postTarget.updateMany({
+            where: { id: target.id, status: 'FAILED', externalStatus: 'processing' },
+            data: { status: 'PENDING', errorMessage: null, publishedAt: null },
+          })
+          if (reopened.count) {
+            await prisma.post.update({ where: { id: target.postId }, data: { status: 'PUBLISHING' } })
+            const { publishPost } = await import('./publisher')
+            await publishPost(target.postId)
+            refreshed++
+          }
+        } else if (status.status === 'ERROR' || status.status === 'EXPIRED') {
+          await prisma.postTarget.updateMany({
+            where: { id: target.id, externalStatus: 'processing' },
+            data: {
+              externalStatus: 'failed',
+              providerContainerId: null,
+              providerUploadState: null as unknown as object,
+              errorMessage: `Threads could not process this post${status.errorMessage ? `: ${status.errorMessage.slice(0, 160)}` : '.'}`,
+            },
           })
           refreshed++
         }

@@ -85,10 +85,19 @@ export const PLATFORMS = {
     icon: '@',
     color: '#101010',
     charLimit: 500,
-    supportsMultiAccount: false,
-    accountTypes: [],
-    mediaSupport: { image: false, video: false, maxImages: 0, imageFormats: [], maxImageSizeBytes: 0 },
-    docsUrl: 'https://developers.facebook.com/docs/threads',
+    supportsMultiAccount: true,
+    accountTypes: ['PERSONAL'],
+    mediaSupport: {
+      image: true,
+      video: true,
+      maxImages: 20,
+      imageFormats: ['jpeg', 'png'],
+      maxImageSizeBytes: MANAGED_IMAGE_MAX_BYTES,
+      videoFormats: ['mp4', 'mov'],
+      maxVideoSizeBytes: 90 * 1024 * 1024,
+    },
+    note: 'Threads API needs threads_basic + threads_content_publish (Advanced Access for non-test users). Text is limited to 500 characters; carousels support 2–20 images/videos; video posts are up to 5 minutes.',
+    docsUrl: 'https://developers.facebook.com/docs/threads/posts',
   },
   BLUESKY: {
     id: 'BLUESKY',
@@ -226,6 +235,8 @@ export interface DestinationContent {
   tiktok?: TikTokSettingsInput
   /** LinkedIn native video settings for this destination. */
   linkedin?: { videoTitle?: string }
+  /** Threads publication settings for this destination. */
+  threads?: { replyControl?: string; topicTag?: string }
   /** Client-side video facts (browser metadata) used to validate Reels. */
   videoDurationSeconds?: number
   videoWidth?: number
@@ -254,9 +265,14 @@ const blueskySegmenter = new Intl.Segmenter('en', { granularity: 'grapheme' })
 
 export type XTextParser = (text: string) => { weightedLength: number; valid: boolean }
 
+const utf8 = new TextEncoder()
+
 export function countDestinationCharacters(platform: string, text: string, parseXText?: XTextParser): number {
   if (platform === 'TWITTER' && parseXText) return parseXText(text).weightedLength
   if (platform === 'BLUESKY') return Array.from(blueskySegmenter.segment(text)).length
+  // Threads docs count emojis as their UTF-8 bytes, so byte length is the
+  // limit that the provider actually enforces.
+  if (platform === 'THREADS') return utf8.encode(text).length
   return text.length
 }
 
@@ -264,7 +280,7 @@ export function countDestinationCharacters(platform: string, text: string, parse
 export function validateDestinationContent(content: DestinationContent, parseXText?: XTextParser): string | null {
   const {
     platform, accountType, text, mediaUrls, mediaTypes, mediaSizesBytes, article, youtube,
-    instagram, facebook, tiktok, linkedin, videoDurationSeconds, videoWidth, videoHeight,
+    instagram, facebook, tiktok, linkedin, threads, videoDurationSeconds, videoWidth, videoHeight,
   } = content
   if (!Object.hasOwn(PLATFORMS, platform)) return 'Publishing to this platform is unavailable.'
   const capability = PLATFORMS[platform as PlatformId]
@@ -282,6 +298,49 @@ export function validateDestinationContent(content: DestinationContent, parseXTe
     const normalized = normalizeArticle(article)
     return normalized.ok ? null : normalized.error
   }
+  // Threads: text, links, single image/video, or a 2–20 mixed carousel.
+  if (platform === 'THREADS') {
+    const reply = threads?.replyControl
+    if (reply && !['everyone', 'accounts_you_follow', 'mentioned_only'].includes(reply)) {
+      return 'Choose a supported Threads reply control.'
+    }
+    const topicTag = String(threads?.topicTag ?? '').trim()
+    if (topicTag) {
+      if (topicTag.length < 1 || topicTag.length > 50) return 'Threads topic tags must be 1–50 characters.'
+      if (/[.&]/.test(topicTag)) return 'Threads topic tags cannot contain dots or ampersands.'
+    }
+    const characters = countDestinationCharacters('THREADS', text)
+    if (characters > charLimit) {
+      return `${name} allows ${charLimit} characters (emoji count as UTF-8 bytes). This post has ${characters}.`
+    }
+    if (!text.trim() && mediaUrls.length === 0) return `${name} requires text or an image.`
+    if (mediaUrls.length === 0) return null
+    if (mediaUrls.length > 20) return 'Threads carousels support up to 20 items.'
+    const kinds = mediaUrls.map((url, index) => mediaTypes?.[index] ?? detectMediaType(url))
+    for (const [index, kind] of kinds.entries()) {
+      const url = mediaUrls[index]
+      const format = mediaFormat(url)
+      if (kind === 'video') {
+        if (!['mp4', 'mov'].includes(format)) return 'Threads accepts MP4 or MOV video.'
+        const bytes = mediaSizesBytes?.[index]
+        if (bytes !== undefined && bytes > 90 * 1024 * 1024) return 'Threads uploads are limited to 90 MiB through Postify.'
+        if (typeof videoDurationSeconds === 'number' && (videoDurationSeconds <= 0 || videoDurationSeconds > 300)) {
+          return 'Threads videos must be longer than 0 seconds and at most 5 minutes.'
+        }
+        if (typeof videoWidth === 'number' && typeof videoHeight === 'number' && videoHeight > 0) {
+          if (videoWidth / videoHeight > 10) return 'Threads media aspect ratios are limited to 10:1.'
+        }
+      } else {
+        if (!['jpeg', 'png'].includes(format)) return 'Threads accepts JPEG or PNG images.'
+        const bytes = mediaSizesBytes?.[index]
+        if (bytes !== undefined && bytes > MANAGED_IMAGE_MAX_BYTES) return 'Threads allows up to 8 MiB per image.'
+      }
+    }
+    if (mediaUrls.length === 1) return null
+    if (mediaUrls.length > 20) return 'Threads carousels support up to 20 items.'
+    return null
+  }
+
   // LinkedIn: native video (Videos API) or images on a personal profile.
   if (platform === 'LINKEDIN') {
     const kinds = mediaUrls.map((url, index) => mediaTypes?.[index] ?? detectMediaType(url))

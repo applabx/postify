@@ -213,6 +213,10 @@ model PostTarget {
   // LinkedIn native video metadata.
   linkedinVideoTitle      String?
 
+  // Threads publication settings.
+  threadsReplyControl     String?
+  threadsTopicTag         String?
+
   @@unique([postId, socialAccountId])
 }
 

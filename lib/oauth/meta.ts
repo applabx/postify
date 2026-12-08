@@ -656,33 +656,6 @@ export async function postToInstagram(params: {
   })
 }
 
-// Post to Threads
-export async function postToThreads(params: {
-  threadsUserId: string
-  accessToken: string
-  text: string
-  mediaUrl?: string
-}, dispatch: DispatchPublication = (send) => send()): Promise<string> {
-  const base = 'https://graph.threads.net/v1.0'
-
-  // Step 1: Create container
-  const containerRes = await http.post(`${base}/${params.threadsUserId}/threads`, {
-    media_type: params.mediaUrl ? 'IMAGE' : 'TEXT',
-    text: params.text,
-    ...(params.mediaUrl && { image_url: params.mediaUrl }),
-    access_token: params.accessToken,
-  })
-
-  // Step 2: Publish
-  return dispatch(async () => {
-    const publishRes = await http.post(`${base}/${params.threadsUserId}/threads_publish`, {
-      creation_id: containerRes.data.id,
-      access_token: params.accessToken,
-    })
-    return publishRes.data.id
-  })
-}
-
 // ─── Types ────────────────────────────────────────────────────────────────────
 export interface FacebookPage {
   id: string

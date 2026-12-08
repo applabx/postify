@@ -4,6 +4,7 @@ import { articleStorageColumns, type ArticleFields } from './wordpress-article'
 import type { YouTubeMeta } from './youtube-meta'
 import type { TikTokSettingsInput } from './tiktok-schema'
 import type { LinkedInSettingsInput } from './linkedin-schema'
+import type { ThreadsSettingsInput } from './threads-schema'
 import { prisma } from './prisma'
 
 /**
@@ -34,6 +35,7 @@ function payloadHash(input: {
     facebook?: { format?: 'video' | 'reel' } | null
     tiktok?: TikTokSettingsInput | null
     linkedin?: LinkedInSettingsInput | null
+    threads?: ThreadsSettingsInput | null
   }>
 }): string {
   const canonical = JSON.stringify({
@@ -42,7 +44,7 @@ function payloadHash(input: {
     status: input.status,
     scheduledAt: input.scheduledAt ? input.scheduledAt.toISOString() : null,
     targets: [...input.targets]
-      .map((t) => `${t.socialAccountId}:${(t.content ?? '').trim()}:${t.article ? JSON.stringify(t.article) : ''}:${t.youtube ? JSON.stringify(t.youtube) : ''}:${t.instagram ? JSON.stringify(t.instagram) : ''}:${t.facebook ? JSON.stringify(t.facebook) : ''}:${t.tiktok ? JSON.stringify(t.tiktok) : ''}:${t.linkedin ? JSON.stringify(t.linkedin) : ''}`)
+      .map((t) => `${t.socialAccountId}:${(t.content ?? '').trim()}:${t.article ? JSON.stringify(t.article) : ''}:${t.youtube ? JSON.stringify(t.youtube) : ''}:${t.instagram ? JSON.stringify(t.instagram) : ''}:${t.facebook ? JSON.stringify(t.facebook) : ''}:${t.tiktok ? JSON.stringify(t.tiktok) : ''}:${t.linkedin ? JSON.stringify(t.linkedin) : ''}:${t.threads ? JSON.stringify(t.threads) : ''}`)
       .sort(),
   })
   return createHash('sha256').update(canonical).digest('hex')
@@ -65,6 +67,7 @@ type Submission = {
     facebook?: { format?: 'video' | 'reel' } | null
     tiktok?: TikTokSettingsInput | null
     linkedin?: LinkedInSettingsInput | null
+    threads?: ThreadsSettingsInput | null
   }>
 }
 
@@ -143,6 +146,10 @@ export async function createPostIdempotent(input: Submission): Promise<{ post: {
               tiktokConsent: t.tiktok.consent ?? null,
             }),
             ...(t.linkedin && { linkedinVideoTitle: t.linkedin.videoTitle ?? null }),
+            ...(t.threads && {
+              threadsReplyControl: t.threads.replyControl ?? null,
+              threadsTopicTag: t.threads.topicTag ?? null,
+            }),
           })),
         },
       },

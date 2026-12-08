@@ -57,5 +57,7 @@ test('baseHealth reports capabilities and expiry without provider calls', () => 
   assert.equal(h.publishingCapability, 'implemented')
   assert.equal(h.tokenExpired, false)
   const t = baseHealth(account({ platform: 'THREADS' }))
-  assert.equal(t.publishingCapability, 'unsupported') // Threads has no connection flow yet
+  assert.equal(t.publishingCapability, 'implemented')
+  const u = baseHealth(account({ platform: 'MASTODON' }))
+  assert.equal(u.publishingCapability, 'unsupported')
 })

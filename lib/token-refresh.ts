@@ -7,6 +7,7 @@ import { decryptSecret, encryptSecret } from './secrets'
 import { refreshBlueskySession } from './oauth/platforms'
 import { refreshYouTubeToken } from './youtube'
 import { refreshTikTokToken } from './oauth/tiktok'
+import { refreshThreadsToken } from './oauth/threads'
 import { blueskyAccessExpiry } from './oauth/bluesky-expiry'
 import { safeCaptureException } from './sentry'
 import { safeError } from './safe-error'
@@ -14,7 +15,7 @@ import { getSharedRedis } from './redis'
 
 const REFRESH_LOCK_KEY = 'postify:token-refresh:lock'
 const JIT_WINDOW_MS = 5 * 60_000
-const REFRESHABLE = ['TWITTER', 'BLUESKY', 'PINTEREST', 'YOUTUBE', 'TIKTOK'] as const
+const REFRESHABLE = ['TWITTER', 'BLUESKY', 'PINTEREST', 'YOUTUBE', 'TIKTOK', 'THREADS'] as const
 
 export class ReauthRequiredError extends Error {
   constructor(message = 'Reconnect this account before publishing.') {
@@ -63,6 +64,14 @@ function dueForRefresh(account: SocialAccount, horizon: number): boolean {
 }
 
 async function requestReplacement(account: SocialAccount, refreshToken: string) {
+  if (account.platform === 'THREADS') {
+    const refreshed = await refreshThreadsToken(refreshToken)
+    return {
+      accessToken: refreshed.accessToken,
+      refreshToken: refreshed.accessToken,
+      tokenExpiry: refreshed.tokenExpiry,
+    }
+  }
   if (account.platform === 'TIKTOK') {
     const refreshed = await refreshTikTokToken(refreshToken)
     return {
