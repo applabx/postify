@@ -217,6 +217,11 @@ model PostTarget {
   threadsReplyControl     String?
   threadsTopicTag         String?
 
+  // Bluesky native video metadata (blob/job live in providerUploadState).
+  blueskyVideoAlt         String?
+  blueskyVideoWidth       Int?
+  blueskyVideoHeight      Int?
+
   @@unique([postId, socialAccountId])
 }
 

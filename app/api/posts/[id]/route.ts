@@ -14,6 +14,7 @@ import { FacebookMapSchema } from '@/lib/facebook-schema'
 import { TikTokMapSchema, type TikTokSettingsStored } from '@/lib/tiktok-schema'
 import { LinkedInMapSchema } from '@/lib/linkedin-schema'
 import { ThreadsMapSchema, type ThreadsSettingsInput } from '@/lib/threads-schema'
+import { BlueskyMapSchema, type BlueskySettingsInput } from '@/lib/bluesky-schema'
 import { z } from 'zod'
 import { detectMediaType, effectiveDestinationText } from '@/lib/platforms'
 import { validateServerDestinationContent } from '@/lib/platform-validation'
@@ -120,6 +121,7 @@ const EditPostSchema = z.object({
   tiktok: TikTokMapSchema,
   linkedin: LinkedInMapSchema,
   threads: ThreadsMapSchema,
+  bluesky: BlueskyMapSchema,
   scheduledAt: z.string().datetime({ offset: true }).nullable().optional(),
   expectedUpdatedAt: z.string().datetime().optional(),
 })
@@ -253,6 +255,15 @@ export async function PATCH(
     }
     threadsByAccount.set(accountId, { replyControl: input.replyControl, topicTag: topicTag || undefined })
   }
+  const blueskyByAccount = new Map<string, BlueskySettingsInput>()
+  for (const [accountId, input] of Object.entries(body.bluesky ?? {})) {
+    if (!targetIdSet.has(accountId)) continue
+    const videoAlt = String(input.videoAlt ?? '').trim()
+    if (videoAlt.length > 2000) {
+      return NextResponse.json({ error: 'Bluesky video alt text is limited to 2,000 characters.', accountId }, { status: 400 })
+    }
+    blueskyByAccount.set(accountId, { videoAlt: videoAlt || undefined, width: input.width, height: input.height })
+  }
   const youtubeByAccount = new Map<string, YouTubeMeta>()
   for (const [accountId, input] of Object.entries(body.youtube ?? {})) {
     if (!targetIdSet.has(accountId)) continue
@@ -340,6 +351,12 @@ export async function PATCH(
           replyControl: original.threadsReplyControl ?? undefined,
           topicTag: original.threadsTopicTag ?? undefined,
         } : null),
+      blueskySettings: blueskyByAccount.get(accountId) ??
+        (original?.blueskyVideoAlt || original?.blueskyVideoWidth || original?.blueskyVideoHeight ? {
+          videoAlt: original.blueskyVideoAlt ?? undefined,
+          width: original.blueskyVideoWidth ?? undefined,
+          height: original.blueskyVideoHeight ?? undefined,
+        } : null),
       content: article?.content ?? (body.overrides?.[accountId]?.trim() ?? original?.content ?? null),
     }
   })
@@ -349,7 +366,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Select at least one destination before scheduling' }, { status: 400 })
     }
     const mediaSizesBytes = mediaUrls.map(getManagedImageSize)
-    for (const { accountId, account, content, article, video, instagramSettings, facebookSettings, tiktokSettings, linkedinSettings, threadsSettings } of targets) {
+    for (const { accountId, account, content, article, video, instagramSettings, facebookSettings, tiktokSettings, linkedinSettings, threadsSettings, blueskySettings } of targets) {
       if (!account?.isActive || account.userId !== session.user.id) {
         return NextResponse.json({ error: 'Reconnect or remove the unavailable destination' }, { status: 400 })
       }
@@ -381,6 +398,7 @@ export async function PATCH(
         ...(tiktokSettings && { tiktok: tiktokSettings }),
         ...(linkedinSettings && { linkedin: linkedinSettings }),
         ...(threadsSettings && { threads: threadsSettings }),
+        ...(blueskySettings && { bluesky: blueskySettings }),
       })
       if (error) return NextResponse.json({ error, accountId }, { status: 400 })
     }
@@ -416,6 +434,11 @@ export async function PATCH(
             threadsReplyControl: target.threadsSettings.replyControl ?? null,
             threadsTopicTag: target.threadsSettings.topicTag ?? null,
           }),
+          ...(target.blueskySettings && {
+            blueskyVideoAlt: target.blueskySettings.videoAlt ?? null,
+            blueskyVideoWidth: target.blueskySettings.width ?? null,
+            blueskyVideoHeight: target.blueskySettings.height ?? null,
+          }),
           ...(target.tiktokSettings && {
             tiktokDelivery: target.tiktokSettings.delivery ?? null,
             tiktokPrivacy: target.tiktokSettings.privacy ?? null,
@@ -442,9 +465,14 @@ export async function PATCH(
         })),
       })
     }
-    for (const { accountId, original, content, article, video, instagramSettings, facebookSettings, tiktokSettings, linkedinSettings, threadsSettings } of targets) {
+    for (const { accountId, original, content, article, video, instagramSettings, facebookSettings, tiktokSettings, linkedinSettings, threadsSettings, blueskySettings } of targets) {
       if (!original) continue
       const data: Record<string, unknown> = {}
+      if (blueskyByAccount.has(accountId) && blueskySettings) {
+        data.blueskyVideoAlt = blueskySettings.videoAlt ?? null
+        data.blueskyVideoWidth = blueskySettings.width ?? null
+        data.blueskyVideoHeight = blueskySettings.height ?? null
+      }
       if (threadsByAccount.has(accountId) && threadsSettings) {
         data.threadsReplyControl = threadsSettings.replyControl ?? null
         data.threadsTopicTag = threadsSettings.topicTag ?? null

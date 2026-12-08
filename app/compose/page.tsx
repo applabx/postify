@@ -73,6 +73,12 @@ function emptyThreads(): ThreadsState {
   return { replyControl: 'everyone', topicTag: '' }
 }
 
+type BlueskyState = { videoAlt: string; width?: number; height?: number }
+
+function emptyBluesky(): BlueskyState {
+  return { videoAlt: '' }
+}
+
 type LinkedInState = { videoTitle: string }
 
 function emptyLinkedIn(): LinkedInState {
@@ -164,11 +170,14 @@ function getReadinessIssues(params: {
   tiktokCreators: Record<string, TikTokCreator | null>
   linkedin: Record<string, LinkedInState>
   threads: Record<string, ThreadsState>
+  bluesky: Record<string, BlueskyState>
   videoMeta: Record<string, VideoMetadata>
   parseXText?: XTextParser
   xValidationFailed: boolean
 }): string[] {
-  const { accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, facebook, tiktok, tiktokCreators, linkedin, threads, videoMeta, parseXText, xValidationFailed } = params
+  const { accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, facebook, tiktok, tiktokCreators, linkedin, threads, bluesky, videoMeta, parseXText, xValidationFailed } = params
+  const videoUrl = mediaUrls.find(url => detectMediaType(url) === 'video')
+  const video = videoUrl ? videoMeta[videoUrl] : undefined
   const issues: string[] = []
   for (const account of Object.values(accounts).flat()) {
     if (!selectedAccountIds.has(account.id)) continue
@@ -190,6 +199,17 @@ function getReadinessIssues(params: {
           videoDurationSeconds: videoMeta[mediaUrls[0]].duration,
           videoWidth: videoMeta[mediaUrls[0]].width,
           videoHeight: videoMeta[mediaUrls[0]].height,
+        }),
+      }),
+      ...(account.platform === 'BLUESKY' && {
+        bluesky: {
+          ...bluesky[account.id],
+          ...(video && { width: video.width, height: video.height }),
+        },
+        ...(video && {
+          videoDurationSeconds: video.duration,
+          videoWidth: video.width,
+          videoHeight: video.height,
         }),
       }),
       ...(account.platform === 'THREADS' && {
@@ -271,6 +291,7 @@ export default function ComposePage() {
   const [tiktok, setTikTok] = useState<Record<string, TikTokState>>({})
   const [linkedin, setLinkedIn] = useState<Record<string, LinkedInState>>({})
   const [threads, setThreads] = useState<Record<string, ThreadsState>>({})
+  const [bluesky, setBluesky] = useState<Record<string, BlueskyState>>({})
   const [tiktokCreators, setTikTokCreators] = useState<Record<string, TikTokCreator | null>>({})
   const [tiktokCreatorErrors, setTikTokCreatorErrors] = useState<Record<string, string>>({})
   const tiktokRequested = useRef<Set<string>>(new Set())
@@ -279,7 +300,7 @@ export default function ComposePage() {
   const [draftId, setDraftId] = useState<string | null>(null)
   const [draftUpdatedAt, setDraftUpdatedAt] = useState<string | null>(null)
   const [autosave, setAutosave] = useState<'idle' | 'saving' | 'saved'>('idle')
-  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; articles?: Record<string, WordPressArticleState>; youtube?: Record<string, YouTubeState>; instagram?: Record<string, InstagramState>; facebook?: Record<string, FacebookState>; tiktok?: Record<string, TikTokState>; linkedin?: Record<string, LinkedInState>; threads?: Record<string, ThreadsState>; targetAccountIds: string[] } | null>(null)
+  const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; articles?: Record<string, WordPressArticleState>; youtube?: Record<string, YouTubeState>; instagram?: Record<string, InstagramState>; facebook?: Record<string, FacebookState>; tiktok?: Record<string, TikTokState>; linkedin?: Record<string, LinkedInState>; threads?: Record<string, ThreadsState>; bluesky?: Record<string, BlueskyState>; targetAccountIds: string[] } | null>(null)
   const [draftBusy, setDraftBusy] = useState(false)
   // One stable key per submit intent: repeat clicks cannot create duplicates.
   const [submissionKey, setSubmissionKey] = useState(() => (globalThis.crypto?.randomUUID?.() ?? String(Date.now())))
@@ -298,7 +319,7 @@ export default function ComposePage() {
   }, [xSelected, parseXText])
 
   const readinessIssues = getReadinessIssues({
-    accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, facebook, tiktok, tiktokCreators, linkedin, threads, videoMeta,
+    accounts, selectedAccountIds, mediaUrls, text, overrides, articles, youtube, instagram, facebook, tiktok, tiktokCreators, linkedin, threads, bluesky, videoMeta,
     parseXText, xValidationFailed: !parseXText && xValidationFailed,
   })
   const publishBlocked = readinessIssues.length > 0
@@ -331,6 +352,7 @@ export default function ComposePage() {
           const tks: Record<string, TikTokState> = {}
           const lis: Record<string, LinkedInState> = {}
           const ths: Record<string, ThreadsState> = {}
+          const bls: Record<string, BlueskyState> = {}
           for (const t of post.targets) {
             const id = t.socialAccountId ?? t.socialAccount?.id
             if (!id) continue
@@ -369,6 +391,13 @@ export default function ComposePage() {
                 topicTag: t.threadsTopicTag ?? '',
               }
               if (t.content) ov[id] = t.content
+            } else if (t.socialAccount?.platform === 'BLUESKY') {
+              bls[id] = {
+                videoAlt: t.blueskyVideoAlt ?? '',
+                width: t.blueskyVideoWidth ?? undefined,
+                height: t.blueskyVideoHeight ?? undefined,
+              }
+              if (t.content) ov[id] = t.content
             } else if (t.socialAccount?.platform === 'TIKTOK') {
               tks[id] = {
                 delivery: t.tiktokDelivery === 'direct' ? 'direct' : 'inbox',
@@ -401,6 +430,7 @@ export default function ComposePage() {
           setTikTok(tks)
           setLinkedIn(lis)
           setThreads(ths)
+          setBluesky(bls)
           if (!isDuplicate) { setDraftId(post.id); setDraftUpdatedAt(post.updatedAt) }
           if (post.scheduledAt) {
             setScheduledAt(dayKeyInZone(post.scheduledAt))
@@ -428,6 +458,7 @@ export default function ComposePage() {
             tiktok: saved.tiktok || {},
             linkedin: saved.linkedin || {},
             threads: saved.threads || {},
+            bluesky: saved.bluesky || {},
             targetAccountIds: saved.targetAccountIds || [],
           })
         }
@@ -441,12 +472,12 @@ export default function ComposePage() {
     const timer = setTimeout(() => {
       try {
         setAutosave('saving')
-        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, articles, youtube, instagram, facebook, tiktok, linkedin, threads, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
+        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, articles, youtube, instagram, facebook, tiktok, linkedin, threads, bluesky, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
         setAutosave('saved')
       } catch { /* storage full/blocked */ }
     }, 700)
     return () => clearTimeout(timer)
-  }, [text, mediaUrls, overrides, articles, youtube, instagram, facebook, tiktok, linkedin, threads, selectedAccountIds, session?.user?.id])
+  }, [text, mediaUrls, overrides, articles, youtube, instagram, facebook, tiktok, linkedin, threads, bluesky, selectedAccountIds, session?.user?.id])
 
   // Load connected accounts
   useEffect(() => {
@@ -520,6 +551,18 @@ export default function ComposePage() {
         const next = { ...prev }
         for (const account of facebookSelected) {
           if (!next[account.id]) { next[account.id] = emptyFacebook(); changed = true }
+        }
+        return changed ? next : prev
+      })
+    }
+    const blueskySelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'BLUESKY')
+    if (blueskySelected.length) {
+      setBluesky(prev => {
+        let changed = false
+        const next = { ...prev }
+        for (const account of blueskySelected) {
+          if (!next[account.id]) { next[account.id] = emptyBluesky(); changed = true }
         }
         return changed ? next : prev
       })
@@ -681,6 +724,19 @@ export default function ComposePage() {
         }),
       }
     }
+    const blueskySelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'BLUESKY')
+    const blueskyPayload: Record<string, BlueskyState> = {}
+    const firstVideoUrl = mediaUrls.find(url => detectMediaType(url) === 'video')
+    const firstVideoMeta = firstVideoUrl ? videoMeta[firstVideoUrl] : undefined
+    for (const account of blueskySelected) {
+      const settings = bluesky[account.id] ?? emptyBluesky()
+      blueskyPayload[account.id] = {
+        videoAlt: settings.videoAlt,
+        width: firstVideoMeta?.width ?? settings.width,
+        height: firstVideoMeta?.height ?? settings.height,
+      }
+    }
     const linkedinSelected = Object.values(accounts).flat()
       .filter(account => selectedAccountIds.has(account.id) && account.platform === 'LINKEDIN')
     const linkedinPayload: Record<string, LinkedInState> = {}
@@ -715,6 +771,7 @@ export default function ComposePage() {
         ...(Object.keys(tiktokPayload).length > 0 && { tiktok: tiktokPayload }),
         ...(Object.keys(linkedinPayload).length > 0 && { linkedin: linkedinPayload }),
         ...(Object.keys(threadsPayload).length > 0 && { threads: threadsPayload }),
+        ...(Object.keys(blueskyPayload).length > 0 && { bluesky: blueskyPayload }),
         isDraft: true,
       }
       const res = draftId
@@ -789,6 +846,19 @@ export default function ComposePage() {
         }),
       }
     }
+    const blueskySelected = Object.values(accounts).flat()
+      .filter(account => selectedAccountIds.has(account.id) && account.platform === 'BLUESKY')
+    const blueskyPayload: Record<string, BlueskyState> = {}
+    const firstVideoUrl = mediaUrls.find(url => detectMediaType(url) === 'video')
+    const firstVideoMeta = firstVideoUrl ? videoMeta[firstVideoUrl] : undefined
+    for (const account of blueskySelected) {
+      const settings = bluesky[account.id] ?? emptyBluesky()
+      blueskyPayload[account.id] = {
+        videoAlt: settings.videoAlt,
+        width: firstVideoMeta?.width ?? settings.width,
+        height: firstVideoMeta?.height ?? settings.height,
+      }
+    }
     const linkedinSelected = Object.values(accounts).flat()
       .filter(account => selectedAccountIds.has(account.id) && account.platform === 'LINKEDIN')
     const linkedinPayload: Record<string, LinkedInState> = {}
@@ -836,6 +906,7 @@ export default function ComposePage() {
       ...(Object.keys(tiktokPayload).length > 0 && { tiktok: tiktokPayload }),
       ...(Object.keys(linkedinPayload).length > 0 && { linkedin: linkedinPayload }),
       ...(Object.keys(threadsPayload).length > 0 && { threads: threadsPayload }),
+      ...(Object.keys(blueskyPayload).length > 0 && { bluesky: blueskyPayload }),
     }
 
     if (schedule) {
@@ -1237,6 +1308,39 @@ export default function ComposePage() {
           </div>
         )}
 
+        {/* Bluesky native video settings */}
+        {mediaUrls.some(url => detectMediaType(url) === 'video') && selectedAccounts.some(account => account.platform === 'BLUESKY') && (
+          <div style={s.card}>
+            <div style={s.cardLabel}>Bluesky video</div>
+            <div style={{ fontSize: 11, color: '#8888a0', marginBottom: 10 }}>
+              Bluesky accepts one MP4 video (up to 10 minutes; Postify caps uploads at 90 MiB) and no images in the same post. The video is
+              processed by Bluesky before publishing. Bluesky-hosted accounts need a verified email, and each account has daily upload limits.
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {selectedAccounts.filter(account => account.platform === 'BLUESKY').map(account => {
+                const settings = bluesky[account.id] ?? emptyBluesky()
+                return (
+                  <div key={account.id} style={{ border: '1px solid rgba(0,0,0,0.09)', borderRadius: 10, padding: 12, background: '#fbfbfd' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                      <span style={{ width: 22, height: 22, borderRadius: 5, background: '#0085ff12', color: '#0085ff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 700 }}>☁</span>
+                      <div style={{ fontSize: 13, fontWeight: 600, color: '#1a1a2e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{account.name}</div>
+                    </div>
+                    <div style={s.inputLabel}>Video alt text (optional, up to 2,000 characters)</div>
+                    <input
+                      style={s.input}
+                      type="text"
+                      aria-label="Bluesky video alt text"
+                      maxLength={2000}
+                      value={settings.videoAlt}
+                      onChange={e => setBluesky(prev => ({ ...prev, [account.id]: { ...(prev[account.id] ?? emptyBluesky()), videoAlt: e.target.value } }))}
+                    />
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Threads-specific settings */}
         {selectedAccounts.some(account => account.platform === 'THREADS') && (
           <div style={s.card}>
@@ -1472,6 +1576,7 @@ export default function ComposePage() {
               setTikTok(restorable.tiktok || {})
               setLinkedIn(restorable.linkedin || {})
               setThreads(restorable.threads || {})
+              setBluesky(restorable.bluesky || {})
               setRestorable(null)
             }}>Restore</button>
             <button style={{ ...s.btn, padding: '4px 10px', fontSize: 12 }} onClick={() => {

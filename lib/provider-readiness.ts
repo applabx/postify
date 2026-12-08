@@ -8,6 +8,7 @@ import { inspectWordPressSite, splitBasicCredential } from './oauth/wordpress'
 import { listYouTubeChannels } from './youtube'
 import { getTikTokUser } from './oauth/tiktok'
 import { getThreadsProfile } from './oauth/threads'
+import { blueskyApiOrigin } from './oauth/bluesky'
 
 const META_PUBLISH_SCOPES = ['pages_manage_posts', 'pages_show_list', 'instagram_content_publish'] as const
 const bearer = (token: string) => ({
@@ -40,7 +41,7 @@ export async function inspectProviderAccount(account: SocialAccount) {
       }
     }
     case 'BLUESKY': {
-      const session = await http.get<{ did: string }>('https://bsky.social/xrpc/com.atproto.server.getSession', bearer(token))
+      const session = await http.get<{ did: string }>(`${blueskyApiOrigin()}/xrpc/com.atproto.server.getSession`, bearer(token))
       return { tokenAccepted: true, identityMatches: session.data.did === account.externalId, publishAccess: 'unverified' }
     }
     case 'TWITTER': {

@@ -1,5 +1,14 @@
 # TODO.md
 
+## Bluesky native video (2026-12-08)
+
+- [x] Official video service: PDS/video service auth, `uploadVideo`, bounded `getJobStatus` BlobRef polling, `app.bsky.embed.video` with alt + aspect ratio, canonical post URI/link.
+- [x] Eligibility + limits: verified-email check, `getUploadLimits` (`canUpload`, daily videos/bytes) before upload, MP4/10-minute/90-MiB validation, one video with no images.
+- [x] Durable job/blob state, processing-failure cleanup, timeout continuation through the status refresh without re-upload, write-ahead duplicate-publication guard, multiple Bluesky accounts, per-account alt text.
+- [x] Composer video panel/preview/removal, text/image regression, scheduled worker publishing, History "View Bluesky Post", Connection Health video eligibility, fixture API + 9 browser checks.
+- [ ] Owner-approved live canary with a verified-email Bluesky account; confirm the real video service responses (nothing has been published to Bluesky).
+- [ ] Optional WebVTT captions remain unimplemented (no caption source/timing editor in Postify).
+
 ## Threads publishing (2026-12-08)
 
 - [x] Official Threads OAuth (`threads_basic`, `threads_content_publish`): authorize -> short-lived code exchange -> 60-day long-lived token, refresh endpoint wired into the daily/JIT refresh path, multiple accounts per user.
