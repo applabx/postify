@@ -588,6 +588,7 @@ async function publishToTarget(
       if (kind === 'video') {
         // Reels: create (or reuse) the media container, wait for processing,
         // then publish. Container creation is not publication.
+        const reelState = target.providerUploadState as { kind?: string; publishAttempted?: boolean } | null
         let containerId = target.providerContainerId ?? null
         if (!containerId) {
           containerId = await createInstagramReelContainer({
@@ -606,17 +607,53 @@ async function publishToTarget(
 
         const status = await waitForInstagramContainer({ containerId, pageAccessToken: token })
         if (status === 'FINISHED') {
-          const mediaId = await dispatch(() => publishInstagramContainer({
-            igAccountId: acc.externalId,
-            pageAccessToken: token,
-            containerId: containerId as string,
-          }))
+          if (reelState?.publishAttempted) {
+            await prisma.postTarget.updateMany({ where: { id: target.id }, data: { externalStatus: 'failed' } })
+            throw new InstagramApiError(
+              '[UNCERTAIN] A Reel publish was already attempted for this container. Verify it on Instagram before retrying.',
+              { status: 422, data: {} },
+            )
+          }
+          // Write-ahead: a media_publish that may have reached Instagram must
+          // never be sent twice.
+          await prisma.postTarget.updateMany({
+            where: { id: target.id },
+            data: { providerUploadState: { kind: 'reel', publishAttempted: true } as unknown as object },
+          })
+          let mediaId: string
+          try {
+            mediaId = await dispatch(() => publishInstagramContainer({
+              igAccountId: acc.externalId,
+              pageAccessToken: token,
+              containerId: containerId as string,
+            }))
+          } catch (error) {
+            if (!(error instanceof UnknownProviderOutcome)) {
+              // A definitive rejection did not publish; keep the container for
+              // a manual retry but stop automatic continuation.
+              await prisma.postTarget.updateMany({
+                where: { id: target.id },
+                data: {
+                  providerUploadState: { kind: 'reel', publishAttempted: false } as unknown as object,
+                  externalStatus: 'failed',
+                },
+              })
+            }
+            throw error
+          }
           return { externalId: mediaId, externalStatus: 'published' }
         }
         if (status === 'PUBLISHED') {
           // The container was already published; never publish it twice. Run
           // this through dispatch so the outcome is recorded as ambiguous
           // (verification required) rather than a definitive failure.
+          await prisma.postTarget.updateMany({
+            where: { id: target.id },
+            data: {
+              providerUploadState: { kind: 'reel', publishAttempted: true } as unknown as object,
+              externalStatus: 'failed',
+            },
+          })
           await dispatch(async () => {
             throw new Error('Instagram already published this Reel container. Verify it on Instagram before retrying.')
           })
@@ -624,7 +661,11 @@ async function publishToTarget(
         if (status === 'ERROR' || status === 'EXPIRED') {
           await prisma.postTarget.updateMany({
             where: { id: target.id },
-            data: { providerContainerId: null, externalStatus: 'failed' },
+            data: {
+              providerContainerId: null,
+              providerUploadState: null as unknown as object,
+              externalStatus: 'failed',
+            },
           })
           throw new InstagramApiError(
             status === 'EXPIRED'
@@ -635,7 +676,7 @@ async function publishToTarget(
         }
         await prisma.postTarget.updateMany({ where: { id: target.id }, data: { externalStatus: 'processing' } })
         throw new InstagramApiError(
-          'Instagram is still processing this Reel. Retry this destination once processing finishes; the existing container will be reused.',
+          'Instagram is still processing this Reel. It will continue automatically once processing finishes; the existing container is reused.',
           { status: 422, data: {} },
         )
       }

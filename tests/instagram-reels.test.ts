@@ -183,10 +183,11 @@ test('Reels publish container -> processing -> publish persists ids and status',
   }
 })
 
-test('a processing timeout is retryable, reuses the container and publishes once', { skip }, async () => {
+test('a processing timeout continues automatically and publishes once', { skip }, async () => {
   const { prisma, user, account } = await fixture()
   const { http } = await import('../lib/oauth/http')
   const { publishPost } = await import('../lib/publisher')
+  const { refreshDeliveredStatuses } = await import('../lib/status-refresh')
   const calls: Call[] = []
   let finished = false
   const original = http.defaults.adapter
@@ -209,16 +210,59 @@ test('a processing timeout is retryable, reuses the container and publishes once
     assert.equal(failed.externalStatus, 'processing')
     assert.equal(calls.filter(call => call.url === `${BASE}/${IG_ID}/media`).length, 1)
 
-    // Owner retries after processing finished: same container, one publication.
+    // Processing finished after the dispatch budget: the status refresh
+    // continues publication once, reusing the existing container.
     finished = true
-    await prisma.postTarget.update({ where: { id: failed.id }, data: { status: 'PENDING', errorMessage: null, publishedAt: null } })
-    await prisma.post.update({ where: { id: post.id }, data: { status: 'PUBLISHING' } })
-    await publishPost(post.id)
+    await refreshDeliveredStatuses({ limit: 10, now: Date.now() + 1000 })
     const success = await prisma.postTarget.findFirstOrThrow({ where: { postId: post.id } })
     assert.equal(success.status, 'SUCCESS', success.errorMessage ?? '')
     assert.equal(success.externalPostId, 'media-t')
     assert.equal(calls.filter(call => call.url === `${BASE}/${IG_ID}/media`).length, 1, 'container was reused')
     assert.equal(calls.filter(call => call.url.endsWith('/media_publish')).length, 1)
+
+    // A second refresh must not publish again.
+    await refreshDeliveredStatuses({ limit: 10, now: Date.now() + 1000 })
+    assert.equal(calls.filter(call => call.url.endsWith('/media_publish')).length, 1)
+  } finally {
+    http.defaults.adapter = original
+    await prisma.post.deleteMany({ where: { userId: user.id } })
+    await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
+  }
+})
+
+test('an ambiguous Reel publish is uncertain and automatic continuation never repeats it', { skip }, async () => {
+  const { prisma, user, account } = await fixture()
+  const { http } = await import('../lib/oauth/http')
+  const { publishPost } = await import('../lib/publisher')
+  const { refreshDeliveredStatuses } = await import('../lib/status-refresh')
+  const calls: Call[] = []
+  const original = http.defaults.adapter
+  http.defaults.adapter = adapter(calls, call => {
+    if (call.url === `${BASE}/${IG_ID}/media`) return { data: { id: 'container-a' } }
+    if (call.url === `${BASE}/container-a`) return { data: { status_code: 'FINISHED' } }
+    if (call.url === `${BASE}/${IG_ID}/media_publish`) throw new Error('socket hang up')
+    return { __error: true, status: 404, body: {} }
+  })
+  try {
+    const post = await createVideoPost(prisma, user.id, account.id)
+    await publishPost(post.id)
+    let target = await prisma.postTarget.findFirstOrThrow({ where: { postId: post.id } })
+    assert.equal(target.status, 'FAILED')
+    assert.ok(String(target.errorMessage).startsWith('[UNCERTAIN]'))
+    assert.equal((target.providerUploadState as any)?.publishAttempted, true)
+    assert.equal(calls.filter(call => call.url.endsWith('/media_publish')).length, 1)
+
+    await refreshDeliveredStatuses({ limit: 10, now: Date.now() + 1000 })
+    target = await prisma.postTarget.findFirstOrThrow({ where: { postId: post.id } })
+    assert.equal(target.externalStatus, 'failed')
+    assert.equal(calls.filter(call => call.url.endsWith('/media_publish')).length, 1, 'refresh never republishes')
+
+    await prisma.postTarget.update({ where: { id: target.id }, data: { status: 'PENDING', errorMessage: null, publishedAt: null, dispatchAttemptId: null, attemptStartedAt: null } })
+    await prisma.post.update({ where: { id: post.id }, data: { status: 'PUBLISHING' } })
+    await publishPost(post.id)
+    target = await prisma.postTarget.findFirstOrThrow({ where: { postId: post.id } })
+    assert.equal(target.status, 'FAILED')
+    assert.equal(calls.filter(call => call.url.endsWith('/media_publish')).length, 1, 'a second publish is never sent')
   } finally {
     http.defaults.adapter = original
     await prisma.post.deleteMany({ where: { userId: user.id } })
@@ -315,8 +359,8 @@ test('single image and image carousel publishing still work', { skip }, async ()
 
 // ─── Status refresh ─────────────────────────────────────────────────────────
 
-test('status refresh finalizes YouTube visibility without uploading and readies Instagram containers without publishing', { skip }, async () => {
-  const { prisma, user, account } = await fixture()
+test('status refresh finalizes YouTube visibility without uploading or publishing', { skip }, async () => {
+  const { prisma, user } = await fixture()
   const { encryptSecret } = await import('../lib/secrets')
   const { http } = await import('../lib/oauth/http')
   const { refreshDeliveredStatuses } = await import('../lib/status-refresh')
@@ -336,38 +380,22 @@ test('status refresh finalizes YouTube visibility without uploading and readies 
       externalPostId: 'V0000000001', externalStatus: 'processing',
     },
   })
-  const igTarget = await prisma.postTarget.create({
-    data: {
-      postId: post.id, socialAccountId: account.id, status: 'FAILED', externalStatus: 'processing',
-      providerContainerId: 'container-r', errorMessage: 'Instagram is still processing this Reel.',
-      dispatchAttemptId: 'attempt-1',
-    },
-  })
-
   const calls: Call[] = []
   const original = http.defaults.adapter
   http.defaults.adapter = adapter(calls, call => {
     if (call.url.includes('/youtube/v3/videos')) {
       return { data: { items: [{ id: 'V0000000001', status: { privacyStatus: 'unlisted', uploadStatus: 'uploaded' }, processingDetails: { processingStatus: 'succeeded' } }] } }
     }
-    if (call.url === 'https://graph.facebook.com/v23.0/container-r') {
-      return { data: { status_code: 'FINISHED' } }
-    }
     return { __error: true, status: 404, body: {} }
   })
   try {
     // Refresh scans the shared database; other test files may add targets.
     const result = await refreshDeliveredStatuses({ limit: 10, now: Date.now() + 1000 })
-    assert.ok(result.checked >= 2, `checked ${result.checked}`)
-    assert.ok(result.refreshed >= 2, `refreshed ${result.refreshed}`)
+    assert.ok(result.checked >= 1, `checked ${result.checked}`)
+    assert.ok(result.refreshed >= 1, `refreshed ${result.refreshed}`)
     const refreshedYt = await prisma.postTarget.findUniqueOrThrow({ where: { id: ytTarget.id } })
     assert.equal(refreshedYt.externalStatus, 'unlisted')
-    const refreshedIg = await prisma.postTarget.findUniqueOrThrow({ where: { id: igTarget.id } })
-    assert.equal(refreshedIg.externalStatus, 'ready')
-    assert.match(String(refreshedIg.errorMessage), /retry this destination to publish/i)
-    assert.ok(!calls.some(call => call.url.endsWith('/media_publish')), 'refresh never publishes')
     assert.ok(!calls.some(call => call.url.includes('upload/youtube')), 'refresh never uploads')
-    assert.ok(!calls.some(call => call.url.endsWith('/media')), 'refresh never creates containers')
   } finally {
     http.defaults.adapter = original
     await prisma.post.deleteMany({ where: { userId: user.id } })

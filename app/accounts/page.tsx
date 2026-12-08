@@ -53,6 +53,8 @@ function AccountsContent() {
   const [healthBusy, setHealthBusy] = useState(false)
   const [healthAt, setHealthAt] = useState<string | null>(null)
   const [healthError, setHealthError] = useState('')
+  const [platformConfig, setPlatformConfig] = useState<Record<string, { configured: boolean; missing: string[] }>>({})
+  const [mediaConfig, setMediaConfig] = useState<{ cloudinaryConfigured: boolean; missing: string[] } | null>(null)
 
   const checkHealth = async () => {
     setHealthBusy(true)
@@ -138,6 +140,8 @@ function AccountsContent() {
       const res = await fetch('/api/accounts?includeReconnect=true')
       const data = await res.json()
       setAccounts(data.grouped || {})
+      setPlatformConfig(data.platforms || {})
+      setMediaConfig(data.media || null)
     } catch {
       showToast('Failed to load accounts', true)
     } finally {
@@ -178,6 +182,13 @@ function AccountsContent() {
       {loading ? (
         <div style={{ color: '#777790', fontSize: 14, padding: 40, textAlign: 'center' }}>Loading accounts...</div>
       ) : (
+        <>
+        {mediaConfig && !mediaConfig.cloudinaryConfigured && (
+          <div style={s.warnBanner}>
+            <strong>Media uploads unavailable.</strong> Cloudinary is not configured on this server
+            {mediaConfig.missing.length > 0 && ` (missing ${mediaConfig.missing.join(', ')})`}. Text-only publishing still works.
+          </div>
+        )}
         <div style={s.grid}>
           {/* Connection health */}
           <div style={{ border: '1px solid #ececf3', borderRadius: 12, padding: 14, marginBottom: 16, background: '#fff' }}>
@@ -221,6 +232,19 @@ function AccountsContent() {
             if (!p) return null
             const platformAccounts = accounts[platformId] || []
             const connectPath = CONNECT_PATHS[platformId]
+            const config = platformConfig[platformId]
+            const needsConfig = Boolean(config && !config.configured)
+            const platformHealth = platformAccounts.map(account => health[account.id]).filter(Boolean)
+            const reconnectRequired = platformAccounts.some(account => account.isExpired) ||
+              platformHealth.some(result => result.reconnectRequired)
+            const checkFailed = !reconnectRequired && platformHealth.some(result => result.identity === 'failed')
+            const statusLabel = reconnectRequired ? 'Reconnect required'
+              : checkFailed ? 'Connection check failed'
+                : platformAccounts.length > 0 ? 'Connected'
+                  : needsConfig ? 'Configuration required' : 'Ready to connect'
+            const statusColor = reconnectRequired || checkFailed ? '#d94040'
+              : platformAccounts.length > 0 ? '#1a9e65'
+                : needsConfig ? '#b26a00' : '#777790'
 
             return (
               <div key={platformId} style={s.card}>
@@ -233,6 +257,9 @@ function AccountsContent() {
                     <div style={s.platformName}>{p.name}</div>
                     <div style={s.platformSub}>{platformAccounts.length} connected</div>
                   </div>
+                  <span style={{ fontSize: 10, fontWeight: 600, color: statusColor, background: statusColor + '14', border: `1px solid ${statusColor}33`, borderRadius: 20, padding: '3px 8px', whiteSpace: 'nowrap' }}>
+                    {statusLabel}
+                  </span>
                 </div>
 
                 {/* Account list */}
@@ -269,15 +296,24 @@ function AccountsContent() {
 
                 {/* Connect button */}
                 <button
-                  style={s.connectBtn}
+                  style={{ ...s.connectBtn, ...(needsConfig ? { opacity: 0.55, cursor: 'not-allowed' } : {}) }}
+                  disabled={needsConfig}
+                  title={needsConfig ? `Server setup required: ${config?.missing.join(', ')}` : undefined}
                   onClick={() => {
+                    if (needsConfig) return
                     // Token-based platforms go to a form; the rest trigger an OAuth redirect
                     if (platformId === 'BLUESKY' || platformId === 'TELEGRAM' || platformId === 'WORDPRESS') router.push(connectPath)
                     else window.location.href = connectPath
                   }}
                 >
-                  + Connect {platformAccounts.length > 0 ? 'another' : 'an'} account
+                  {needsConfig ? 'Application configuration required' : `+ Connect ${platformAccounts.length > 0 ? 'another' : 'an'} account`}
                 </button>
+
+                {needsConfig && (
+                  <div style={s.configBox}>
+                    Server setup required: set {config?.missing.join(', ')} in the environment. See env.example.
+                  </div>
+                )}
 
                 {/* Notes */}
                 {p.note && (
@@ -287,6 +323,7 @@ function AccountsContent() {
             )
           })}
         </div>
+        </>
       )}
 
       {/* Toast */}
@@ -319,4 +356,6 @@ const s: Record<string, React.CSSProperties> = {
   disconnectBtn: { background: 'none', border: 'none', color: '#aaaabc', cursor: 'pointer', fontSize: 12, padding: '2px 4px', borderRadius: 3, transition: 'color 0.15s', flexShrink: 0 },
   connectBtn: { width: '100%', padding: '8px', background: 'none', border: '1px dashed rgba(0,0,0,0.12)', borderRadius: 8, color: '#888899', fontSize: 12, fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit', transition: 'all 0.15s' },
   noteBox: { marginTop: 8, padding: '8px 10px', background: 'rgba(196,125,0,0.05)', border: '1px solid rgba(196,125,0,0.15)', borderRadius: 7, fontSize: 11, color: '#886644' },
+  configBox: { marginTop: 8, padding: '8px 10px', background: 'rgba(217,64,64,0.05)', border: '1px solid rgba(217,64,64,0.18)', borderRadius: 7, fontSize: 11, color: '#a33a3a' },
+  warnBanner: { marginBottom: 14, padding: '10px 14px', background: 'rgba(196,125,0,0.08)', border: '1px solid rgba(196,125,0,0.22)', borderRadius: 8, fontSize: 12, color: '#7a5200' },
 }

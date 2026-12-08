@@ -271,6 +271,7 @@ export default function ComposePage() {
   const [text, setText] = useState('')
   const [mediaUrls, setMediaUrls] = useState<string[]>([])
   const [accounts, setAccounts] = useState<GroupedAccounts>({})
+  const [mediaConfigured, setMediaConfigured] = useState<boolean | null>(null)
   const [selectedAccountIds, setSelectedAccountIds] = useState<Set<string>>(new Set())
   const [expandedPlatforms, setExpandedPlatforms] = useState<Set<string>>(new Set())
   const [scheduledAt, setScheduledAt] = useState('')
@@ -487,6 +488,7 @@ export default function ComposePage() {
       .then(data => {
         const grouped = data.grouped || {}
         setAccounts(grouped)
+        setMediaConfigured(typeof data.media?.cloudinaryConfigured === 'boolean' ? data.media.cloudinaryConfigured : null)
         // Every platform with a connected account starts expanded so all
         // destinations are immediately discoverable.
         setExpandedPlatforms(new Set(Object.keys(grouped).filter((k) => (grouped[k] || []).length > 0)))
@@ -1157,6 +1159,12 @@ export default function ComposePage() {
       {/* Left: Composer */}
       <div className={styles.column}>
 
+        {mediaConfigured === false && (
+          <div style={{ marginBottom: 12, padding: '10px 14px', background: 'rgba(196,125,0,0.08)', border: '1px solid rgba(196,125,0,0.22)', borderRadius: 8, fontSize: 12, color: '#7a5200' }}>
+            <strong>Media uploads are unavailable.</strong> Cloudinary is not configured on this server. Text-only publishing still works.
+          </div>
+        )}
+
         {/* Text area */}
         <div style={s.card}>
           <div style={s.cardLabel}>Post Content</div>
@@ -1187,7 +1195,7 @@ export default function ComposePage() {
               accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/quicktime"
               style={{ display: 'none' }}
               onChange={handleMediaUpload}
-              disabled={uploading || publishing || draftBusy || mediaUrls.length >= MAX_MEDIA_ATTACHMENTS}
+              disabled={mediaConfigured === false || uploading || publishing || draftBusy || mediaUrls.length >= MAX_MEDIA_ATTACHMENTS}
             />
             {uploading
               ? <span role="status" aria-live="polite" style={{ color: '#7c6eff', fontSize: 13, width: '100%' }}>

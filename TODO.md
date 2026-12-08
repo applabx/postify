@@ -1,5 +1,18 @@
 # TODO.md
 
+## Operational readiness (2026-12-08)
+
+- [x] Verify production revision/fingerprint/health and dependency components.
+- [x] Inventory production configuration (names only): only LinkedIn provider keys are present; Cloudinary and most provider credentials are missing.
+- [x] Accounts onboarding: configuration-required states, missing env names, disabled connect, media-upload banner.
+- [x] Composer: disable media upload with a clear banner when Cloudinary is absent.
+- [x] Threads character counting corrected (500 characters; emoji charged UTF-8 bytes; accented/CJK count one).
+- [x] Instagram Reels automatic continuation after processing timeout, with write-ahead duplicate-publish protection.
+- [x] History badges for failed-processing Instagram/Bluesky targets; health `statusRefresh` receipt.
+- [ ] Owner: add `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` in Coolify, then verify real image/video uploads.
+- [ ] Owner: add missing provider credentials / approvals (Meta, Threads, X, Pinterest, Tumblr, Google/YouTube, TikTok) as needed.
+- [ ] Owner: run Connection Health in production and approve one real publication per text-only destination (LinkedIn, Bluesky, Telegram, WordPress) with exact content.
+
 ## Bluesky native video (2026-12-08)
 
 - [x] Official video service: PDS/video service auth, `uploadVideo`, bounded `getJobStatus` BlobRef polling, `app.bsky.embed.video` with alt + aspect ratio, canonical post URI/link.
