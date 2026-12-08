@@ -4,6 +4,7 @@ import { inspectTelegramChannel } from './oauth/telegram'
 import { inspectWordPressSite, splitBasicCredential } from './oauth/wordpress'
 import { listYouTubeChannels } from './youtube'
 import { getTikTokUser } from './oauth/tiktok'
+import { getThreadsProfile } from './oauth/threads'
 
 /**
  * Non-destructive connection diagnostics.
@@ -74,7 +75,7 @@ export function baseHealth(account: AccountLike, now = Date.now()): HealthResult
     identityDetail: null,
     apiVersion: null,
     publishingCapability: [
-      'LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'TWITTER', 'BLUESKY', 'PINTEREST', 'TUMBLR', 'TELEGRAM', 'WORDPRESS', 'YOUTUBE', 'TIKTOK',
+      'LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'TWITTER', 'BLUESKY', 'PINTEREST', 'TUMBLR', 'TELEGRAM', 'WORDPRESS', 'YOUTUBE', 'TIKTOK', 'THREADS',
     ].includes(account.platform) ? 'implemented' : 'unsupported',
     reconnectRequired: account.isActive === false || expired,
     checkedAt: new Date(now).toISOString(),
@@ -133,6 +134,21 @@ export async function probeIdentity(account: AccountLike): Promise<HealthResult>
       case 'PINTEREST': {
         const res = await http.get('https://api.pinterest.com/v5/user_account', { headers, timeout })
         return { ...result, identity: 'confirmed', identityDetail: String(res.data?.username ?? '') }
+      }
+      case 'THREADS': {
+        try {
+          const profile = await getThreadsProfile(token)
+          if (profile.id !== account.externalId) throw new Error('Threads account identity changed — reconnect.')
+          return { ...result, identity: 'confirmed', identityDetail: profile.name, apiVersion: 'v1.0' }
+        } catch (error) {
+          const status = (error as { response?: { status?: number } })?.response?.status
+          return {
+            ...result,
+            identity: 'failed',
+            error: error instanceof Error ? error.message : 'Threads check failed',
+            reconnectRequired: status === 401 || status === 403 || result.reconnectRequired,
+          }
+        }
       }
       case 'TIKTOK': {
         try {

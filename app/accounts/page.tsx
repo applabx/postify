@@ -19,7 +19,7 @@ const CONNECT_PATHS: Record<string, string> = {
   LINKEDIN: '/api/oauth/linkedin/start',
   FACEBOOK: '/api/oauth/meta/start',
   INSTAGRAM: '/api/oauth/meta/start',
-  THREADS: '/api/oauth/meta/start',
+  THREADS: '/api/oauth/threads/start',
   TWITTER: '/api/oauth/twitter/start',
   BLUESKY: '/accounts/connect/bluesky',
   PINTEREST: '/api/oauth/pinterest/start',
@@ -83,7 +83,7 @@ function AccountsContent() {
       if (success === 'linkedin_personal') {
         showToast('✓ LinkedIn personal account connected. Page connection requires additional LinkedIn org permissions.')
       } else {
-        const names: Record<string, string> = { linkedin: 'LinkedIn', meta: 'Meta (Facebook/Instagram/Threads)', twitter: 'X (Twitter)', bluesky: 'Bluesky', pinterest: 'Pinterest', tumblr: 'Tumblr', telegram: 'Telegram channel', wordpress: 'WordPress site', youtube: 'YouTube channel', tiktok: 'TikTok account' }
+        const names: Record<string, string> = { linkedin: 'LinkedIn', meta: 'Meta (Facebook/Instagram/Threads)', twitter: 'X (Twitter)', bluesky: 'Bluesky', pinterest: 'Pinterest', tumblr: 'Tumblr', telegram: 'Telegram channel', wordpress: 'WordPress site', youtube: 'YouTube channel', tiktok: 'TikTok account', threads: 'Threads account' }
         showToast(`✓ ${names[success] || success} connected successfully`)
       }
     }
@@ -119,6 +119,10 @@ function AccountsContent() {
         tiktok_state_mismatch: 'TikTok authorization failed (state mismatch). Please try again.',
         tiktok_config: 'TikTok is not configured on this server yet (missing client key/secret).',
         tiktok_failed: 'TikTok connection failed. Check the app scopes and review status in the TikTok developer portal.',
+        threads_denied: 'Threads connection was cancelled.',
+        threads_state_mismatch: 'Threads authorization failed (state mismatch). Please try again.',
+        threads_config: 'Threads is not configured on this server yet (missing Threads/Meta app credentials).',
+        threads_failed: 'Threads connection failed. Check the Threads API product, scopes and app review status.',
       }
       showToast(msgs[error] || `Connection failed: ${error}`, true)
     }

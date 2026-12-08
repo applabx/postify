@@ -1,5 +1,15 @@
 # TODO.md
 
+## Threads publishing (2026-12-08)
+
+- [x] Official Threads OAuth (`threads_basic`, `threads_content_publish`): authorize -> short-lived code exchange -> 60-day long-lived token, refresh endpoint wired into the daily/JIT refresh path, multiple accounts per user.
+- [x] Text/links, single image, single video, and 2–20 item mixed carousels through media containers; text 500 UTF-8 bytes, JPEG/PNG ≤8 MiB, MP4/MOV ≤5 min (90 MiB Postify cap), reply control + topic tag.
+- [x] Container ids persisted before processing; bounded status polling; processing timeouts continue through the read-only status refresh; publish id + provider permalink stored; write-ahead flag prevents any duplicate publication after a crash/network failure.
+- [x] Composer Threads panel only when a Threads account is selected; History "View Threads Post" link only from the provider permalink; accurate processing/failed states.
+- [x] Tests (8 Threads + full suite), tsc, lint, webpack build, and desktop+mobile Chromium acceptance (9 checks) against a Threads fixture.
+- [ ] Owner: create/authorize a Threads app and request Advanced Access for `threads_content_publish`; then run one approved live canary (nothing has been sent to Threads).
+- [ ] Verify the first live container/publish shape (JSON bodies, comma-separated `children`) against the real API before enabling for operators.
+
 Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). Detail and file:line refs: `QA/Phase-14-VPS-Migration-and-Recovery-Audit.md`.
 
 ## Launch remediation acceptance (2026-12-04)
@@ -39,7 +49,7 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [ ] Phase 2B follow-up: organization-page publishing once LinkedIn Community Management API is approved
 - [x] Phase 2C code+tests: FB page text/photo, IG container→publish, provider errors, scopes fixed
 - [x] Phase 2D: uncertain-outcome state, token-refresh lock + reconnect on invalid grants, capability matrix
-- [ ] Phase 2D gaps: X media upload, Threads OAuth flow, TikTok/YouTube, Instagram live validation
+- [x] Phase 2D gaps: Threads OAuth flow (2026-12-08). Remaining: X media upload, Instagram live validation.
 - [x] Phase 2E: timezone-correct scheduling, calendar view + range API, guarded retry endpoint, Zernio benchmark
 - [x] Phase 2F.1: per-destination overrides, drafts (create/edit/delete), autosave+recovery, duplicate, mobile drawer navigation
 - [ ] Phase 2F.1 remainder: templates, first-comment scheduling, per-platform media selection, draft deletion
@@ -48,7 +58,7 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [x] Phase 2F.2 inc.2a: drag-and-drop + accessible reschedule, cancel from calendar, paginated day details
 - [x] Phase 2F.2 inc.2b (foundation): DST-safe next-available-slot queue engine + 5 tests
 - [ ] Phase 2F.2 inc.2c: queue schema/API/UI (assign, ordering, pause, reservation), DB-side aggregation, week/day/list views, timezone prefs, CSV bulk import, templates, media selection, first comment
-- [ ] Phase 2F.3: media library (upload progress, metadata, MIME/signature validation, lifecycle), X media, FB/LinkedIn multi-image+video, Threads OAuth, IG Reels verification
+- [ ] Phase 2F.3: media library (upload progress, metadata, MIME/signature validation, lifecycle), X media, FB/LinkedIn multi-image+video, IG Reels verification
 - [ ] Phase 2F.4: TikTok Content Posting API, YouTube resumable upload + channel OAuth (BlogReel synergy)
 - [ ] Phase 2C live validation once Meta App Review grants pages/Instagram permissions
 - [ ] Set `METRICS_TOKEN` (or `METRICS_ALLOW_IPS`) in Coolify before the metrics endpoint is scraped
@@ -68,7 +78,7 @@ Prioritised. Each item = one small OC-Dev task with tests (mock platform APIs). 
 - [ ] X: implement media upload (v2) or reject posts with media; Instagram: poll container status, use `REELS`
 - [ ] Timezone helper `lib/time.ts` (APP_TZ) for compose/queue/history; fix analytics `AT TIME ZONE`
 - [ ] **Phase 2F** — mobile layout (collapsible sidebar, single-column compose < 768 px); Phase 2A.1 could not measure mobile viewports on the VPS (no Chromium system libs, no viewport emulation in the in-app browser)
-- [ ] Threads: separate OAuth flow; Tumblr: fix OAuth1 signing (keep request-token secret)
+- [ ] Tumblr: fix OAuth1 signing (keep request-token secret)
 
 ## P2
 

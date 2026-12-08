@@ -35,6 +35,13 @@ import { normalizeArticle } from '@/lib/wordpress-article'
 import { publishYouTubeVideo } from '@/lib/youtube'
 import { normalizeYouTubeMeta } from '@/lib/youtube-meta'
 import { publishTikTokVideo, TikTokError } from '@/lib/oauth/tiktok'
+import {
+  createThreadsContainer,
+  getThreadsPermalink,
+  publishThreadsContainer,
+  ThreadsError,
+  waitForThreadsContainer,
+} from '@/lib/oauth/threads'
 import { downloadManagedVideo } from '@/lib/media-video-download'
 import { getManagedImageSize, validateManagedImages, validateManagedMedia } from '@/lib/managed-media'
 import { downloadManagedImage } from '@/lib/media-download'
@@ -85,6 +92,8 @@ type PostTarget = {
   tiktokBrandOrganic?: boolean | null
   tiktokAigc?: boolean | null
   tiktokConsent?: boolean | null
+  threadsReplyControl?: string | null
+  threadsTopicTag?: string | null
   instagramShareToFeed?: boolean | null
   instagramCoverUrl?: string | null
   socialAccount: SocialAccount
@@ -183,6 +192,8 @@ export async function publishPost(
             tiktokBrandOrganic: target.tiktokBrandOrganic,
             tiktokAigc: target.tiktokAigc,
             tiktokConsent: target.tiktokConsent,
+            threadsReplyControl: target.threadsReplyControl,
+            threadsTopicTag: target.threadsTopicTag,
             instagramShareToFeed: target.instagramShareToFeed,
             instagramCoverUrl: target.instagramCoverUrl,
             articleTitle: target.articleTitle,
@@ -276,6 +287,12 @@ async function publishToTarget(
     }),
     ...(acc.platform === 'LINKEDIN' && {
       linkedin: { videoTitle: target.linkedinVideoTitle ?? undefined },
+    }),
+    ...(acc.platform === 'THREADS' && {
+      threads: {
+        replyControl: target.threadsReplyControl ?? undefined,
+        topicTag: target.threadsTopicTag ?? undefined,
+      },
     }),
     ...(acc.platform === 'INSTAGRAM' && {
       instagram: {
@@ -675,6 +692,136 @@ async function publishToTarget(
           mediaTypes,
         })),
       }
+
+    case 'THREADS': {
+      const kind = mediaUrls.length === 0 ? 'TEXT' : mediaUrls.length === 1 ? 'SINGLE' : 'CAROUSEL'
+      type State = { kind: string; children?: string[]; containerId?: string; published?: boolean; publishAttempted?: boolean }
+      let state = target.providerUploadState as State | null
+      if (state?.published) {
+        // The container was already published in an earlier attempt; never
+        // publish it again.
+        await prisma.postTarget.updateMany({ where: { id: target.id }, data: { externalStatus: 'failed' } })
+        throw new ThreadsError('Threads already published this container. Verify it on Threads before retrying.', { status: 422, data: {} })
+      }
+      if (state?.publishAttempted) {
+        // A publish request may have reached Threads. The provider offers no
+        // way to prove that it did not, so never send a second one.
+        await prisma.postTarget.updateMany({ where: { id: target.id }, data: { externalStatus: 'failed' } })
+        throw new ThreadsError(
+          '[UNCERTAIN] A Threads publish was already attempted for this container. Verify it on Threads before retrying.',
+          { status: 422, data: {} },
+        )
+      }
+      if (!state || state.kind !== kind) {
+        if (kind === 'TEXT') {
+          const containerId = await createThreadsContainer({
+            userId: acc.externalId, accessToken, kind: 'TEXT', text,
+            replyControl: target.threadsReplyControl ?? undefined,
+            topicTag: target.threadsTopicTag ?? undefined,
+          })
+          state = { kind, containerId }
+        } else if (kind === 'SINGLE') {
+          const isVideo = (mediaTypes?.[0] ?? detectMediaType(mediaUrls[0])) === 'video'
+          const containerId = await createThreadsContainer({
+            userId: acc.externalId, accessToken,
+            kind: isVideo ? 'VIDEO' : 'IMAGE',
+            ...(isVideo ? { videoUrl: mediaUrls[0] } : { imageUrl: mediaUrls[0] }),
+            text,
+            replyControl: target.threadsReplyControl ?? undefined,
+            topicTag: target.threadsTopicTag ?? undefined,
+          })
+          state = { kind, containerId }
+        } else {
+          const children: string[] = []
+          for (const [index, url] of mediaUrls.entries()) {
+            const isVideo = (mediaTypes?.[index] ?? detectMediaType(url)) === 'video'
+            children.push(await createThreadsContainer({
+              userId: acc.externalId, accessToken,
+              kind: isVideo ? 'VIDEO' : 'IMAGE',
+              ...(isVideo ? { videoUrl: url } : { imageUrl: url }),
+              isCarouselItem: true,
+            }))
+          }
+          const containerId = await createThreadsContainer({
+            userId: acc.externalId, accessToken, kind: 'TEXT', children, text,
+            replyControl: target.threadsReplyControl ?? undefined,
+            topicTag: target.threadsTopicTag ?? undefined,
+          })
+          state = { kind, children, containerId }
+        }
+        await prisma.postTarget.updateMany({
+          where: { id: target.id },
+          data: {
+            providerContainerId: state.containerId,
+            providerUploadState: state as unknown as object,
+            externalStatus: 'processing',
+          },
+        })
+      }
+
+      const containerId = String(state.containerId)
+      const status = await waitForThreadsContainer({ accessToken, containerId })
+      if (status.status === 'ERROR' || status.status === 'EXPIRED') {
+        await prisma.postTarget.updateMany({
+          where: { id: target.id },
+          data: { providerContainerId: null, providerUploadState: null as unknown as object, externalStatus: 'failed' },
+        })
+        throw new ThreadsError(
+          `Threads could not process this post${status.errorMessage ? `: ${status.errorMessage.slice(0, 160)}` : '.'} Retry with supported media.`,
+          { status: 422, data: {} },
+        )
+      }
+      if (status.status === 'PUBLISHED') {
+        // The provider already published this container, but this attempt has
+        // no publication id. Never publish it a second time.
+        await prisma.postTarget.updateMany({
+          where: { id: target.id },
+          data: {
+            providerUploadState: { ...state, published: true } as unknown as object,
+            externalStatus: 'failed',
+          },
+        })
+        throw new ThreadsError(
+          '[UNCERTAIN] Threads reports this container as already published. Verify it on Threads before retrying.',
+          { status: 422, data: {} },
+        )
+      }
+      if (status.status !== 'FINISHED') {
+        await prisma.postTarget.updateMany({ where: { id: target.id }, data: { externalStatus: 'processing' } })
+        throw new ThreadsError(
+          'Threads is still processing this post. It will be retried automatically; the container is reused.',
+          { status: 422, data: {} },
+        )
+      }
+
+      // Write-ahead: record that a publish request is about to be sent, so a
+      // crash or network failure can never trigger a duplicate publication.
+      state = { ...state, publishAttempted: true }
+      await prisma.postTarget.updateMany({
+        where: { id: target.id },
+        data: { providerUploadState: state as unknown as object },
+      })
+      let publishedId: string
+      try {
+        publishedId = await dispatch(() => publishThreadsContainer({ userId: acc.externalId, accessToken, containerId }))
+      } catch (error) {
+        if (!(error instanceof UnknownProviderOutcome)) {
+          // A definitive rejection means Threads did not publish. Allow a
+          // later retry against the same container.
+          await prisma.postTarget.updateMany({
+            where: { id: target.id },
+            data: { providerUploadState: { ...state, publishAttempted: false } as unknown as object },
+          })
+        }
+        throw error
+      }
+      await prisma.postTarget.updateMany({
+        where: { id: target.id },
+        data: { providerUploadState: { ...state, published: true } as unknown as object, externalStatus: 'published' },
+      })
+      const permalink = await getThreadsPermalink(accessToken, publishedId).catch(() => null)
+      return { externalId: publishedId, externalStatus: 'published', externalUrl: permalink ?? undefined }
+    }
 
     case 'TIKTOK': {
       const delivery = target.tiktokDelivery === 'direct' ? 'direct' : 'inbox'

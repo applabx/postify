@@ -338,7 +338,8 @@ export default function HistoryPage() {
                                       : target.socialAccount.platform === 'YOUTUBE' ? 'View video'
                                         : target.socialAccount.platform === 'FACEBOOK' && String(externalUrl).includes('/reel/') ? 'View Reel'
                                           : target.socialAccount.platform === 'TIKTOK' ? 'View TikTok'
-                                            : 'View publication'}
+                                            : target.socialAccount.platform === 'THREADS' ? 'View Threads Post'
+                                              : 'View publication'}
                                   </a>
                                 ) : isSuccess && target.externalPostId && (
                                   <div style={{ fontSize: 11, color: '#888899', marginTop: 2 }}>Publication ID {target.externalPostId}</div>
@@ -407,8 +408,12 @@ export default function HistoryPage() {
                                 {isFailed && target.socialAccount.platform === 'LINKEDIN' && target.externalStatus === 'processing' && (
                                   <span style={{ fontSize: 11, color: '#b26a00', background: 'rgba(196,125,0,0.10)', padding: '2px 7px', borderRadius: 4 }}>Processing — auto-retry</span>
                                 )}
+                                {isFailed && target.socialAccount.platform === 'THREADS' && target.externalStatus === 'processing' && (
+                                  <span style={{ fontSize: 11, color: '#b26a00', background: 'rgba(196,125,0,0.10)', padding: '2px 7px', borderRadius: 4 }}>Processing — auto-retry</span>
+                                )}
                                 {isFailed && !(target.socialAccount.platform === 'INSTAGRAM' && target.externalStatus === 'ready') &&
-                                  !(target.socialAccount.platform === 'LINKEDIN' && target.externalStatus === 'processing') && (
+                                  !(target.socialAccount.platform === 'LINKEDIN' && target.externalStatus === 'processing') &&
+                                  !(target.socialAccount.platform === 'THREADS' && target.externalStatus === 'processing') && (
                                   <span style={{ fontSize: 11, color: '#d94040', background: 'rgba(217,64,64,0.08)', padding: '2px 7px', borderRadius: 4 }}>✕ Failed</span>
                                 )}
                                 {target.status === 'PENDING' && <span style={{ fontSize: 11, color: '#777790', background: 'rgba(0,0,0,0.05)', padding: '2px 7px', borderRadius: 4 }}>Pending</span>}

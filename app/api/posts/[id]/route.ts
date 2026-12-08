@@ -13,6 +13,7 @@ import { InstagramMapSchema } from '@/lib/instagram-schema'
 import { FacebookMapSchema } from '@/lib/facebook-schema'
 import { TikTokMapSchema, type TikTokSettingsStored } from '@/lib/tiktok-schema'
 import { LinkedInMapSchema } from '@/lib/linkedin-schema'
+import { ThreadsMapSchema, type ThreadsSettingsInput } from '@/lib/threads-schema'
 import { z } from 'zod'
 import { detectMediaType, effectiveDestinationText } from '@/lib/platforms'
 import { validateServerDestinationContent } from '@/lib/platform-validation'
@@ -118,6 +119,7 @@ const EditPostSchema = z.object({
   facebook: FacebookMapSchema,
   tiktok: TikTokMapSchema,
   linkedin: LinkedInMapSchema,
+  threads: ThreadsMapSchema,
   scheduledAt: z.string().datetime({ offset: true }).nullable().optional(),
   expectedUpdatedAt: z.string().datetime().optional(),
 })
@@ -242,6 +244,15 @@ export async function PATCH(
     if (videoTitle.length > 200) return NextResponse.json({ error: 'LinkedIn video titles are limited to 200 characters.', accountId }, { status: 400 })
     linkedinByAccount.set(accountId, { videoTitle: videoTitle || undefined })
   }
+  const threadsByAccount = new Map<string, ThreadsSettingsInput>()
+  for (const [accountId, input] of Object.entries(body.threads ?? {})) {
+    if (!targetIdSet.has(accountId)) continue
+    const topicTag = String(input.topicTag ?? '').trim()
+    if (topicTag && (topicTag.length > 50 || /[.&]/.test(topicTag))) {
+      return NextResponse.json({ error: 'Threads topic tags are 1–50 characters and cannot contain dots or ampersands.', accountId }, { status: 400 })
+    }
+    threadsByAccount.set(accountId, { replyControl: input.replyControl, topicTag: topicTag || undefined })
+  }
   const youtubeByAccount = new Map<string, YouTubeMeta>()
   for (const [accountId, input] of Object.entries(body.youtube ?? {})) {
     if (!targetIdSet.has(accountId)) continue
@@ -324,6 +335,11 @@ export async function PATCH(
       tiktokSettings,
       linkedinSettings: linkedinByAccount.get(accountId) ??
         (original?.linkedinVideoTitle ? { videoTitle: original.linkedinVideoTitle } : null),
+      threadsSettings: threadsByAccount.get(accountId) ??
+        (original?.threadsReplyControl || original?.threadsTopicTag ? {
+          replyControl: original.threadsReplyControl ?? undefined,
+          topicTag: original.threadsTopicTag ?? undefined,
+        } : null),
       content: article?.content ?? (body.overrides?.[accountId]?.trim() ?? original?.content ?? null),
     }
   })
@@ -333,7 +349,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Select at least one destination before scheduling' }, { status: 400 })
     }
     const mediaSizesBytes = mediaUrls.map(getManagedImageSize)
-    for (const { accountId, account, content, article, video, instagramSettings, facebookSettings, tiktokSettings, linkedinSettings } of targets) {
+    for (const { accountId, account, content, article, video, instagramSettings, facebookSettings, tiktokSettings, linkedinSettings, threadsSettings } of targets) {
       if (!account?.isActive || account.userId !== session.user.id) {
         return NextResponse.json({ error: 'Reconnect or remove the unavailable destination' }, { status: 400 })
       }
@@ -364,6 +380,7 @@ export async function PATCH(
         ...(facebookSettings && { facebook: facebookSettings }),
         ...(tiktokSettings && { tiktok: tiktokSettings }),
         ...(linkedinSettings && { linkedin: linkedinSettings }),
+        ...(threadsSettings && { threads: threadsSettings }),
       })
       if (error) return NextResponse.json({ error, accountId }, { status: 400 })
     }
@@ -395,6 +412,10 @@ export async function PATCH(
           }),
           ...(target.facebookSettings && { facebookFormat: target.facebookSettings.format ?? null }),
           ...(target.linkedinSettings && { linkedinVideoTitle: target.linkedinSettings.videoTitle ?? null }),
+          ...(target.threadsSettings && {
+            threadsReplyControl: target.threadsSettings.replyControl ?? null,
+            threadsTopicTag: target.threadsSettings.topicTag ?? null,
+          }),
           ...(target.tiktokSettings && {
             tiktokDelivery: target.tiktokSettings.delivery ?? null,
             tiktokPrivacy: target.tiktokSettings.privacy ?? null,
@@ -421,9 +442,13 @@ export async function PATCH(
         })),
       })
     }
-    for (const { accountId, original, content, article, video, instagramSettings, facebookSettings, tiktokSettings, linkedinSettings } of targets) {
+    for (const { accountId, original, content, article, video, instagramSettings, facebookSettings, tiktokSettings, linkedinSettings, threadsSettings } of targets) {
       if (!original) continue
       const data: Record<string, unknown> = {}
+      if (threadsByAccount.has(accountId) && threadsSettings) {
+        data.threadsReplyControl = threadsSettings.replyControl ?? null
+        data.threadsTopicTag = threadsSettings.topicTag ?? null
+      }
       if (linkedinByAccount.has(accountId) && linkedinSettings) data.linkedinVideoTitle = linkedinSettings.videoTitle ?? null
       if (tiktokByAccount.has(accountId) && tiktokSettings) {
         Object.assign(data, {

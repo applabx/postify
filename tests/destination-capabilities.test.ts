@@ -25,10 +25,10 @@ test('destination limits apply to the effective override and use shared text for
   assert.match(validateDestinationContent({ ...destination, platform: 'BLUESKY', text: '👩‍🚀'.repeat(300) }) ?? '', /bytes/)
 })
 
-test('unsupported account types and unimplemented publishing are refused', () => {
+test('unsupported account types and unknown platforms are refused', () => {
   assert.match(validateDestinationContent({ ...destination, accountType: 'PAGE' }) ?? '', /requires approval/)
   assert.match(validateDestinationContent({ ...destination, platform: 'FACEBOOK', accountType: 'GROUP' }) ?? '', /Facebook Page/)
-  assert.match(validateDestinationContent({ ...destination, platform: 'THREADS' }) ?? '', /unavailable/)
+  assert.match(validateDestinationContent({ ...destination, platform: 'MASTODON' }) ?? '', /unavailable/)
   assert.match(validateDestinationContent({ ...destination, platform: 'constructor' }) ?? '', /unavailable/)
 })
 
@@ -87,6 +87,22 @@ test('WordPress validates the article fields instead of the social caption', () 
     /categories/,
   )
   assert.match(validateDestinationContent({ ...wp, accountType: 'PAGE', article }) ?? '', /Reconnect this WordPress site/)
+})
+
+test('Threads validates text, media and carousel rules', () => {
+  const threads = { platform: 'THREADS', accountType: 'PERSONAL', text: 'Hello', mediaUrls: [] as string[] }
+  const png = jpeg.replace('.jpg', '.png')
+  assert.equal(validateDestinationContent({ ...threads, text: 'a'.repeat(500) }), null)
+  assert.match(validateDestinationContent({ ...threads, text: 'a'.repeat(501) }) ?? '', /500 characters/)
+  assert.equal(validateDestinationContent({ ...threads, mediaUrls: [jpeg] }), null)
+  assert.equal(validateDestinationContent({ ...threads, mediaUrls: [jpeg, png] }), null)
+  assert.equal(validateDestinationContent({ ...threads, mediaUrls: [jpeg, png, mp4], mediaTypes: ['image', 'image', 'video'], videoDurationSeconds: 30 }), null)
+  assert.match(validateDestinationContent({ ...threads, mediaUrls: [jpeg], threads: { topicTag: 'has.dot' } }) ?? '', /topic tags cannot/)
+  assert.match(validateDestinationContent({ ...threads, mediaUrls: [jpeg], threads: { replyControl: 'friends' as any } }) ?? '', /reply control/)
+  assert.match(validateDestinationContent({ ...threads, mediaUrls: [jpeg.replace('.jpg', '.gif')] }) ?? '', /JPEG or PNG/)
+  assert.match(validateDestinationContent({ ...threads, mediaUrls: [mp4], mediaTypes: ['video'], videoDurationSeconds: 301 }) ?? '', /5 minutes/)
+  assert.equal(validateDestinationContent({ ...threads, mediaUrls: Array.from({ length: 20 }, (_, i) => jpeg.replace('photo.jpg', `p${i}.jpg`)) }), null)
+  assert.match(validateDestinationContent({ ...threads, mediaUrls: Array.from({ length: 21 }, (_, i) => jpeg.replace('photo.jpg', `q${i}.jpg`)) }) ?? '', /up to 20 items/)
 })
 
 test('LinkedIn native video validates MP4, duration and single-video rules', () => {
