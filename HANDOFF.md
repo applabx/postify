@@ -2,6 +2,19 @@
 
 Update at the end of every session (keep it short).
 
+## Operational readiness pass (2026-12-08)
+
+- Production (0cb1c50) verified healthy: db/redis/queue/worker, fingerprint match, latest migration `20261208130000_bluesky_video`.
+- Production env inventory (key names only, via the existing Coolify token): only `LINKEDIN_*` provider credentials are configured. `META_*`, `THREADS_*`, `TWITTER_*`, `PINTEREST_*`, `TUMBLR_*`, `GOOGLE_*`, `TIKTOK_*` and `CLOUDINARY_*` are absent. Bluesky/Telegram/WordPress need no server credentials; accounts are connected with their own passwords/tokens. No account rows were inspected (no production owner session was available).
+- Accounts page now distinguishes `Ready to connect`, `Connected`, `Reconnect required`, `Connection check failed` and `Application configuration required`, disables connect when server credentials are missing, and lists the missing env names (never values). A server-wide media banner appears when Cloudinary is missing.
+- Composer disables media upload with a clear banner when Cloudinary is not configured; text-only publishing still works.
+- Fixed Threads counting: 500 characters, with only emoji charged their UTF-8 byte length. Accented/Vietnamese/CJK text is no longer rejected as if every byte were a character.
+- Instagram Reels now continues automatically after the initial processing timeout: the read-only status refresh reopens exactly one FINISHED container and publishes it. A write-ahead `publishAttempted` flag, plus PUBLISHED/ambiguous handling, prevents a second publish; definitive rejections stop automatic continuation.
+- History shows `Processing — auto-retry` for Instagram/Bluesky (and existing LinkedIn/Threads) failed-processing targets; awaiting/processing states are still not shown as published.
+- `/api/health` now includes a `statusRefresh` receipt (`completedAt`, `checked`, `refreshed`, `commit`) written by the repeatable Bull job, so production execution can be verified without log access.
+- Verified: 250 tests, tsc, lint, webpack build; Bluesky desktop/mobile browser acceptance (9 checks, 836 ms preview / 1.10 s publish), plus a no-Cloudinary readiness UI check (media disabled, config-required cards disabled, connected state). No real provider publication or Cloudinary upload was performed.
+- Blockers: production Cloudinary credentials are missing (real image/video uploads unverified); most provider app credentials are missing; no production owner session was available to inspect connected accounts or run real publications. Owner actions consolidated in the final report.
+
 ## Bluesky native video (2026-12-08)
 
 - Official Bluesky video service only. `com.atproto.server.getSession` gives `emailConfirmed` + the PDS DID document; `com.atproto.server.getServiceAuth` issues short-lived service tokens. Uploads use a token whose audience is the account PDS (`did:web:<pds host>`) and scope `com.atproto.repo.uploadBlob`; limits/status use the video-service audience (`did:web:video.bsky.app`) with `app.bsky.video.getUploadLimits` / `app.bsky.video.getJobStatus`.

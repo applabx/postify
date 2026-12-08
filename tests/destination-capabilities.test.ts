@@ -94,6 +94,14 @@ test('Threads validates text, media and carousel rules', () => {
   const png = jpeg.replace('.jpg', '.png')
   assert.equal(validateDestinationContent({ ...threads, text: 'a'.repeat(500) }), null)
   assert.match(validateDestinationContent({ ...threads, text: 'a'.repeat(501) }) ?? '', /500 characters/)
+  // Multilingual text counts by character, not by UTF-8 byte length.
+  assert.equal(validateDestinationContent({ ...threads, text: 'ế'.repeat(500) }), null)
+  assert.match(validateDestinationContent({ ...threads, text: 'ế'.repeat(501) }) ?? '', /500 characters/)
+  assert.equal(validateDestinationContent({ ...threads, text: '中'.repeat(500) }), null)
+  // Emoji are charged their UTF-8 byte length.
+  assert.equal(validateDestinationContent({ ...threads, text: 'a'.repeat(496) + '😀' }), null)
+  assert.match(validateDestinationContent({ ...threads, text: 'a'.repeat(497) + '😀' }) ?? '', /500 characters/)
+  assert.match(validateDestinationContent({ ...threads, text: '😀'.repeat(126) }) ?? '', /500 characters/)
   assert.equal(validateDestinationContent({ ...threads, mediaUrls: [jpeg] }), null)
   assert.equal(validateDestinationContent({ ...threads, mediaUrls: [jpeg, png] }), null)
   assert.equal(validateDestinationContent({ ...threads, mediaUrls: [jpeg, png, mp4], mediaTypes: ['image', 'image', 'video'], videoDurationSeconds: 30 }), null)

@@ -277,13 +277,25 @@ const blueskySegmenter = new Intl.Segmenter('en', { granularity: 'grapheme' })
 export type XTextParser = (text: string) => { weightedLength: number; valid: boolean }
 
 const utf8 = new TextEncoder()
+const emojiGrapheme = /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20E3\uFE0F]/u
+
+/**
+ * Threads counts 500 characters. Only emoji are charged their UTF-8 byte
+ * length (Meta docs), while accented/CJK characters still cost one character.
+ * Counting every byte would reject perfectly valid Vietnamese or CJK posts.
+ */
+export function countThreadsCharacters(text: string): number {
+  let count = 0
+  for (const { segment } of blueskySegmenter.segment(text)) {
+    count += emojiGrapheme.test(segment) ? utf8.encode(segment).length : 1
+  }
+  return count
+}
 
 export function countDestinationCharacters(platform: string, text: string, parseXText?: XTextParser): number {
   if (platform === 'TWITTER' && parseXText) return parseXText(text).weightedLength
   if (platform === 'BLUESKY') return Array.from(blueskySegmenter.segment(text)).length
-  // Threads docs count emojis as their UTF-8 bytes, so byte length is the
-  // limit that the provider actually enforces.
-  if (platform === 'THREADS') return utf8.encode(text).length
+  if (platform === 'THREADS') return countThreadsCharacters(text)
   return text.length
 }
 
@@ -320,7 +332,7 @@ export function validateDestinationContent(content: DestinationContent, parseXTe
       if (topicTag.length < 1 || topicTag.length > 50) return 'Threads topic tags must be 1–50 characters.'
       if (/[.&]/.test(topicTag)) return 'Threads topic tags cannot contain dots or ampersands.'
     }
-    const characters = countDestinationCharacters('THREADS', text)
+    const characters = countThreadsCharacters(text)
     if (characters > charLimit) {
       return `${name} allows ${charLimit} characters (emoji count as UTF-8 bytes). This post has ${characters}.`
     }

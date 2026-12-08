@@ -20,8 +20,9 @@ import {
  *   replaces the status with the visibility YouTube now reports (or 'failed').
  * - Instagram: a Reels container that outlived the dispatch polling window is
  *   stored on a FAILED target with externalStatus=processing. Refresh reads the
- *   container status; when it is FINISHED the owner can retry and publish the
- *   existing container. Refresh never publishes and never uploads.
+ *   container status; when it is FINISHED it reopens exactly one target and
+ *   publishes the existing container. A publish that may already have reached
+ *   Instagram is never repeated. Refresh never uploads media.
  *
  * Bounded to recently touched targets and a small batch, invoked by the
  * existing Bull worker on a slow repeatable schedule.
@@ -269,12 +270,40 @@ export async function refreshDeliveredStatuses(options: { limit?: number; now?: 
           containerId: target.providerContainerId,
           pageAccessToken: token,
         })
+        const reelState = target.providerUploadState as { kind?: string; publishAttempted?: boolean } | null
+        if (reelState?.publishAttempted) {
+          // A media_publish may already have reached Instagram. Never retry it.
+          if (status === 'FINISHED' || status === 'PUBLISHED') {
+            await prisma.postTarget.updateMany({
+              where: { id: target.id, externalStatus: 'processing' },
+              data: {
+                externalStatus: 'failed',
+                errorMessage: '[UNCERTAIN] A Reel publish was already attempted. Verify it on Instagram before retrying.',
+              },
+            })
+            refreshed++
+          }
+          continue
+        }
         if (status === 'FINISHED') {
+          // Processing finished after the dispatch budget: continue publication
+          // exactly once, reusing the existing container.
+          const reopened = await prisma.postTarget.updateMany({
+            where: { id: target.id, status: 'FAILED', externalStatus: 'processing' },
+            data: { status: 'PENDING', errorMessage: null, publishedAt: null },
+          })
+          if (reopened.count) {
+            await prisma.post.update({ where: { id: target.postId }, data: { status: 'PUBLISHING' } })
+            const { publishPost } = await import('./publisher')
+            await publishPost(target.postId)
+            refreshed++
+          }
+        } else if (status === 'PUBLISHED') {
           await prisma.postTarget.updateMany({
             where: { id: target.id, externalStatus: 'processing' },
             data: {
-              externalStatus: 'ready',
-              errorMessage: 'Instagram finished processing this Reel. Retry this destination to publish it — the existing container is reused.',
+              externalStatus: 'failed',
+              errorMessage: '[UNCERTAIN] Instagram reports this Reel container as already published. Verify it on Instagram before retrying.',
             },
           })
           refreshed++
@@ -283,6 +312,8 @@ export async function refreshDeliveredStatuses(options: { limit?: number; now?: 
             where: { id: target.id, externalStatus: 'processing' },
             data: {
               externalStatus: 'failed',
+              providerContainerId: null,
+              providerUploadState: null as unknown as object,
               errorMessage: status === 'EXPIRED'
                 ? 'Instagram expired the Reel container. Retry to create a new container.'
                 : 'Instagram could not process this Reel. Retry with a supported video.',

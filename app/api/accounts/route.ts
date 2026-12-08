@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { mediaConfiguration, platformConfiguration } from '@/lib/platform-config'
 
 // GET /api/accounts — list all connected social accounts for the user
 export async function GET(req: NextRequest) {
@@ -41,5 +42,11 @@ export async function GET(req: NextRequest) {
   }))
   const grouped: Record<string, typeof accounts> = {}
   for (const account of accounts) (grouped[account.platform] ??= []).push(account)
-  return NextResponse.json({ accounts, grouped })
+  return NextResponse.json({
+    accounts,
+    grouped,
+    // Presence only: no credential values are ever returned.
+    platforms: platformConfiguration(),
+    media: mediaConfiguration(),
+  })
 }

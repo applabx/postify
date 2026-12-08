@@ -40,6 +40,18 @@ export async function GET() {
       commit: typeof receipt.commit === 'string' && /^[a-f0-9]{40}$/.test(receipt.commit) ? receipt.commit : null,
     }
   })
+  const statusRefresh = await safe(async () => {
+    const q = getPublishQueue()
+    const value = await q.client.get(q.toKey('status-refresh:last'))
+    if (!value) return null
+    const receipt = JSON.parse(value) as { completedAt?: string; checked?: number; refreshed?: number; commit?: string | null }
+    return {
+      completedAt: typeof receipt.completedAt === 'string' && Number.isFinite(Date.parse(receipt.completedAt)) ? receipt.completedAt : null,
+      checked: Number.isInteger(receipt.checked) ? receipt.checked : null,
+      refreshed: Number.isInteger(receipt.refreshed) ? receipt.refreshed : null,
+      commit: typeof receipt.commit === 'string' && /^[a-f0-9]{40}$/.test(receipt.commit) ? receipt.commit : null,
+    }
+  })
   const migration = await safe(() => prisma.$queryRaw<Array<{ name: string }>>`
     SELECT migration_name AS name FROM "_prisma_migrations"
     WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
@@ -124,6 +136,7 @@ export async function GET() {
           : 'degraded',
     },
     scheduleRecovery: recovery.value ?? null,
+    statusRefresh: statusRefresh.value ?? null,
     latestMigration: migration.value?.[0]?.name ?? null,
     providerApiVersions: { linkedIn: linkedInVersion, meta: /^v[0-9]+\.[0-9]+$/.test(META_GRAPH_VERSION) ? META_GRAPH_VERSION : null },
     workers: workers.ok ? workers.value : [],

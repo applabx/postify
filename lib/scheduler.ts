@@ -109,13 +109,30 @@ export function registerPublishProcessor(queue: Bull.Queue): void {
 
 export const STATUS_REFRESH_JOB = 'status-refresh'
 
-/** Slow repeatable status refresh for processing YouTube videos and Instagram
- * Reels containers. Read-only: it never uploads or publishes. */
+/** Slow repeatable status refresh for delivered-but-not-final assets.
+ * It never uploads media. It may continue a target exactly once when the
+ * provider asset is conclusively ready and no publish was attempted. */
 export async function registerStatusRefreshSchedule(queue: Bull.Queue): Promise<void> {
   queue.process(STATUS_REFRESH_JOB, async () => {
     const { refreshDeliveredStatuses } = await import('@/lib/status-refresh')
     const result = await refreshDeliveredStatuses()
-    return { ...result, refreshedAt: new Date().toISOString() }
+    const refreshedAt = new Date().toISOString()
+    // Durable receipt so /api/health can prove the background job runs.
+    try {
+      await queue.client.set(
+        queue.toKey('status-refresh:last'),
+        JSON.stringify({
+          completedAt: refreshedAt,
+          checked: result.checked,
+          refreshed: result.refreshed,
+          commit: process.env.SOURCE_COMMIT || null,
+        }),
+        'EX', 7 * 24 * 3600,
+      )
+    } catch {
+      // Observability must never fail the refresh itself.
+    }
+    return { ...result, refreshedAt }
   })
   try {
     await queue.add(
