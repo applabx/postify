@@ -339,7 +339,8 @@ export default function HistoryPage() {
                                         : target.socialAccount.platform === 'FACEBOOK' && String(externalUrl).includes('/reel/') ? 'View Reel'
                                           : target.socialAccount.platform === 'TIKTOK' ? 'View TikTok'
                                             : target.socialAccount.platform === 'THREADS' ? 'View Threads Post'
-                                              : 'View publication'}
+                                              : target.socialAccount.platform === 'BLUESKY' ? 'View Bluesky Post'
+                                                : 'View publication'}
                                   </a>
                                 ) : isSuccess && target.externalPostId && (
                                   <div style={{ fontSize: 11, color: '#888899', marginTop: 2 }}>Publication ID {target.externalPostId}</div>

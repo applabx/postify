@@ -71,10 +71,11 @@ export async function postTweet(params: {
 // BLUESKY (AT Protocol — no OAuth needed, uses app passwords)
 // ─────────────────────────────────────────────────────────────────────────────
 
-const BLUESKY_API = 'https://bsky.social/xrpc'
+/** Fixture seam for local acceptance runs; production uses bsky.social. */
+const blueskyApi = () => `${(process.env.BLUESKY_API_ORIGIN || 'https://bsky.social').replace(/\/+$/, '')}/xrpc`
 
 export async function authenticateBluesky(handle: string, appPassword: string) {
-  const res = await http.post(`${BLUESKY_API}/com.atproto.server.createSession`, {
+  const res = await http.post(`${blueskyApi()}/com.atproto.server.createSession`, {
     identifier: handle,
     password: appPassword,
   })
@@ -89,7 +90,7 @@ export async function authenticateBluesky(handle: string, appPassword: string) {
 
 export async function refreshBlueskySession(refreshJwt: string) {
   const res = await http.post(
-    `${BLUESKY_API}/com.atproto.server.refreshSession`,
+    `${blueskyApi()}/com.atproto.server.refreshSession`,
     null,
     { headers: { Authorization: `Bearer ${refreshJwt}` } }
   )
@@ -104,6 +105,7 @@ export async function postToBluesky(params: {
   accessJwt: string
   text: string
   imageBlobs?: Array<{ blob: any; alt: string }>
+  video?: { blob: unknown; alt?: string; aspectRatio?: { width: number; height: number } }
 }): Promise<string> {
   const record: any = {
     $type: 'app.bsky.feed.post',
@@ -112,7 +114,14 @@ export async function postToBluesky(params: {
     langs: ['en'],
   }
 
-  if (params.imageBlobs?.length) {
+  if (params.video) {
+    record.embed = {
+      $type: 'app.bsky.embed.video',
+      video: params.video.blob,
+      ...(params.video.alt ? { alt: params.video.alt } : {}),
+      ...(params.video.aspectRatio ? { aspectRatio: params.video.aspectRatio } : {}),
+    }
+  } else if (params.imageBlobs?.length) {
     record.embed = {
       $type: 'app.bsky.embed.images',
       images: params.imageBlobs.map(img => ({
@@ -123,7 +132,7 @@ export async function postToBluesky(params: {
   }
 
   const res = await http.post(
-    `${BLUESKY_API}/com.atproto.repo.createRecord`,
+    `${blueskyApi()}/com.atproto.repo.createRecord`,
     {
       repo: params.did,
       collection: 'app.bsky.feed.post',
@@ -140,7 +149,7 @@ export async function uploadBlueskyBlob(params: {
   imageBuffer: Buffer
   mimeType: string
 }) {
-  const res = await http.post(`${BLUESKY_API}/com.atproto.repo.uploadBlob`, params.imageBuffer, {
+  const res = await http.post(`${blueskyApi()}/com.atproto.repo.uploadBlob`, params.imageBuffer, {
     headers: {
       Authorization: `Bearer ${params.accessJwt}`,
       'Content-Type': params.mimeType,

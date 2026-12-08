@@ -5,6 +5,7 @@ import { inspectWordPressSite, splitBasicCredential } from './oauth/wordpress'
 import { listYouTubeChannels } from './youtube'
 import { getTikTokUser } from './oauth/tiktok'
 import { getThreadsProfile } from './oauth/threads'
+import { blueskyApiOrigin, getBlueskyVideoLimits } from './oauth/bluesky'
 
 /**
  * Non-destructive connection diagnostics.
@@ -41,6 +42,8 @@ export interface HealthResult {
   tokenExpired: boolean
   identity: ProbeState
   identityDetail: string | null
+  /** Sanitized, Bluesky-specific video eligibility detail (null for other platforms). */
+  videoDetail: string | null
   apiVersion: string | null
   publishingCapability: 'implemented' | 'unsupported'
   reconnectRequired: boolean
@@ -73,6 +76,7 @@ export function baseHealth(account: AccountLike, now = Date.now()): HealthResult
     tokenExpired: expired,
     identity: 'unsupported',
     identityDetail: null,
+    videoDetail: null,
     apiVersion: null,
     publishingCapability: [
       'LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'TWITTER', 'BLUESKY', 'PINTEREST', 'TUMBLR', 'TELEGRAM', 'WORDPRESS', 'YOUTUBE', 'TIKTOK', 'THREADS',
@@ -109,8 +113,40 @@ export async function probeIdentity(account: AccountLike): Promise<HealthResult>
         }
       }
       case 'BLUESKY': {
-        const res = await http.get('https://bsky.social/xrpc/com.atproto.server.getSession', { headers, timeout })
-        return { ...result, identity: 'confirmed', identityDetail: String(res.data?.handle ?? '') }
+        const res = await http.get(`${blueskyApiOrigin()}/xrpc/com.atproto.server.getSession`, { headers, timeout })
+        const emailConfirmed = typeof res.data?.emailConfirmed === 'boolean' ? res.data.emailConfirmed : undefined
+        let videoDetail: string | null = null
+        if (emailConfirmed === false) {
+          videoDetail = 'Video: blocked — verify the account email in Bluesky settings.'
+        } else {
+          try {
+            const limits = await getBlueskyVideoLimits(token)
+            if (!limits.canUpload) {
+              videoDetail = `Video: blocked — ${limits.message || limits.error || 'this account cannot upload video right now.'}`
+            } else {
+              const videos = typeof limits.remainingDailyVideos === 'number' ? `${limits.remainingDailyVideos} videos` : null
+              const bytes = typeof limits.remainingDailyBytes === 'number' ? `${(limits.remainingDailyBytes / 1_000_000_000).toFixed(1)} GB` : null
+              videoDetail = `Video: eligible${videos || bytes ? ` · ${[videos, bytes].filter(Boolean).join(' / ')} left today` : ''}`
+            }
+          } catch (error) {
+            const code = (error as { code?: string })?.code
+            if (code === 'reauth') {
+              return {
+                ...result,
+                identity: 'failed',
+                error: error instanceof Error ? error.message : 'Bluesky video check failed',
+                reconnectRequired: true,
+              }
+            }
+            videoDetail = `Video: eligibility check failed — ${error instanceof Error ? error.message : 'provider error'}`
+          }
+        }
+        return {
+          ...result,
+          identity: 'confirmed',
+          identityDetail: String(res.data?.handle ?? ''),
+          videoDetail,
+        }
       }
       case 'FACEBOOK':
       case 'INSTAGRAM': {

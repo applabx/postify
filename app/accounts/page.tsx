@@ -48,7 +48,7 @@ function AccountsContent() {
   // Connection health diagnostics (owner-scoped, sanitized, non-destructive)
   const [health, setHealth] = useState<Record<string, {
     identity: string; error: string | null; reconnectRequired: boolean; tokenExpired: boolean;
-    apiVersion: string | null; publishingCapability: string; checkedAt: string; accountType: string;
+    apiVersion: string | null; videoDetail?: string | null; publishingCapability: string; checkedAt: string; accountType: string;
   }>>({})
   const [healthBusy, setHealthBusy] = useState(false)
   const [healthAt, setHealthAt] = useState<string | null>(null)
@@ -205,6 +205,7 @@ function AccountsContent() {
                       <span style={{ fontWeight: 600, color: '#2a2a3e' }}>{a.name}</span>
                       <span style={{ color }}>{label}</span>
                       {h.error && <span style={{ color: '#8888a0' }}>· {h.error}</span>}
+                      {h.videoDetail && <span style={{ color: '#8888a0' }}>· {h.videoDetail}</span>}
                     </div>
                   )
                 })}

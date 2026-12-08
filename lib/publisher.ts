@@ -42,6 +42,18 @@ import {
   ThreadsError,
   waitForThreadsContainer,
 } from '@/lib/oauth/threads'
+import {
+  blueskyAspectRatio,
+  BlueskyVideoError,
+  blueskyJobBlob,
+  blueskyJobFailed,
+  blueskyJobFailureMessage,
+  blueskyPostUrl,
+  getBlueskySession,
+  getBlueskyVideoLimits,
+  uploadBlueskyVideo,
+  waitForBlueskyVideo,
+} from '@/lib/oauth/bluesky'
 import { downloadManagedVideo } from '@/lib/media-video-download'
 import { getManagedImageSize, validateManagedImages, validateManagedMedia } from '@/lib/managed-media'
 import { downloadManagedImage } from '@/lib/media-download'
@@ -94,6 +106,9 @@ type PostTarget = {
   tiktokConsent?: boolean | null
   threadsReplyControl?: string | null
   threadsTopicTag?: string | null
+  blueskyVideoAlt?: string | null
+  blueskyVideoWidth?: number | null
+  blueskyVideoHeight?: number | null
   instagramShareToFeed?: boolean | null
   instagramCoverUrl?: string | null
   socialAccount: SocialAccount
@@ -194,6 +209,9 @@ export async function publishPost(
             tiktokConsent: target.tiktokConsent,
             threadsReplyControl: target.threadsReplyControl,
             threadsTopicTag: target.threadsTopicTag,
+            blueskyVideoAlt: target.blueskyVideoAlt,
+            blueskyVideoWidth: target.blueskyVideoWidth,
+            blueskyVideoHeight: target.blueskyVideoHeight,
             instagramShareToFeed: target.instagramShareToFeed,
             instagramCoverUrl: target.instagramCoverUrl,
             articleTitle: target.articleTitle,
@@ -292,6 +310,13 @@ async function publishToTarget(
       threads: {
         replyControl: target.threadsReplyControl ?? undefined,
         topicTag: target.threadsTopicTag ?? undefined,
+      },
+    }),
+    ...(acc.platform === 'BLUESKY' && {
+      bluesky: {
+        videoAlt: target.blueskyVideoAlt ?? undefined,
+        width: target.blueskyVideoWidth ?? undefined,
+        height: target.blueskyVideoHeight ?? undefined,
       },
     }),
     ...(acc.platform === 'INSTAGRAM' && {
@@ -632,29 +657,189 @@ async function publishToTarget(
       return { externalId: await dispatch(() => postTweet({ accessToken, text })) }
 
     case 'BLUESKY': {
-      let imageBlobs: Array<{ blob: any; alt: string }> | undefined
-      if (mediaUrls.length > 0) {
-        imageBlobs = await Promise.all(
-          mediaUrls.map(async (url) => {
-            const { buffer, mimeType } = await downloadManagedImage(
-              url, mediaScope, PLATFORMS.BLUESKY.mediaSupport.maxImageSizeBytes,
-            )
-            const blob = await uploadBlueskyBlob({
-              accessJwt: accessToken,
-              imageBuffer: buffer,
-              mimeType,
+      const videoIndex = mediaUrls.findIndex((url, index) =>
+        (mediaTypes?.[index] ?? detectMediaType(url)) === 'video')
+      if (videoIndex < 0) {
+        let imageBlobs: Array<{ blob: any; alt: string }> | undefined
+        if (mediaUrls.length > 0) {
+          imageBlobs = await Promise.all(
+            mediaUrls.map(async (url) => {
+              const { buffer, mimeType } = await downloadManagedImage(
+                url, mediaScope, PLATFORMS.BLUESKY.mediaSupport.maxImageSizeBytes,
+              )
+              const blob = await uploadBlueskyBlob({
+                accessJwt: accessToken,
+                imageBuffer: buffer,
+                mimeType,
+              })
+              return { blob, alt: '' }
             })
-            return { blob, alt: '' }
-          })
-        )
+          )
+        }
+        return {
+          externalId: await dispatch(() => postToBluesky({
+            did: acc.externalId,
+            accessJwt: accessToken,
+            text,
+            imageBlobs,
+          })),
+        }
       }
-      return {
-        externalId: await dispatch(() => postToBluesky({
-          did: acc.externalId,
-          accessJwt: accessToken,
-          text,
-          imageBlobs,
-        })),
+
+      type VideoState = {
+        kind: 'video'
+        jobId: string
+        blob?: unknown
+        state?: string
+        publishAttempted?: boolean
+        published?: boolean
+      }
+      let state = target.providerUploadState as VideoState | null
+      if (state?.published) {
+        await prisma.postTarget.updateMany({ where: { id: target.id }, data: { externalStatus: 'failed' } })
+        throw new BlueskyVideoError('processing', '[UNCERTAIN] Bluesky already published this video. Verify it on Bluesky before retrying.')
+      }
+      if (state?.publishAttempted) {
+        await prisma.postTarget.updateMany({ where: { id: target.id }, data: { externalStatus: 'failed' } })
+        throw new BlueskyVideoError('processing', '[UNCERTAIN] A Bluesky publish was already attempted for this video. Verify it on Bluesky before retrying.')
+      }
+
+      try {
+        if (!state || state.kind !== 'video') {
+          // Eligibility and limits come first, so a blocked account never
+          // downloads the whole video for nothing.
+          const session = await getBlueskySession(accessToken)
+          if (session.did !== acc.externalId) {
+            throw new BlueskyVideoError('reauth', 'Bluesky account identity changed — reconnect the account.')
+          }
+          if (session.emailConfirmed === false) {
+            throw new BlueskyVideoError('email_unverified', 'Bluesky requires a verified email before accepting video uploads. Verify the email on your Bluesky account, then try again.')
+          }
+          const limits = await getBlueskyVideoLimits(accessToken)
+          if (!limits.canUpload) {
+            throw new BlueskyVideoError(
+              'upload_limit',
+              limits.message || 'Bluesky has temporarily disabled video uploads for this account.',
+            )
+          }
+          if (typeof limits.remainingDailyVideos === 'number' && limits.remainingDailyVideos <= 0) {
+            throw new BlueskyVideoError('upload_limit', 'This Bluesky account reached its daily video upload limit. Try again later.')
+          }
+          const { buffer, mimeType } = await downloadManagedVideo(
+            mediaUrls[videoIndex], mediaScope, 90 * 1024 * 1024,
+          )
+          if (mimeType !== 'video/mp4') {
+            throw new BlueskyVideoError('invalid', 'Bluesky native video uploads require an MP4 file.')
+          }
+          if (typeof limits.remainingDailyBytes === 'number' && limits.remainingDailyBytes < buffer.length) {
+            throw new BlueskyVideoError('upload_limit', 'This Bluesky account does not have enough daily video upload bytes left for this file. Try again later.')
+          }
+          const job = await uploadBlueskyVideo({
+            accessJwt: accessToken,
+            session,
+            buffer,
+            filename: `postify-${target.id}.mp4`,
+          })
+          state = { kind: 'video', jobId: job.jobId, blob: job.blob, state: job.state }
+          await prisma.postTarget.updateMany({
+            where: { id: target.id },
+            data: {
+              providerContainerId: job.jobId,
+              providerUploadState: state as unknown as object,
+              externalStatus: 'processing',
+            },
+          })
+          if (blueskyJobFailed(job)) {
+            await prisma.postTarget.updateMany({
+              where: { id: target.id },
+              data: {
+                providerContainerId: null,
+                providerUploadState: null as unknown as object,
+                externalStatus: 'failed',
+              },
+            })
+            throw new BlueskyVideoError('processing', blueskyJobFailureMessage(job))
+          }
+        }
+
+        if (!state) throw new BlueskyVideoError('unknown', 'Bluesky returned no video processing state.')
+        if (!state.blob) {
+          const job = await waitForBlueskyVideo({ accessJwt: accessToken, jobId: state.jobId })
+          if (blueskyJobFailed(job)) {
+            await prisma.postTarget.updateMany({
+              where: { id: target.id },
+              data: {
+                providerContainerId: null,
+                providerUploadState: null as unknown as object,
+                externalStatus: 'failed',
+              },
+            })
+            throw new BlueskyVideoError('processing', blueskyJobFailureMessage(job))
+          }
+          const blob = blueskyJobBlob(job)
+          if (!blob) {
+            await prisma.postTarget.updateMany({
+              where: { id: target.id },
+              data: { externalStatus: 'processing' },
+            })
+            throw new BlueskyVideoError(
+              'processing',
+              'Bluesky is still processing this video. It will continue automatically once the video is ready.',
+            )
+          }
+          state = { ...state, blob, state: job.state }
+          await prisma.postTarget.updateMany({
+            where: { id: target.id },
+            data: { providerUploadState: state as unknown as object },
+          })
+        }
+
+        // Write-ahead: a createRecord that may have reached Bluesky must never
+        // be sent twice.
+        state = { ...state, publishAttempted: true }
+        const videoBlob = state.blob
+        await prisma.postTarget.updateMany({
+          where: { id: target.id },
+          data: { providerUploadState: state as unknown as object },
+        })
+        let uri: string
+        try {
+          uri = await dispatch(() => postToBluesky({
+            did: acc.externalId,
+            accessJwt: accessToken,
+            text,
+            video: {
+              blob: videoBlob,
+              alt: target.blueskyVideoAlt?.trim() || undefined,
+              aspectRatio: blueskyAspectRatio(target.blueskyVideoWidth, target.blueskyVideoHeight),
+            },
+          }))
+        } catch (error) {
+          if (!(error instanceof UnknownProviderOutcome)) {
+            await prisma.postTarget.updateMany({
+              where: { id: target.id },
+              data: { providerUploadState: { ...state, publishAttempted: false } as unknown as object },
+            })
+          }
+          throw error
+        }
+        await prisma.postTarget.updateMany({
+          where: { id: target.id },
+          data: {
+            providerUploadState: { ...state, published: true } as unknown as object,
+            externalStatus: 'published',
+          },
+        })
+        return {
+          externalId: uri,
+          externalStatus: 'published',
+          externalUrl: blueskyPostUrl(uri, acc.handle) ?? undefined,
+        }
+      } catch (error) {
+        if (error instanceof BlueskyVideoError && error.code === 'reauth') {
+          throw new ReauthRequiredError(error.message)
+        }
+        throw error
       }
     }
 

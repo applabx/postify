@@ -19,6 +19,7 @@ import { FacebookMapSchema } from '@/lib/facebook-schema'
 import { TikTokMapSchema, type TikTokSettingsStored } from '@/lib/tiktok-schema'
 import { LinkedInMapSchema } from '@/lib/linkedin-schema'
 import { ThreadsMapSchema, type ThreadsSettingsInput } from '@/lib/threads-schema'
+import { BlueskyMapSchema, type BlueskySettingsInput } from '@/lib/bluesky-schema'
 
 const POST_STATUSES = ['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED', 'CANCELLED'] as const
 
@@ -43,6 +44,8 @@ const CreatePostSchema = z.object({
   linkedin: LinkedInMapSchema,
   // Threads publication settings per destination account.
   threads: ThreadsMapSchema,
+  // Bluesky native-video metadata per destination account.
+  bluesky: BlueskyMapSchema,
   // Drafts are stored but never published or scheduled.
   isDraft: z.boolean().optional(),
   // Durable owner-scoped idempotency key: repeated submits of the same click
@@ -90,7 +93,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: formatValidationError(details), details }, { status: 400 })
   }
 
-  const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, articles, youtube, instagram, facebook, tiktok, linkedin, threads, isDraft, submissionKey } = parsed.data
+  const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, articles, youtube, instagram, facebook, tiktok, linkedin, threads, bluesky, isDraft, submissionKey } = parsed.data
 
   if ((!isDraft && targetAccountIds.length === 0) || new Set(targetAccountIds).size !== targetAccountIds.length) {
     return NextResponse.json({ error: 'Select valid, distinct destinations.' }, { status: 400 })
@@ -185,6 +188,21 @@ export async function POST(req: NextRequest) {
     })
   }
 
+  const blueskyByAccount = new Map<string, BlueskySettingsInput>()
+  for (const accountId of targetAccountIds) {
+    const input = bluesky?.[accountId]
+    if (!input) continue
+    const videoAlt = String(input.videoAlt ?? '').trim()
+    if (videoAlt.length > 2000) {
+      return NextResponse.json({ error: 'Bluesky video alt text is limited to 2,000 characters.', accountId }, { status: 400 })
+    }
+    blueskyByAccount.set(accountId, {
+      videoAlt: videoAlt || undefined,
+      width: input.width,
+      height: input.height,
+    })
+  }
+
   const submission = {
     userId: session.user.id,
     submissionKey,
@@ -207,6 +225,7 @@ export async function POST(req: NextRequest) {
         ...(tiktokByAccount.has(accountId) ? { tiktok: tiktokByAccount.get(accountId) } : {}),
         ...(linkedinByAccount.has(accountId) ? { linkedin: linkedinByAccount.get(accountId) } : {}),
         ...(threadsByAccount.has(accountId) ? { threads: threadsByAccount.get(accountId) } : {}),
+        ...(blueskyByAccount.has(accountId) ? { bluesky: blueskyByAccount.get(accountId) } : {}),
       }
     }),
   }
@@ -266,6 +285,7 @@ export async function POST(req: NextRequest) {
       const tiktokSettings = tiktokByAccount.get(account.id)
       const linkedinSettings = linkedinByAccount.get(account.id)
       const threadsSettings = threadsByAccount.get(account.id)
+      const blueskySettings = blueskyByAccount.get(account.id)
       if (account.platform === 'YOUTUBE') {
         if (!video) return NextResponse.json({ error: 'Add a title and metadata for this YouTube channel.', accountId: account.id }, { status: 400 })
         if (video.thumbnailUrl) {
@@ -296,6 +316,7 @@ export async function POST(req: NextRequest) {
         ...(tiktokSettings && { tiktok: tiktokSettings }),
         ...(linkedinSettings && { linkedin: linkedinSettings }),
         ...(threadsSettings && { threads: threadsSettings }),
+        ...(blueskySettings && { bluesky: blueskySettings }),
       })
       if (error) return NextResponse.json({ error, accountId: account.id }, { status: 400 })
     }

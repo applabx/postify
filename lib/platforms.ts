@@ -105,10 +105,19 @@ export const PLATFORMS = {
     icon: '☁',
     color: '#0085ff',
     charLimit: 300,
-    supportsMultiAccount: false,
+    supportsMultiAccount: true,
     accountTypes: ['PERSONAL'],
-    mediaSupport: { image: true, video: false, maxImages: 4, imageFormats: ['jpeg', 'png', 'webp'], maxImageSizeBytes: 1_000_000 },
-    docsUrl: 'https://docs.bsky.app/docs/api/com-atproto-repo-create-record',
+    mediaSupport: {
+      image: true,
+      video: true,
+      maxImages: 4,
+      imageFormats: ['jpeg', 'png', 'webp'],
+      maxImageSizeBytes: 1_000_000,
+      videoFormats: ['mp4'],
+      maxVideoSizeBytes: 90 * 1024 * 1024,
+    },
+    note: 'Native video uses the official Bluesky video service: MP4, up to 10 minutes (Postify caps uploads at 90 MiB), one video per post, no images in a video post. Bluesky-hosted accounts need a verified email and the account has daily video limits.',
+    docsUrl: 'https://bsky.network/docs/about-bluesky-content/video',
   },
   PINTEREST: {
     id: 'PINTEREST',
@@ -237,6 +246,8 @@ export interface DestinationContent {
   linkedin?: { videoTitle?: string }
   /** Threads publication settings for this destination. */
   threads?: { replyControl?: string; topicTag?: string }
+  /** Bluesky native-video metadata for this destination. */
+  bluesky?: { videoAlt?: string; width?: number; height?: number }
   /** Client-side video facts (browser metadata) used to validate Reels. */
   videoDurationSeconds?: number
   videoWidth?: number
@@ -280,7 +291,7 @@ export function countDestinationCharacters(platform: string, text: string, parse
 export function validateDestinationContent(content: DestinationContent, parseXText?: XTextParser): string | null {
   const {
     platform, accountType, text, mediaUrls, mediaTypes, mediaSizesBytes, article, youtube,
-    instagram, facebook, tiktok, linkedin, threads, videoDurationSeconds, videoWidth, videoHeight,
+    instagram, facebook, tiktok, linkedin, threads, bluesky, videoDurationSeconds, videoWidth, videoHeight,
   } = content
   if (!Object.hasOwn(PLATFORMS, platform)) return 'Publishing to this platform is unavailable.'
   const capability = PLATFORMS[platform as PlatformId]
@@ -339,6 +350,30 @@ export function validateDestinationContent(content: DestinationContent, parseXTe
     if (mediaUrls.length === 1) return null
     if (mediaUrls.length > 20) return 'Threads carousels support up to 20 items.'
     return null
+  }
+
+  // Bluesky: one native MP4 video (no images), or the existing text/image post.
+  if (platform === 'BLUESKY') {
+    const kinds = mediaUrls.map((url, index) => mediaTypes?.[index] ?? detectMediaType(url))
+    if (kinds.includes('video')) {
+      const characters = countDestinationCharacters('BLUESKY', text)
+      if (characters > charLimit) return `${name} allows ${charLimit} characters. This post has ${characters}.`
+      if (new TextEncoder().encode(text).byteLength > 3000) return 'Bluesky allows up to 3,000 bytes of text.'
+      if (mediaUrls.length !== 1 || kinds[0] !== 'video') {
+        return 'Bluesky accepts one video with no images. Remove the extra attachments.'
+      }
+      const format = mediaFormat(mediaUrls[0])
+      if (format !== 'mp4') return 'Bluesky native video uploads require an MP4 file.'
+      const bytes = mediaSizesBytes?.[0]
+      if (bytes !== undefined && bytes > 90 * 1024 * 1024) return 'Bluesky uploads are limited to 90 MiB through Postify.'
+      if (typeof videoDurationSeconds === 'number' && (videoDurationSeconds <= 0 || videoDurationSeconds > 600)) {
+        return 'Bluesky videos must be longer than 0 seconds and at most 10 minutes.'
+      }
+      if (typeof videoWidth === 'number' && videoWidth <= 0) return 'Bluesky needs valid video dimensions.'
+      if (typeof videoHeight === 'number' && videoHeight <= 0) return 'Bluesky needs valid video dimensions.'
+      if (String(bluesky?.videoAlt ?? '').length > 2000) return 'Bluesky video alt text is limited to 2,000 characters.'
+      return null
+    }
   }
 
   // LinkedIn: native video (Videos API) or images on a personal profile.

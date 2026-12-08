@@ -105,6 +105,28 @@ test('Threads validates text, media and carousel rules', () => {
   assert.match(validateDestinationContent({ ...threads, mediaUrls: Array.from({ length: 21 }, (_, i) => jpeg.replace('photo.jpg', `q${i}.jpg`)) }) ?? '', /up to 20 items/)
 })
 
+test('Bluesky native video enforces MP4, one video, 10 minutes and alt text', () => {
+  const video = {
+    platform: 'BLUESKY', accountType: 'PERSONAL', text: 'Video', mediaUrls: [mp4],
+    mediaTypes: ['video'] as const, mediaSizesBytes: [10_000_000],
+    videoDurationSeconds: 30, videoWidth: 1080, videoHeight: 1920,
+  }
+  assert.equal(validateDestinationContent({ ...video, bluesky: { videoAlt: 'A clip' } }), null)
+  assert.equal(validateDestinationContent({ ...video, text: 'a'.repeat(300) }), null)
+  assert.match(validateDestinationContent({ ...video, text: 'a'.repeat(301) }) ?? '', /300 characters/)
+  assert.match(validateDestinationContent({ ...video, mediaUrls: [mp4.replace('.mp4', '.mov')] }) ?? '', /MP4/)
+  assert.match(validateDestinationContent({ ...video, mediaUrls: [jpeg, mp4], mediaTypes: ['image', 'video'] }) ?? '', /one video with no images/)
+  assert.match(validateDestinationContent({ ...video, videoDurationSeconds: 601 }) ?? '', /10 minutes/)
+  assert.match(validateDestinationContent({ ...video, bluesky: { videoAlt: 'a'.repeat(2001) } }) ?? '', /2,000 characters/)
+  assert.match(validateDestinationContent({ ...video, mediaSizesBytes: [91 * 1024 * 1024] }) ?? '', /90 MiB/)
+  assert.equal(validateDestinationContent({ platform: 'BLUESKY', accountType: 'PERSONAL', text: 'Ready', mediaUrls: [jpeg], mediaTypes: ['image'] }), null)
+  assert.match(validateDestinationContent({
+    platform: 'BLUESKY', accountType: 'PERSONAL', text: 'Album',
+    mediaUrls: Array.from({ length: 5 }, (_, i) => jpeg.replace('photo.jpg', `p${i}.jpg`)),
+    mediaTypes: ['image', 'image', 'image', 'image', 'image'],
+  }) ?? '', /up to 4 images/)
+})
+
 test('one video validates for Threads and the other video destinations', () => {
   const reel = 'https://res.cloudinary.com/test/video/upload/v1/postify/owner/reel.mp4'
   const video = {
@@ -116,6 +138,7 @@ test('one video validates for Threads and the other video destinations', () => {
     privacy: 'public' as const, madeForKids: false, syntheticMedia: false,
   }
   assert.equal(validateDestinationContent({ ...video, platform: 'THREADS', accountType: 'PERSONAL' }), null)
+  assert.equal(validateDestinationContent({ ...video, platform: 'BLUESKY', accountType: 'PERSONAL', bluesky: { videoAlt: 'Clip' } }), null)
   assert.equal(validateDestinationContent({ ...video, platform: 'LINKEDIN', accountType: 'PERSONAL' }), null)
   assert.equal(validateDestinationContent({ ...video, platform: 'FACEBOOK', accountType: 'PAGE', facebook: { format: 'reel' } }), null)
   assert.equal(validateDestinationContent({ ...video, platform: 'INSTAGRAM', accountType: 'PERSONAL', instagram: { shareToFeed: true } }), null)

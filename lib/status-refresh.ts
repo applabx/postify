@@ -5,6 +5,12 @@ import { getFacebookReelStatus, getInstagramContainerStatus } from './oauth/meta
 import { getTikTokPublishStatus, tiktokVideoUrl } from './oauth/tiktok'
 import { getLinkedInVideoStatus } from './oauth/linkedin'
 import { getThreadsContainerStatus } from './oauth/threads'
+import {
+  blueskyJobBlob,
+  blueskyJobFailed,
+  blueskyJobFailureMessage,
+  getBlueskyVideoJob,
+} from './oauth/bluesky'
 
 /**
  * Lightweight status refresh for delivered-but-not-final assets.
@@ -67,6 +73,12 @@ export async function refreshDeliveredStatuses(options: { limit?: number; now?: 
           externalStatus: 'processing',
           providerContainerId: { not: null },
           socialAccount: { platform: 'THREADS' },
+        },
+        {
+          status: 'FAILED',
+          externalStatus: 'processing',
+          providerContainerId: { not: null },
+          socialAccount: { platform: 'BLUESKY' },
         },
       ],
     },
@@ -137,6 +149,45 @@ export async function refreshDeliveredStatuses(options: { limit?: number; now?: 
             },
           })
           refreshed++
+        }
+        continue
+      }
+
+      if (target.socialAccount.platform === 'BLUESKY' && target.providerContainerId) {
+        const uploadState = target.providerUploadState as {
+          kind?: string
+          published?: boolean
+          publishAttempted?: boolean
+        } | null
+        if (!uploadState || uploadState.kind !== 'video') continue
+        if (uploadState.published || uploadState.publishAttempted) {
+          // A publish may already have reached Bluesky; never publish again.
+          continue
+        }
+        const token = decryptSecret(target.socialAccount.accessToken)
+        const job = await getBlueskyVideoJob(token, target.providerContainerId)
+        if (blueskyJobFailed(job)) {
+          await prisma.postTarget.updateMany({
+            where: { id: target.id, externalStatus: 'processing' },
+            data: {
+              externalStatus: 'failed',
+              providerContainerId: null,
+              providerUploadState: null as unknown as object,
+              errorMessage: blueskyJobFailureMessage(job),
+            },
+          })
+          refreshed++
+        } else if (blueskyJobBlob(job)) {
+          const reopened = await prisma.postTarget.updateMany({
+            where: { id: target.id, status: 'FAILED', externalStatus: 'processing' },
+            data: { status: 'PENDING', errorMessage: null, publishedAt: null },
+          })
+          if (reopened.count) {
+            await prisma.post.update({ where: { id: target.postId }, data: { status: 'PUBLISHING' } })
+            const { publishPost } = await import('./publisher')
+            await publishPost(target.postId)
+            refreshed++
+          }
         }
         continue
       }

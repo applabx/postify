@@ -2,6 +2,19 @@
 
 Update at the end of every session (keep it short).
 
+## Bluesky native video (2026-12-08)
+
+- Official Bluesky video service only. `com.atproto.server.getSession` gives `emailConfirmed` + the PDS DID document; `com.atproto.server.getServiceAuth` issues short-lived service tokens. Uploads use a token whose audience is the account PDS (`did:web:<pds host>`) and scope `com.atproto.repo.uploadBlob`; limits/status use the video-service audience (`did:web:video.bsky.app`) with `app.bsky.video.getUploadLimits` / `app.bsky.video.getJobStatus`.
+- Flow: `POST https://video.bsky.app/xrpc/app.bsky.video.uploadVideo?did&name` (Content-Type `video/mp4`) -> bounded `getJobStatus` polling until a BlobRef is returned -> `app.bsky.feed.post` with `app.bsky.embed.video` (`video`, optional `alt`, `aspectRatio`). BlobRefs returned with `already_exists` are reused. Current official limits: 10 minutes / 300 MB (Postify keeps its 90 MiB cap), MP4 upload, one video with no images. Bluesky-hosted accounts need a verified email; the video service enforces per-account daily video/byte limits.
+- State: `providerContainerId` holds the processing job id; `providerUploadState` holds `{kind:'video', jobId, blob, state, publishAttempted, published}`. A processing timeout remains a retryable failure with `externalStatus=processing`; the existing read-only status refresh polls the job once and reopens exactly one target when the BlobRef is ready, without re-uploading. FAILED jobs clear the job for a safe retry. A write-ahead `publishAttempted` flag prevents a duplicate `createRecord` after a crash/network failure; a definitive rejection clears it, an unknown outcome keeps it.
+- Composer: the Bluesky panel appears only with an attached video and a selected Bluesky account; per-account alt text (≤2,000 chars) plus browser-measured width/height for `aspectRatio`. Video must be MP4, 10 minutes max, one video and no images. Text keeps the existing 300-grapheme/3,000-byte rules and link/hashtag/mention text unchanged. Multiple Bluesky accounts are supported (schema unchanged; `supportsMultiAccount` now true; existing app-password connect upserts by DID).
+- Health: Bluesky identity check also fetches upload limits and shows `Video: eligible · N videos / X GB left today`, `Video: blocked — …`, or the unverified-email/reauth message. No new credentials are requested.
+- History: stores the real `at://…/app.bsky.feed.post/…` URI and a canonical `https://bsky.app/profile/<handle>/post/<rkey>` link; no links are built from processing job ids. Text/image posts keep their existing DID-based fallback links.
+- Schema: additive migration `20261208130000_bluesky_video` adds `PostTarget.blueskyVideoAlt/Width/Height`; no enum or destructive change.
+- Fixture seams (local only): `BLUESKY_API_ORIGIN`, `BLUESKY_VIDEO_ORIGIN`, `BLUESKY_VIDEO_POLL_ATTEMPTS`, `BLUESKY_VIDEO_POLL_INTERVAL_MS`; `scripts/fake-bluesky.mjs` implements the PDS + video service, `scripts/seed-bluesky-e2e.ts` creates the dev user.
+- Verified: 248 tests (9 Bluesky + multi-destination validation), tsc, lint, `next build --webpack`; desktop + mobile Chromium acceptance (9 checks) against the Bluesky + Cloudinary fixtures: app-password connect, health eligibility, native video upload/processing/embed with alt+aspect, canonical History link, text/link and image regression, scheduled worker video (~141 s), mobile with no horizontal overflow. Measured: 860 ms upload-to-preview, 1.18 s publish against the fixture.
+- Gaps: no real Bluesky account/content was used, so nothing was published to Bluesky; the live video-service shape is implemented from the current official docs and social-app limits, verified only against the fixture. Optional captions (WebVTT sidecar) are not implemented because Postify has no caption source/timing editor. The first live canary needs owner approval and a Bluesky account with a verified email.
+
 ## Threads publishing (2026-12-08)
 
 - Official Threads API only. OAuth at `https://threads.net/oauth/authorize` with scopes `threads_basic,threads_content_publish`; code exchange and `th_exchange_token` / `th_refresh_token` live on `https://graph.threads.net` (no version), while resource calls use `https://graph.threads.net/v1.0`. Long-lived tokens (60 days) are stored encrypted and included in the daily + just-in-time refresh path (`lib/token-refresh.ts`). Multiple Threads accounts are supported per user (unique `userId/platform/externalId`).
@@ -203,7 +216,7 @@ decision so the same-day real multi-platform publishing launch can proceed.
 | Facebook Page | ✅ | ✅ | ✅ | ✖ publisher sends images | needs Meta App Review (`pages_*`) |
 | Instagram | ✅ | ✅ | ✅ carousel | ✅ path (Reels unverified) | needs `instagram_content_publish` review |
 | X | ✅ | ✅ | ✖ media dropped | ✖ | X paid tier / media scope |
-| Bluesky | ✅ | ✅ | ✅ | ✖ | — |
+| Bluesky | ✅ | ✅ | ✅ | ✅ native video (unverified live) | Verified email + daily video limits; video-service canary pending |
 | Pinterest | ✅ | ✅ | ✅ (required) | ✖ | Standard access review |
 | Tumblr | ✅ | ✅ | ✅ | ✖ | keys/approval |
 | Threads | ✖ | code only | ✖ | ✖ | dedicated OAuth not built |
@@ -301,7 +314,7 @@ Delivered:
 | Instagram | ✅ via FB page | ✅ linked IG account | ✅ | ✅ | ✅ container→publish | ✅ carousel | ✅ `VIDEO` (REELS not verified) | ✅ | ✅ | ✅ | ✅ 2 tests | ⛔ | `instagram_content_publish` review |
 | X | ✅ OAuth2 PKCE | ✅ | ✅ | ✅ | ✖ media dropped | ✖ | ✖ | ✅ | ✅ refresh | ✅ | ✅ existing test | ⛔ never exercised live | X paid tier; media needs v2 media scope |
 | Threads | ✖ no separate OAuth flow | ✖ | ⚠ code exists | ⚠ | ⚠ | ✖ | ✖ | ✅ | ⚠ | ✅ | ✖ | ⛔ | Threads OAuth not built; scopes removed from Meta dialog |
-| Bluesky | ✅ app password | ✅ | ✅ | ✅ | ✅ blob upload | ✅ | ✖ | ✅ | ✅ refresh session | ✅ | ✅ existing test | ⛔ | — |
+| Bluesky | ✅ app password | ✅ | ✅ | ✅ | ✅ blob upload | ✅ | ✅ native video | ✅ | ✅ refresh session | ✅ | ✅ 9 tests | ⛔ | live video canary pending |
 | Pinterest | ✅ OAuth | ✅ boards | ✅ pin title/desc | ✅ | ✅ (required) | ✖ | ✖ | ✅ | ✅ refresh | ✅ | ✅ existing test | ⛔ | Standard access review |
 | Tumblr | ✅ OAuth1 | ✅ blogs | ✅ | ✅ | ✅ (urls) | ✅ | ✖ | ✅ | ✖ (OAuth1 secret) | ✅ | ✅ existing test | ⛔ | keys/approval |
 | TikTok | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | — | — | — | ✖ | ✖ | not implemented |
