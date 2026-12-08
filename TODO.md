@@ -6,7 +6,7 @@
 - [x] Text/links, single image, single video, and 2–20 item mixed carousels through media containers; text 500 UTF-8 bytes, JPEG/PNG ≤8 MiB, MP4/MOV ≤5 min (90 MiB Postify cap), reply control + topic tag.
 - [x] Container ids persisted before processing; bounded status polling; processing timeouts continue through the read-only status refresh; publish id + provider permalink stored; write-ahead flag prevents any duplicate publication after a crash/network failure.
 - [x] Composer Threads panel only when a Threads account is selected; History "View Threads Post" link only from the provider permalink; accurate processing/failed states.
-- [x] Tests (8 Threads + full suite), tsc, lint, webpack build, and desktop+mobile Chromium acceptance (9 checks) against a Threads fixture.
+- [x] Tests (8 Threads + multi-destination video + full suite), tsc, lint, webpack build, and desktop+mobile Chromium acceptance (9 checks) against a Threads fixture.
 - [ ] Owner: create/authorize a Threads app and request Advanced Access for `threads_content_publish`; then run one approved live canary (nothing has been sent to Threads).
 - [ ] Verify the first live container/publish shape (JSON bodies, comma-separated `children`) against the real API before enabling for operators.
 

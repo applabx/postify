@@ -105,6 +105,25 @@ test('Threads validates text, media and carousel rules', () => {
   assert.match(validateDestinationContent({ ...threads, mediaUrls: Array.from({ length: 21 }, (_, i) => jpeg.replace('photo.jpg', `q${i}.jpg`)) }) ?? '', /up to 20 items/)
 })
 
+test('one video validates for Threads and the other video destinations', () => {
+  const reel = 'https://res.cloudinary.com/test/video/upload/v1/postify/owner/reel.mp4'
+  const video = {
+    text: 'Video', mediaUrls: [reel], mediaTypes: ['video'] as const, mediaSizesBytes: [10_000_000],
+    videoDurationSeconds: 30, videoWidth: 1080, videoHeight: 1920,
+  }
+  const youtube = {
+    title: 'Video title', description: 'Description', tags: ['one'], categoryId: '22',
+    privacy: 'public' as const, madeForKids: false, syntheticMedia: false,
+  }
+  assert.equal(validateDestinationContent({ ...video, platform: 'THREADS', accountType: 'PERSONAL' }), null)
+  assert.equal(validateDestinationContent({ ...video, platform: 'LINKEDIN', accountType: 'PERSONAL' }), null)
+  assert.equal(validateDestinationContent({ ...video, platform: 'FACEBOOK', accountType: 'PAGE', facebook: { format: 'reel' } }), null)
+  assert.equal(validateDestinationContent({ ...video, platform: 'INSTAGRAM', accountType: 'PERSONAL', instagram: { shareToFeed: true } }), null)
+  assert.equal(validateDestinationContent({ ...video, platform: 'YOUTUBE', accountType: 'CHANNEL', youtube }), null)
+  assert.equal(validateDestinationContent({ ...video, platform: 'TELEGRAM', accountType: 'CHANNEL' }), null)
+  assert.equal(validateDestinationContent({ ...video, platform: 'TIKTOK', accountType: 'PERSONAL', tiktok: { delivery: 'inbox', consent: true } }), null)
+})
+
 test('LinkedIn native video validates MP4, duration and single-video rules', () => {
   const li = { platform: 'LINKEDIN', accountType: 'PERSONAL', text: 'Commentary', mediaUrls: [mp4], mediaTypes: ['video'] as const }
   assert.equal(validateDestinationContent({ ...li, videoDurationSeconds: 60 }), null)
