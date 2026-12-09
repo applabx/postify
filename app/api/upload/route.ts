@@ -18,9 +18,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Upload limit reached. Please wait.' }, { status: 429 })
   }
 
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME
-  const apiKey = process.env.CLOUDINARY_API_KEY
-  const apiSecret = process.env.CLOUDINARY_API_SECRET
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim()
+  const apiKey = process.env.CLOUDINARY_API_KEY?.trim()
+  const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim()
   if (!cloudName || !/^[A-Za-z0-9_-]{1,128}$/.test(cloudName) || !apiKey || !apiSecret) {
     return NextResponse.json({ error: 'Media uploads are unavailable' }, { status: 503 })
   }

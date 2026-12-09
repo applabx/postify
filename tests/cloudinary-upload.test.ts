@@ -92,6 +92,14 @@ test('provider rejections surface an actionable message and status', async () =>
     storeMediaUpload({ ...base, file: new File([mp4()], 'clip.mp4', { type: 'video/mp4' }), fetchImpl: cloudinaryStub([], { status: 413 }) }),
     (error: unknown) => error instanceof MediaUploadError && error.status === 413,
   )
+  await assert.rejects(
+    storeMediaUpload({
+      ...base,
+      file: new File([mp4()], 'clip.mp4', { type: 'video/mp4' }),
+      fetchImpl: async () => new Response(JSON.stringify({ error: { message: 'Invalid Signature abc. String to sign' } }), { status: 401 }),
+    }),
+    (error: unknown) => error instanceof MediaUploadError && error.status === 503 && /signature/i.test(error.message),
+  )
 })
 
 test('a response outside the managed namespace is never trusted', async () => {
