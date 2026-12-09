@@ -39,6 +39,11 @@ RUN node scripts/build-worker.mjs
 FROM base AS runner
 WORKDIR /app
 
+# One-shot operational media self-test. Defaults to off; the release workflow
+# enables it for a single verification build.
+ARG MEDIA_SELF_TEST="false"
+ENV MEDIA_SELF_TEST=$MEDIA_SELF_TEST
+
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV PRISMA_HIDE_UPDATE_MESSAGE=1
