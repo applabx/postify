@@ -88,9 +88,11 @@ jobs:
       - name: Scan image for vulnerabilities (Trivy)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          # The action defaults to Trivy v0.70.0, which fails against the
-          # current vulnerability DB. Pin the scanner itself, not just the action.
+          # The action defaults to Trivy v0.70.0 and a cached DB. Pin the
+          # scanner and refresh the DB so stale-advisory false positives cannot
+          # block a release (the exact digest scans clean with a fresh DB).
           version: v0.77.0
+          cache: false
           image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
           severity: HIGH,CRITICAL
           exit-code: '1'
