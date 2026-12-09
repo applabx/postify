@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { MediaUploadError, storeMediaUpload } from '../lib/cloudinary-upload'
+import { cloudinarySignature, MediaUploadError, storeMediaUpload } from '../lib/cloudinary-upload'
 import { MAX_VIDEO_UPLOAD_BYTES } from '../lib/upload-limits'
 
 const ownerId = 'owner_1'
@@ -115,4 +115,11 @@ test('a response outside the managed namespace is never trusted', async () => {
 
 test('the video budget is enforced by the shared limits module', () => {
   assert.ok(MAX_VIDEO_UPLOAD_BYTES <= 100 * 1024 * 1024)
+})
+
+test('Cloudinary signatures match the documented SHA-1 vector', () => {
+  assert.equal(
+    cloudinarySignature({ public_id: 'sample' }, 'abcd'),
+    '7a79e96e6dc5543cd06eab30efcf64f6d0b0dc92',
+  )
 })

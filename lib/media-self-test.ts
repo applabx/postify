@@ -72,7 +72,20 @@ async function readUsage(cloudName: string, apiKey: string, apiSecret: string) {
       headers: { Authorization: `Basic ${auth}` },
       signal: AbortSignal.timeout(20_000),
     })
-    if (!res.ok) return { plan: null, mediaLimits: null }
+    if (!res.ok) {
+      const text = await res.text().catch(() => '')
+      let message = ''
+      try { message = String(JSON.parse(text)?.error?.message || '') } catch { /* non-JSON */ }
+      return {
+        plan: null,
+        mediaLimits: null,
+        usageStatus: res.status,
+        usageError: /api.?key/i.test(message) ? 'Cloudinary did not recognize the API key'
+          : /cloud/i.test(message) ? 'Cloudinary did not recognize the cloud name'
+            : /signature/i.test(message) ? 'Cloudinary rejected the signature'
+              : 'Cloudinary rejected the credentials',
+      }
+    }
     const usage = await res.json() as { plan?: string; media_limits?: Record<string, number> }
     return {
       plan: usage.plan ? String(usage.plan) : null,

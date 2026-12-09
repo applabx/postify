@@ -34,6 +34,12 @@ type StoreMediaInput = {
  * share the pipeline; only `resource_type` and the sniffing differ, so further
  * video destinations (YouTube, TikTok, Instagram, ...) can reuse it as-is.
  */
+/** Cloudinary's universal default: SHA-1 hex of sorted params + API secret. */
+export function cloudinarySignature(params: Record<string, string>, apiSecret: string): string {
+  const input = Object.keys(params).sort().map(name => `${name}=${params[name]}`).join('&')
+  return createHash('sha1').update(input + apiSecret).digest('hex')
+}
+
 function cloudinaryCredentialError(status: number, providerMessage: string): string {
   if (status === 401 || status === 403) {
     if (/api.?key/i.test(providerMessage)) return 'Cloudinary did not recognize CLOUDINARY_API_KEY. Check the key and cloud name.'
@@ -74,8 +80,7 @@ export async function storeMediaUpload(input: StoreMediaInput): Promise<StoredMe
   const publicId = `${namespace}/${randomUUID()}-${file.size}`
   const timestamp = String(Math.floor(Date.now() / 1000))
   const signedParams = { overwrite: 'false', public_id: publicId, timestamp }
-  const signatureInput = Object.entries(signedParams).map(([name, value]) => `${name}=${value}`).join('&')
-  const signature = createHash('sha256').update(signatureInput + apiSecret).digest('hex')
+  const signature = cloudinarySignature(signedParams, apiSecret)
 
   const cloudinaryForm = new FormData()
   cloudinaryForm.append('file', file)
