@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { getSharedRedis } from './redis'
+import { getPublishQueue } from './scheduler'
 import { storeMediaUpload, type StoredMedia } from './cloudinary-upload'
 import { detectVideoMime } from './image-upload'
 
@@ -142,21 +142,36 @@ export async function runMediaSelfTest(): Promise<void> {
   const cloudName = process.env.CLOUDINARY_CLOUD_NAME
   const apiKey = process.env.CLOUDINARY_API_KEY
   const apiSecret = process.env.CLOUDINARY_API_SECRET
-  const redis = await getSharedRedis()
-  if (!redis) return
+  let redis
+  try {
+    redis = getPublishQueue().client
+  } catch (error) {
+    console.error('[MediaSelfTest] Redis unavailable:', error instanceof Error ? error.message : 'unknown')
+    return
+  }
   const lock = await redis.set(LOCK_KEY, '1', 'EX', 600, 'NX')
   if (lock !== 'OK') return
 
   const at = new Date().toISOString()
-  const result: Record<string, unknown> = { at, plan: null, mediaLimits: null, image: null, video: null, error: null }
+  const result: Record<string, unknown> = { at, stage: 'starting', plan: null, mediaLimits: null, image: null, video: null, error: null }
+  const write = async (value: Record<string, unknown>) => {
+    try { await redis.set(RESULT_KEY, JSON.stringify({ ...value, fingerprint: createHash('sha256').update(at).digest('hex').slice(0, 12) }), 'EX', 7 * 24 * 3600) } catch { /* ignore */ }
+  }
+  console.log('[MediaSelfTest] starting')
+  await write(result)
   try {
     if (!cloudName || !apiKey || !apiSecret) {
       throw new Error('Cloudinary environment variables are incomplete')
     }
+    result.stage = 'usage'
+    await write(result)
     const usage = await readUsage(cloudName, apiKey, apiSecret)
     result.plan = usage.plan
     result.mediaLimits = usage.mediaLimits
+    await write(result)
 
+    result.stage = 'image'
+    await write(result)
     const imageFile = new File([Uint8Array.from(Buffer.from(IMAGE_BASE64, 'base64'))], 'postify-self-test.png', { type: 'image/png' })
     const image = await storeAndCheck({
       file: imageFile, kind: 'image', ownerId: 'media-self-test', cloudName, apiKey, apiSecret,
@@ -168,6 +183,8 @@ export async function runMediaSelfTest(): Promise<void> {
       }),
     }
 
+    result.stage = 'video'
+    await write(result)
     const videoBuffer = await fetchVideoSample()
     const videoFile = new File([Uint8Array.from(videoBuffer)], 'postify-self-test.mp4', { type: 'video/mp4' })
     const video = await storeAndCheck({
@@ -181,12 +198,17 @@ export async function runMediaSelfTest(): Promise<void> {
     }
   } catch (error) {
     result.error = error instanceof Error ? error.message.slice(0, 300) : 'Media self-test failed'
+    console.error('[MediaSelfTest] failed:', result.error)
   } finally {
-    try {
-      await redis.set(RESULT_KEY, JSON.stringify({ ...result, fingerprint: createHash('sha256').update(at).digest('hex').slice(0, 12) }), 'EX', 7 * 24 * 3600)
-      await redis.del(LOCK_KEY)
-    } catch {
-      // Observability must not crash startup.
-    }
+    result.stage = result.error ? 'failed' : 'done'
+    await write(result)
+    try { await redis.del(LOCK_KEY) } catch { /* ignore */ }
+    console.log('[MediaSelfTest] result', JSON.stringify({
+      stage: result.stage,
+      plan: result.plan,
+      image: result.image,
+      video: result.video,
+      error: result.error,
+    }).slice(0, 800))
   }
 }
