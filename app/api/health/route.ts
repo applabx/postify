@@ -6,6 +6,7 @@ import { linkedInApiVersion } from '@/lib/oauth/linkedin'
 import { META_GRAPH_VERSION } from '@/lib/oauth/meta'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { mediaConfiguration } from '@/lib/platform-config'
 
 // GET /api/health — liveness/readiness + lightweight observability.
 // No auth required. Returns 200 if the server is up. When a dependency is
@@ -38,6 +39,36 @@ export async function GET() {
     return {
       completedAt: typeof receipt.completedAt === 'string' && Number.isFinite(Date.parse(receipt.completedAt)) ? receipt.completedAt : null,
       commit: typeof receipt.commit === 'string' && /^[a-f0-9]{40}$/.test(receipt.commit) ? receipt.commit : null,
+    }
+  })
+  const mediaSelfTest = await safe(async () => {
+    const q = getPublishQueue()
+    const value = await q.client.get('postify:media-self-test:last')
+    if (!value) return null
+    const raw = JSON.parse(value) as Record<string, unknown>
+    const clean = (entry: unknown) => {
+      const e = entry as Record<string, unknown> | null
+      if (!e) return null
+      const delivery = e.delivery as Record<string, unknown> | undefined
+      return {
+        ok: e.ok === true,
+        bytes: typeof e.bytes === 'number' ? e.bytes : null,
+        width: typeof e.width === 'number' ? e.width : null,
+        height: typeof e.height === 'number' ? e.height : null,
+        format: typeof e.format === 'string' ? e.format : null,
+        deliveryStatus: typeof delivery?.status === 'number' ? delivery.status : null,
+        deliveryContentType: typeof delivery?.contentType === 'string' ? delivery.contentType : null,
+        deliveryOk: delivery?.ok === true,
+        cleaned: e.cleaned === true,
+      }
+    }
+    return {
+      at: typeof raw.at === 'string' ? raw.at : null,
+      plan: typeof raw.plan === 'string' ? raw.plan : null,
+      mediaLimits: raw.mediaLimits ?? null,
+      image: clean(raw.image),
+      video: clean(raw.video),
+      error: typeof raw.error === 'string' ? raw.error : null,
     }
   })
   const statusRefresh = await safe(async () => {
@@ -137,6 +168,8 @@ export async function GET() {
     },
     scheduleRecovery: recovery.value ?? null,
     statusRefresh: statusRefresh.value ?? null,
+    media: mediaConfiguration(),
+    mediaSelfTest: mediaSelfTest.value ?? null,
     latestMigration: migration.value?.[0]?.name ?? null,
     providerApiVersions: { linkedIn: linkedInVersion, meta: /^v[0-9]+\.[0-9]+$/.test(META_GRAPH_VERSION) ? META_GRAPH_VERSION : null },
     workers: workers.ok ? workers.value : [],

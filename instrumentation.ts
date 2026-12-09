@@ -23,6 +23,14 @@ export async function register() {
     }
 
     // Capture unhandled errors for production monitoring (no-op without DSN).
+    if (process.env.MEDIA_SELF_TEST === 'true') {
+      // Operator-triggered, dormant unless explicitly enabled. Runs in the
+      // background so a slow Cloudinary upload never delays startup.
+      void import('./lib/media-self-test')
+        .then(module => module.runMediaSelfTest())
+        .catch(() => { /* result is recorded when possible */ })
+    }
+
     const { safeCaptureException } = await import('./lib/sentry')
     process.on('uncaughtException', (err) => {
       console.error('[App] uncaughtException:', err)
