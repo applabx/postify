@@ -25,7 +25,7 @@ const REQUIRED: Record<string, string[]> = {
 export type PlatformConfiguration = Record<string, { configured: boolean; missing: string[] }>
 
 function pair(names: string[]): { configured: boolean; missing: string[] } {
-  const missing = names.filter(name => !process.env[name])
+  const missing = names.filter(name => !process.env[name]?.trim())
   return { configured: missing.length === 0, missing }
 }
 

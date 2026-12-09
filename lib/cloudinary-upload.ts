@@ -34,8 +34,27 @@ type StoreMediaInput = {
  * share the pipeline; only `resource_type` and the sniffing differ, so further
  * video destinations (YouTube, TikTok, Instagram, ...) can reuse it as-is.
  */
+function cloudinaryCredentialError(status: number, providerMessage: string): string {
+  if (status === 401 || status === 403) {
+    if (/api.?key/i.test(providerMessage)) return 'Cloudinary did not recognize CLOUDINARY_API_KEY. Check the key and cloud name.'
+    if (/signature/i.test(providerMessage)) return 'Cloudinary rejected the upload signature. Check CLOUDINARY_API_SECRET.'
+    if (/cloud/i.test(providerMessage)) return 'Cloudinary did not recognize CLOUDINARY_CLOUD_NAME.'
+    return 'Cloudinary rejected the upload credentials. Check the cloud name, API key and API secret.'
+  }
+  if (status === 420 || status === 429) return 'Cloudinary rate-limited this upload. Wait and try again.'
+  if (status === 413) return "Cloudinary rejected the file size. The account's plan limit may be lower than Postify's caps."
+  return ''
+}
+
 export async function storeMediaUpload(input: StoreMediaInput): Promise<StoredMedia> {
-  const { file, ownerId, cloudName, apiKey, apiSecret, fetchImpl = fetch } = input
+  const file = input.file
+  const ownerId = input.ownerId
+  // Copy/paste often adds a trailing newline; Cloudinary keys never contain
+  // whitespace, and an untrimmed secret produces an opaque 401.
+  const cloudName = input.cloudName.trim()
+  const apiKey = input.apiKey.trim()
+  const apiSecret = input.apiSecret.trim()
+  const fetchImpl = input.fetchImpl ?? fetch
   const namespace = managedMediaNamespace(ownerId)
   if (!namespace) throw new MediaUploadError('Media uploads are unavailable', 503)
 
@@ -81,12 +100,15 @@ export async function storeMediaUpload(input: StoreMediaInput): Promise<StoredMe
   }
 
   if (!uploadRes.ok) {
-    await uploadRes.body?.cancel()
+    const providerText = await uploadRes.text().catch(() => '')
+    let providerMessage = ''
+    try { providerMessage = String(JSON.parse(providerText)?.error?.message || '') } catch { /* non-JSON */ }
+    const actionable = cloudinaryCredentialError(uploadRes.status, providerMessage)
     throw new MediaUploadError(
-      isVideo
+      actionable || (isVideo
         ? `The video host rejected this file (HTTP ${uploadRes.status}). Try a smaller file or re-export it as MP4.`
-        : `The image host rejected this file (HTTP ${uploadRes.status}).`,
-      uploadRes.status === 413 ? 413 : 422,
+        : `The image host rejected this file (HTTP ${uploadRes.status}).`),
+      uploadRes.status === 413 ? 413 : uploadRes.status === 401 || uploadRes.status === 403 ? 503 : 422,
     )
   }
 

@@ -67,6 +67,8 @@ export async function GET() {
       stage: typeof raw.stage === 'string' ? raw.stage : null,
       plan: typeof raw.plan === 'string' ? raw.plan : null,
       mediaLimits: raw.mediaLimits ?? null,
+      usageStatus: typeof raw.usageStatus === 'number' ? raw.usageStatus : null,
+      usageError: typeof raw.usageError === 'string' ? raw.usageError : null,
       image: clean(raw.image),
       video: clean(raw.video),
       error: typeof raw.error === 'string' ? raw.error : null,

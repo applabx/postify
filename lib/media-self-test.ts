@@ -81,9 +81,11 @@ async function readUsage(cloudName: string, apiKey: string, apiSecret: string) {
         videoMaxBytes: usage.media_limits.video_max_size_bytes ?? null,
         rawMaxBytes: usage.media_limits.raw_max_size_bytes ?? null,
       } : null,
+      usageStatus: 200,
+      usageError: null,
     }
   } catch {
-    return { plan: null, mediaLimits: null }
+    return { plan: null, mediaLimits: null, usageStatus: 0, usageError: 'Usage request failed' }
   }
 }
 
@@ -139,9 +141,9 @@ async function storeAndCheck(params: {
 
 export async function runMediaSelfTest(): Promise<void> {
   if (process.env.MEDIA_SELF_TEST !== 'true') return
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME
-  const apiKey = process.env.CLOUDINARY_API_KEY
-  const apiSecret = process.env.CLOUDINARY_API_SECRET
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim()
+  const apiKey = process.env.CLOUDINARY_API_KEY?.trim()
+  const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim()
   let redis
   try {
     redis = getPublishQueue().client
@@ -168,6 +170,8 @@ export async function runMediaSelfTest(): Promise<void> {
     const usage = await readUsage(cloudName, apiKey, apiSecret)
     result.plan = usage.plan
     result.mediaLimits = usage.mediaLimits
+    result.usageStatus = usage.usageStatus
+    result.usageError = usage.usageError
     await write(result)
 
     result.stage = 'image'
