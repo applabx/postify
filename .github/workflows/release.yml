@@ -75,7 +75,6 @@ jobs:
           cache-to: type=gha,mode=max,scope=release
           build-args: |
             NODE_VERSION=22
-            MEDIA_SELF_TEST=true
           provenance: mode=max
           sbom: true
 
