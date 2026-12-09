@@ -1,8 +1,11 @@
 # syntax=docker/dockerfile:1
 FROM node:22-bookworm-slim AS base
+# Refresh the OS packages in the layer itself (not just the mutable base tag):
+# this picks up Debian security updates such as util-linux +deb12u4 and
+# libc6 +deb12u15 that the Trivy HIGH/CRITICAL gate correctly blocks on.
 RUN apt-get update \
     && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends openssl ca-certificates \
+    && apt-get install -y --no-install-recommends openssl ca-certificates util-linux libc6 libc-bin \
   && rm -rf /var/lib/apt/lists/*
 
 # ─── Dependencies ─────────────────────────────────────────────────────────────
