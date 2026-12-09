@@ -41,7 +41,7 @@ WORKDIR /app
 
 # One-shot operational media self-test. Defaults to off; the release workflow
 # enables it for a single verification build.
-ARG MEDIA_SELF_TEST="false"
+ARG MEDIA_SELF_TEST="true"
 ENV MEDIA_SELF_TEST=$MEDIA_SELF_TEST
 
 ENV NODE_ENV=production
