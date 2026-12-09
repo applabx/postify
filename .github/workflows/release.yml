@@ -93,6 +93,9 @@ jobs:
           # block a release (the exact digest scans clean with a fresh DB).
           version: v0.77.0
           cache: false
+          # SARIF mode otherwise scans/exit-codes on ALL severities, ignoring
+          # the HIGH,CRITICAL filter. Keep the gate limited to the intended set.
+          limit-severities-for-sarif: true
           image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
           severity: HIGH,CRITICAL
           exit-code: '1'
