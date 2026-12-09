@@ -92,6 +92,14 @@ export async function startWorker(): Promise<void> {
   const queue = getPublishQueue()
   registerPublishProcessor(queue)
 
+  if (process.env.MEDIA_SELF_TEST === 'true') {
+    // The dedicated worker is the one process guaranteed to start in split
+    // deployments, so run the operator-triggered Cloudinary check here too.
+    void import('./media-self-test')
+      .then(module => module.runMediaSelfTest())
+      .catch(error => logger.error('media_self_test_import_failed', { error: error instanceof Error ? error.message : 'unknown' }))
+  }
+
   // Track processed jobs for the heartbeat
   queue.on('completed', () => {
     jobsProcessed++
