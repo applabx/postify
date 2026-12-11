@@ -1,5 +1,14 @@
 # TODO.md
 
+## Cloudinary activation (2026-12-09)
+
+- [x] Confirm all three `CLOUDINARY_*` variables are present in the production runtime (`media.cloudinaryConfigured: true`).
+- [x] Add and run a real server-side Cloudinary image/video self-test; delete temporary assets.
+- [x] Fix SHA-1 signatures, credential trimming, actionable auth/size/rate-limit errors, and health diagnostics.
+- [ ] **Owner:** correct the Cloudinary cloud name/API key/API secret as a matching set in Coolify; the current values return 401 / Invalid Signature.
+- [ ] After correcting them, upload one small image and one short MP4 in Composer to verify preview, playback, removal, replacement and the 8 MiB/90 MiB caps.
+- [ ] Confirm the account's Cloudinary `media_limits` (Admin `/usage`) are at least 8 MiB image / 90 MiB video once authentication succeeds.
+
 ## Operational readiness (2026-12-08)
 
 - [x] Verify production revision/fingerprint/health and dependency components.
