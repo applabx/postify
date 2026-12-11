@@ -1,13 +1,12 @@
 # TODO.md
 
-## Cloudinary activation (2026-12-09)
+## Cloudinary activation (2026-12-11)
 
-- [x] Confirm all three `CLOUDINARY_*` variables are present in the production runtime (`media.cloudinaryConfigured: true`).
-- [x] Add and run a real server-side Cloudinary image/video self-test; delete temporary assets.
-- [x] Fix SHA-1 signatures, credential trimming, actionable auth/size/rate-limit errors, and health diagnostics.
-- [ ] **Owner:** correct the Cloudinary cloud name/API key/API secret as a matching set in Coolify; the current values return 401 / Invalid Signature.
-- [ ] After correcting them, upload one small image and one short MP4 in Composer to verify preview, playback, removal, replacement and the 8 MiB/90 MiB caps.
-- [ ] Confirm the account's Cloudinary `media_limits` (Admin `/usage`) are at least 8 MiB image / 90 MiB video once authentication succeeds.
+- [x] Corrected secret authenticated; real Admin API `usage` returns 200.
+- [x] Real PNG and MP4 uploaded through `storeMediaUpload`, delivery URLs fetched, assets deleted.
+- [x] Verified account plan/limits: Free; 10 MiB image / 100 MiB video, compatible with Postify's 8 MiB / 90 MiB caps.
+- [x] One-shot self-test disabled after completion.
+- [ ] Authenticated production UI check for visual preview/playback, composer removal/replacement, and desktop/mobile uploads (requires an owner session; not a credential request).
 
 ## Operational readiness (2026-12-08)
 
