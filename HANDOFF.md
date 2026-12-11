@@ -2,6 +2,16 @@
 
 Update at the end of every session (keep it short).
 
+## Cloudinary activation attempt (2026-12-09)
+
+- Production runtime now sees all three `CLOUDINARY_*` variables (`/api/health` -> `media.cloudinaryConfigured: true`) and the Accounts/Composer "media unavailable" warning is gone.
+- A real, server-side Cloudinary self-test was added (`MEDIA_SELF_TEST` build flag, uploads one tiny PNG + one public MP4 through the real `storeMediaUpload` pipeline, checks delivery URLs and usage limits, deletes the assets). It is **disabled by default** after the run.
+- The real test reached Cloudinary but was rejected: Admin `/usage` returned **401** and the upload returned **Invalid Signature**; receipt: `stage=failed`, `usageStatus=401`, `usageError=Cloudinary rejected the credentials`, `error=Cloudinary rejected the upload signature. Check CLOUDINARY_API_SECRET.` No image or video was stored, so there was nothing to preview/play/remove; no real media verification is claimed.
+- Blocked on the configured Cloudinary values: the cloud name/API key/API secret do not authenticate as a set. Fix in Coolify → Environment (verify the key belongs to that cloud and copy the secret without spaces), redeploy, then upload a small image/video in the Composer. The upload now returns a specific credential/signature error instead of a generic host rejection.
+- Code hardening from the attempt: Cloudinary signatures use the SDK-default **SHA-1** (was SHA-256), credentials are trimmed, 401/403/413/429 map to actionable messages, and `/api/health` exposes sanitized usage/self-test results.
+- Deployment unblocked: Trivy SARIF mode was exiting on **all severities** despite `severity: HIGH,CRITICAL`; set `limit-severities-for-sarif: true`, pinned Trivy v0.77.0 and refreshed its DB. The base image also needed Debian security updates: refreshed the apt layer and explicitly upgraded `util-linux`/`libc6` (`CVE-2026-53613`, `CVE-2026-136270`). Release now passes.
+- Verified: 251 tests, tsc, lint, build; production health/migration/components and recurring status refresh remain healthy. No social content was published.
+
 ## Operational readiness pass (2026-12-08)
 
 - Production (0cb1c50) verified healthy: db/redis/queue/worker, fingerprint match, latest migration `20261208130000_bluesky_video`.
