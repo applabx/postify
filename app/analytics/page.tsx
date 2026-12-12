@@ -186,16 +186,16 @@ export default function AnalyticsPage() {
 }
 
 const s: Record<string, React.CSSProperties> = {
-  page: { padding: 24, minHeight: '100vh', background: '#f5f5f8', maxWidth: 1000, margin: '0 auto' },
+  page: { minHeight: '100vh', background: '#f5f5f8', maxWidth: 1100, margin: 0 },
   header: { marginBottom: 24 },
   h1: { fontSize: 22, fontWeight: 600, color: '#1a1a2e', margin: '0 0 4px' },
   sub: { fontSize: 13, color: '#777790', margin: 0 },
-  statsGrid: { display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 12, marginBottom: 20 },
+  statsGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12, marginBottom: 20 },
   statCard: { background: '#ffffff', border: '1px solid rgba(0,0,0,0.08)', borderRadius: 12, padding: '14px 16px' },
   statLabel: { fontSize: 11, color: '#888899', textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 6 },
   statValue: { fontSize: 26, fontWeight: 600, color: '#1a1a2e', letterSpacing: '-0.5px', fontFamily: 'monospace' },
   statSub: { fontSize: 11, color: '#aaaabc', marginTop: 3 },
-  twoCol: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14, marginBottom: 14 },
+  twoCol: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14, marginBottom: 14 },
   card: { background: '#ffffff', border: '1px solid rgba(0,0,0,0.08)', borderRadius: 12, padding: 18, marginBottom: 14 },
   cardLabel: { fontSize: 11, fontWeight: 600, letterSpacing: '0.07em', color: '#888899', textTransform: 'uppercase', marginBottom: 16 },
   barChart: { display: 'flex', alignItems: 'flex-end', gap: 6, height: 120, paddingBottom: 24, position: 'relative' },

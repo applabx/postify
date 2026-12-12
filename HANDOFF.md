@@ -2,6 +2,14 @@
 
 Update at the end of every session (keep it short).
 
+## Production UX/UI remediation (2026-12-12)
+
+- Replaced the 200px emoji sidebar with a responsive shell: 248px desktop, 232px at 1024–1279, 76px icon rail at 768–1023, and a mobile topbar/drawer below 768. Labels, logo, profile and sign-out no longer clip or wrap; consistent inline SVG icons throughout navigation, composer and empty states.
+- Accounts page redesigned: compact header/toolbar with connected/setup/health counts, on-demand health panel, four-column cards, platform SVG marks, clear Connect/Reconnect actions, and expandable Details/Setup. Technical env names and provider specs are inside details; setup-required is neutral, reconnect is amber, check failures red. Corrected LinkedIn's note so 500 MB is explicitly the provider limit while Postify caps uploads at 90 MiB.
+- Unified page padding/alignment across Compose, Calendar, Queue, History, Analytics and Accounts; fixed analytics' 5-column mobile overflow and left-aligned secondary pages. Compose/Save/Schedule and empty-state icons are now SVG.
+- Verified at 1440/1280/1024/768/430/390/375/320: no horizontal overflow, no clipped nav labels/sign-out, collapsed rail and mobile drawer work, setup-required details expand correctly. Local isolated acceptance (no production session): image preview 473 ms, replacement 334 ms, video preview/metadata 784 ms. Cold/warm accounts DCL ~87/77 ms; compose ~91 ms; mobile ~51/46 ms (local, not production network).
+- Left the production owner session gap as before; no social content was published. 251 tests, tsc, lint and build pass.
+
 ## Cloudinary activation (2026-12-11)
 
 - Corrected Cloudinary secret loaded; real Admin API authentication now succeeds (`usageStatus: 200`).

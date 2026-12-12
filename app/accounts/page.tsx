@@ -3,6 +3,8 @@
 import { Suspense, useState, useEffect } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { PLATFORMS } from '@/lib/platforms'
+import { Icon, PlatformIcon } from '../icons'
+import styles from './accounts.module.css'
 
 interface SocialAccount {
   id: string
@@ -13,6 +15,18 @@ interface SocialAccount {
   avatarUrl?: string
   tokenExpiry?: string
   isExpired?: boolean
+}
+
+type HealthResult = {
+  identity: string
+  error: string | null
+  reconnectRequired: boolean
+  tokenExpired: boolean
+  apiVersion: string | null
+  videoDetail?: string | null
+  publishingCapability: string
+  checkedAt: string
+  accountType: string
 }
 
 const CONNECT_PATHS: Record<string, string> = {
@@ -30,9 +44,35 @@ const CONNECT_PATHS: Record<string, string> = {
   TIKTOK: '/api/oauth/tiktok/start',
 }
 
+const PLATFORM_ORDER = ['LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'THREADS', 'TWITTER', 'BLUESKY', 'TELEGRAM', 'YOUTUBE', 'TIKTOK', 'WORDPRESS', 'PINTEREST', 'TUMBLR']
+
+function formatBytes(bytes: number): string {
+  if (!bytes) return ''
+  if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0) return `${bytes / (1024 * 1024)} MiB`
+  if (bytes >= 1_000_000) return `${Math.round(bytes / 1_000_000)} MB`
+  return `${Math.round(bytes / 1000)} KB`
+}
+
+function capabilitySummary(platform: string, capability: typeof PLATFORMS[keyof typeof PLATFORMS]): string {
+  if (platform === 'WORDPRESS') return 'Long-form articles · featured image'
+  const parts: string[] = []
+  if (capability.mediaSupport.image) {
+    const count = capability.mediaSupport.maxImages === 1 ? '1 image' : `up to ${capability.mediaSupport.maxImages} images`
+    parts.push(`${count} (${capability.mediaSupport.imageFormats.join('/').toUpperCase()}, ${formatBytes(capability.mediaSupport.maxImageSizeBytes)} each)`)
+  }
+  if ('video' in capability.mediaSupport && capability.mediaSupport.video) {
+    const formats = 'videoFormats' in capability.mediaSupport ? capability.mediaSupport.videoFormats.join('/').toUpperCase() : 'MP4'
+    const max = 'maxVideoSizeBytes' in capability.mediaSupport ? capability.mediaSupport.maxVideoSizeBytes : 0
+    parts.push(`video (${formats}, ${formatBytes(max)} Postify cap)`)
+  }
+  if (!parts.length) parts.push('text only')
+  const caption = 'mediaCaptionLimit' in capability ? ` · ${capability.mediaCaptionLimit.toLocaleString()} caption chars with media` : ''
+  return `${capability.charLimit.toLocaleString()} characters${caption} · ${parts.join(' · ')}`
+}
+
 export default function AccountsPage() {
   return (
-    <Suspense fallback={<div style={s.page}>Loading accounts...</div>}>
+    <Suspense fallback={<div className={styles.page}>Loading accounts...</div>}>
       <AccountsContent />
     </Suspense>
   )
@@ -45,14 +85,11 @@ function AccountsContent() {
   const [loading, setLoading] = useState(true)
   const [toast, setToast] = useState('')
   const [disconnecting, setDisconnecting] = useState<string | null>(null)
-  // Connection health diagnostics (owner-scoped, sanitized, non-destructive)
-  const [health, setHealth] = useState<Record<string, {
-    identity: string; error: string | null; reconnectRequired: boolean; tokenExpired: boolean;
-    apiVersion: string | null; videoDetail?: string | null; publishingCapability: string; checkedAt: string; accountType: string;
-  }>>({})
+  const [health, setHealth] = useState<Record<string, HealthResult>>({})
   const [healthBusy, setHealthBusy] = useState(false)
   const [healthAt, setHealthAt] = useState<string | null>(null)
   const [healthError, setHealthError] = useState('')
+  const [healthOpen, setHealthOpen] = useState(false)
   const [platformConfig, setPlatformConfig] = useState<Record<string, { configured: boolean; missing: string[] }>>({})
   const [mediaConfig, setMediaConfig] = useState<{ cloudinaryConfigured: boolean; missing: string[] } | null>(null)
 
@@ -66,10 +103,11 @@ function AccountsContent() {
         setHealthError(data.error || 'Could not check connections')
         return
       }
-      const map: Record<string, any> = {}
-      for (const r of data.results || []) map[r.accountId] = r
+      const map: Record<string, HealthResult> = {}
+      for (const result of data.results || []) map[result.accountId] = result as HealthResult
       setHealth(map)
       setHealthAt(data.checkedAt || new Date().toISOString())
+      setHealthOpen(true)
     } catch {
       setHealthError('Could not check connections')
     } finally {
@@ -78,61 +116,58 @@ function AccountsContent() {
   }
 
   useEffect(() => {
-    // Show success/error toasts from OAuth callbacks
     const success = searchParams.get('success')
     const error = searchParams.get('error')
     if (success) {
       if (success === 'linkedin_personal') {
-        showToast('✓ LinkedIn personal account connected. Page connection requires additional LinkedIn org permissions.')
+        showToast('LinkedIn personal account connected. Page publishing still needs organization approval.')
       } else {
         const names: Record<string, string> = { linkedin: 'LinkedIn', meta: 'Meta (Facebook/Instagram/Threads)', twitter: 'X (Twitter)', bluesky: 'Bluesky', pinterest: 'Pinterest', tumblr: 'Tumblr', telegram: 'Telegram channel', wordpress: 'WordPress site', youtube: 'YouTube channel', tiktok: 'TikTok account', threads: 'Threads account' }
-        showToast(`✓ ${names[success] || success} connected successfully`)
+        showToast(`${names[success] || success} connected`)
       }
     }
     if (error) {
-      const msgs: Record<string, string> = {
+      const messages: Record<string, string> = {
         linkedin_denied: 'LinkedIn connection was cancelled.',
-        linkedin_state_mismatch: 'LinkedIn auth failed — session expired. Please try again.',
-        linkedin_pages_permissions_required: 'LinkedIn Page permissions are missing on your app. Request/enable r_organization_admin and w_organization_social in LinkedIn Developer Portal.',
-        linkedin_failed: 'LinkedIn connection failed. Please try again.',
+        linkedin_state_mismatch: 'LinkedIn authorization expired. Try again.',
+        linkedin_pages_permissions_required: 'LinkedIn Page permissions are missing for this app. Personal LinkedIn publishing is unaffected.',
+        linkedin_failed: 'LinkedIn connection failed. Try again.',
         meta_denied: 'Meta connection was cancelled.',
-        meta_state_mismatch: 'Meta auth failed — session expired. Please try again.',
-        meta_failed: 'Meta connection failed. Please try again.',
-        twitter_denied: 'Twitter connection was cancelled.',
-        twitter_state_mismatch: 'Twitter auth failed (state mismatch). Please try again.',
-        twitter_no_verifier: 'Twitter auth failed — session expired. Please try again.',
-        twitter_failed: 'Twitter connection failed. Please try again.',
+        meta_state_mismatch: 'Meta authorization expired. Try again.',
+        meta_failed: 'Meta connection failed. Try again.',
+        twitter_denied: 'X connection was cancelled.',
+        twitter_state_mismatch: 'X authorization expired. Try again.',
+        twitter_no_verifier: 'X authorization expired. Try again.',
+        twitter_failed: 'X connection failed. Try again.',
         pinterest_denied: 'Pinterest connection was cancelled.',
-        pinterest_state_mismatch: 'Pinterest auth failed — session expired. Please try again.',
-        pinterest_failed: 'Pinterest connection failed. Please try again.',
+        pinterest_state_mismatch: 'Pinterest authorization expired. Try again.',
+        pinterest_failed: 'Pinterest connection failed. Try again.',
         tumblr_denied: 'Tumblr connection was cancelled.',
-        tumblr_state_mismatch: 'Tumblr auth failed — session expired. Please try again.',
-        tumblr_init_failed: 'Tumblr connection failed. Please try again later.',
-        tumblr_failed: 'Tumblr connection failed. Please try again.',
-        bluesky_failed: 'Bluesky connection failed. Check your handle and app password.',
+        tumblr_state_mismatch: 'Tumblr authorization expired. Try again.',
+        tumblr_init_failed: 'Tumblr connection failed. Try again later.',
+        tumblr_failed: 'Tumblr connection failed. Try again.',
+        bluesky_failed: 'Bluesky connection failed. Check the handle and app password.',
         telegram_failed: 'Telegram connection failed. Check the bot token and channel permissions.',
-        wordpress_failed: 'WordPress connection failed. Check the site URL and Application Password.',
+        wordpress_failed: 'WordPress connection failed. Check the site URL and application password.',
         youtube_denied: 'YouTube connection was cancelled.',
-        youtube_state_mismatch: 'YouTube authorization failed (state mismatch). Please try again.',
+        youtube_state_mismatch: 'YouTube authorization expired. Try again.',
         youtube_no_channel: 'This Google account has no YouTube channel. Create a channel, then connect again.',
-        youtube_config: 'YouTube is not configured on this server yet (missing Google client credentials).',
-        youtube_failed: 'YouTube connection failed. Check that the Google project has the YouTube Data API enabled.',
+        youtube_config: 'YouTube is not configured on this server yet.',
+        youtube_failed: 'YouTube connection failed. Check the Google project and API access.',
         tiktok_denied: 'TikTok connection was cancelled.',
-        tiktok_state_mismatch: 'TikTok authorization failed (state mismatch). Please try again.',
-        tiktok_config: 'TikTok is not configured on this server yet (missing client key/secret).',
-        tiktok_failed: 'TikTok connection failed. Check the app scopes and review status in the TikTok developer portal.',
+        tiktok_state_mismatch: 'TikTok authorization expired. Try again.',
+        tiktok_config: 'TikTok is not configured on this server yet.',
+        tiktok_failed: 'TikTok connection failed. Check the app review and scopes.',
         threads_denied: 'Threads connection was cancelled.',
-        threads_state_mismatch: 'Threads authorization failed (state mismatch). Please try again.',
-        threads_config: 'Threads is not configured on this server yet (missing Threads/Meta app credentials).',
-        threads_failed: 'Threads connection failed. Check the Threads API product, scopes and app review status.',
+        threads_state_mismatch: 'Threads authorization expired. Try again.',
+        threads_config: 'Threads is not configured on this server yet.',
+        threads_failed: 'Threads connection failed. Check the app product and review status.',
       }
-      showToast(msgs[error] || `Connection failed: ${error}`, true)
+      showToast(messages[error] || `Connection failed: ${error}`, true)
     }
   }, [searchParams])
 
-  useEffect(() => {
-    loadAccounts()
-  }, [])
+  useEffect(() => { loadAccounts() }, [])
 
   async function loadAccounts() {
     setLoading(true)
@@ -149,11 +184,11 @@ function AccountsContent() {
     }
   }
 
-  const disconnect = async (accountId: string) => {
-    if (!confirm('Disconnect this account? Scheduled posts targeting it will fail.')) return
-    setDisconnecting(accountId)
+  const disconnect = async (account: SocialAccount) => {
+    if (!confirm(`Disconnect ${account.name}? Scheduled posts targeting it will fail.`)) return
+    setDisconnecting(account.id)
     try {
-      await fetch(`/api/accounts/${accountId}`, { method: 'DELETE' })
+      await fetch(`/api/accounts/${account.id}`, { method: 'DELETE' })
       await loadAccounts()
       showToast('Account disconnected')
     } catch {
@@ -163,199 +198,209 @@ function AccountsContent() {
     }
   }
 
-  function showToast(msg: string, isError = false) {
-    setToast(isError ? `✕ ${msg}` : msg)
-    setTimeout(() => setToast(''), 4000)
+  function showToast(message: string, isError = false) {
+    setToast(isError ? `✕ ${message}` : message)
+    setTimeout(() => setToast(''), 4500)
   }
 
-  const platformOrder = ['LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'THREADS', 'TWITTER', 'BLUESKY', 'TELEGRAM', 'YOUTUBE', 'TIKTOK', 'WORDPRESS', 'PINTEREST', 'TUMBLR']
+  function openConnect(platformId: string) {
+    const path = CONNECT_PATHS[platformId]
+    if (!path) return
+    if (platformId === 'BLUESKY' || platformId === 'TELEGRAM' || platformId === 'WORDPRESS') router.push(path)
+    else window.location.href = path
+  }
+
+  const allAccounts = Object.values(accounts).flat()
+  const connectedCount = allAccounts.length
+  const platformCount = PLATFORM_ORDER.filter(id => (accounts[id] || []).length > 0).length
+  const setupCount = PLATFORM_ORDER.filter(id => platformConfig[id] && !platformConfig[id].configured).length
+  const healthEntries = allAccounts.filter(account => health[account.id])
+  const healthyCount = healthEntries.filter(account => health[account.id].identity === 'confirmed').length
+  const healthIssueCount = healthEntries.length - healthyCount
 
   return (
-    <div style={s.page}>
-      <div style={s.header}>
+    <div className={styles.page}>
+      <header className={styles.header}>
         <div>
-          <h1 style={s.h1}>Connected Accounts</h1>
-          <p style={s.sub}>Manage your social media connections. Each connected account can be targeted individually when publishing.</p>
+          <h1 className={styles.title}>Connected Accounts</h1>
+          <p className={styles.subtitle}>
+            Connect the accounts you publish from. Connected means the account authorized; provider approval may still limit publishing.
+          </p>
+        </div>
+        <div className={styles.headerActions}>
+          <button className={`${styles.button} ${styles.buttonPrimary}`} onClick={checkHealth} disabled={healthBusy}>
+            <Icon name="check" size={15} />
+            {healthBusy ? 'Checking…' : healthAt ? 'Re-check' : 'Check connections'}
+          </button>
+        </div>
+      </header>
+
+      <div className={styles.toolbar}>
+        <div className={styles.stats}>
+          <span className={`${styles.chip} ${connectedCount ? styles.chipGood : styles.chipMuted}`}>
+            {connectedCount} account{connectedCount === 1 ? '' : 's'}
+          </span>
+          <span className={styles.chip}>{platformCount} platform{platformCount === 1 ? '' : 's'}</span>
+          {setupCount > 0
+            ? <span className={`${styles.chip} ${styles.chipAmber}`}>{setupCount} setup required</span>
+            : <span className={`${styles.chip} ${styles.chipMuted}`}>All platforms configured</span>}
+          {healthAt && (
+            <span className={`${styles.chip} ${healthIssueCount ? styles.chipAmber : styles.chipGood}`}>
+              {healthyCount}/{healthEntries.length} healthy
+            </span>
+          )}
+        </div>
+        <div className={styles.toolbarActions}>
+          {healthAt && (
+            <button className={styles.button} onClick={() => setHealthOpen(open => !open)}>
+              {healthOpen ? 'Hide health' : 'View health'}
+            </button>
+          )}
         </div>
       </div>
 
-      {loading ? (
-        <div style={{ color: '#777790', fontSize: 14, padding: 40, textAlign: 'center' }}>Loading accounts...</div>
-      ) : (
-        <>
-        {mediaConfig && !mediaConfig.cloudinaryConfigured && (
-          <div style={s.warnBanner}>
-            <strong>Media uploads unavailable.</strong> Cloudinary is not configured on this server
-            {mediaConfig.missing.length > 0 && ` (missing ${mediaConfig.missing.join(', ')})`}. Text-only publishing still works.
-          </div>
-        )}
-        <div style={s.grid}>
-          {/* Connection health */}
-          <div style={{ border: '1px solid #ececf3', borderRadius: 12, padding: 14, marginBottom: 16, background: '#fff' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <div>
-                <div style={{ fontSize: 14, fontWeight: 600, color: '#1c1c2e' }}>Connection health</div>
-                <div style={{ fontSize: 11, color: '#8888a0' }}>
-                  Non-destructive identity checks. Publishing permission is not inferred from identity alone.
-                  {healthAt && ` Last checked ${new Date(healthAt).toLocaleTimeString('en-GB')}.`}
-                </div>
-              </div>
-              <button onClick={checkHealth} disabled={healthBusy} style={{ padding: '8px 14px', minHeight: 38, borderRadius: 8, border: '1px solid #7c6eff', background: '#7c6eff', color: '#fff', cursor: 'pointer', fontSize: 12 }}>
-                {healthBusy ? 'Checking…' : 'Check all connections'}
-              </button>
-            </div>
-            {healthError && <div style={{ marginTop: 8, fontSize: 12, color: '#d94040' }}>{healthError}</div>}
-            {Object.keys(health).length > 0 && (
-              <div style={{ marginTop: 10, display: 'grid', gap: 6 }}>
-                {Object.values(accounts).flat().filter((a) => health[a.id]).map((a) => {
-                  const h = health[a.id]
-                  const label = h.identity === 'confirmed' ? 'Healthy' : h.reconnectRequired ? 'Reconnect required' : h.identity === 'failed' ? 'Check failed' : 'Unverified'
-                  const color = h.identity === 'confirmed' ? '#1a9e65' : h.reconnectRequired ? '#d94040' : '#b26a00'
-                  return (
-                    <div key={a.id} style={{ display: 'flex', gap: 8, alignItems: 'baseline', fontSize: 12, flexWrap: 'wrap' }}>
-                      <span style={{ fontWeight: 600, color: '#2a2a3e' }}>{a.name}</span>
-                      <span style={{ color }}>{label}</span>
-                      {h.error && <span style={{ color: '#8888a0' }}>· {h.error}</span>}
-                      {h.videoDetail && <span style={{ color: '#8888a0' }}>· {h.videoDetail}</span>}
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-            {!healthBusy && healthAt && Object.values(health).every((h) => h.identity === 'confirmed') && (
-              <div style={{ marginTop: 8, fontSize: 12, color: '#1a9e65' }}>All connected accounts answered their identity check.</div>
-            )}
-          </div>
+      {mediaConfig && !mediaConfig.cloudinaryConfigured && (
+        <div className={styles.mediaBanner}>
+          <Icon name="alert" size={16} style={{ marginTop: 1 }} />
+          <span><strong>Media uploads are disabled.</strong> Cloudinary is not configured on this server. Text-only publishing still works.</span>
+        </div>
+      )}
 
-          {platformOrder.map(platformId => {
-            const p = PLATFORMS[platformId as keyof typeof PLATFORMS] as any
-            if (!p) return null
+      {healthOpen && (
+        <section className={styles.healthPanel} aria-label="Connection health">
+          {healthError ? (
+            <div className={styles.healthEmpty}>{healthError}</div>
+          ) : healthEntries.length === 0 ? (
+            <div className={styles.healthEmpty}>No connected accounts to check yet.</div>
+          ) : (
+            <div className={styles.healthGrid}>
+              {healthEntries.map(account => {
+                const result = health[account.id]
+                const label = result.identity === 'confirmed' ? 'Healthy'
+                  : result.reconnectRequired ? 'Reconnect required'
+                    : result.identity === 'failed' ? 'Check failed' : 'Unverified'
+                const tone = result.identity === 'confirmed' ? styles.healthGood
+                  : result.reconnectRequired ? styles.healthWarn : styles.healthBad
+                return (
+                  <div key={account.id} className={styles.healthRow}>
+                    <span className={styles.healthName}>{account.name}</span>
+                    <span className={tone}>{label}</span>
+                    {(result.error || result.videoDetail) && (
+                      <span className={styles.healthDetail}>· {result.error || result.videoDetail}</span>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+          {healthAt && <div className={styles.healthEmpty} style={{ marginTop: 8 }}>Last checked {new Date(healthAt).toLocaleString('en-GB')}. Identity checks do not prove publishing permission.</div>}
+        </section>
+      )}
+
+      {loading ? (
+        <div className={styles.healthEmpty} style={{ padding: '32px 0', textAlign: 'center' }}>Loading accounts...</div>
+      ) : (
+        <div className={styles.grid}>
+          {PLATFORM_ORDER.map(platformId => {
+            const capability = PLATFORMS[platformId as keyof typeof PLATFORMS]
+            if (!capability) return null
             const platformAccounts = accounts[platformId] || []
-            const connectPath = CONNECT_PATHS[platformId]
             const config = platformConfig[platformId]
             const needsConfig = Boolean(config && !config.configured)
             const platformHealth = platformAccounts.map(account => health[account.id]).filter(Boolean)
-            const reconnectRequired = platformAccounts.some(account => account.isExpired) ||
-              platformHealth.some(result => result.reconnectRequired)
-            const checkFailed = !reconnectRequired && platformHealth.some(result => result.identity === 'failed')
-            const statusLabel = reconnectRequired ? 'Reconnect required'
-              : checkFailed ? 'Connection check failed'
-                : platformAccounts.length > 0 ? 'Connected'
-                  : needsConfig ? 'Configuration required' : 'Ready to connect'
-            const statusColor = reconnectRequired || checkFailed ? '#d94040'
-              : platformAccounts.length > 0 ? '#1a9e65'
-                : needsConfig ? '#b26a00' : '#777790'
-
+            const reconnectRequired = !needsConfig && (platformAccounts.some(account => account.isExpired) || platformHealth.some(result => result.reconnectRequired))
+            const checkFailed = !needsConfig && !reconnectRequired && platformHealth.some(result => result.identity === 'failed')
+            const status = needsConfig
+              ? { label: 'Setup required', className: styles.statusSetup }
+              : reconnectRequired
+                ? { label: 'Reconnect', className: styles.statusReconnect }
+                : checkFailed
+                  ? { label: 'Check failed', className: styles.statusFailed }
+                  : platformAccounts.length > 0
+                    ? { label: 'Connected', className: styles.statusConnected }
+                    : { label: 'Ready to connect', className: styles.statusReady }
+            const tint = `${capability.color}18`
+            const note = 'note' in capability ? capability.note : null
             return (
-              <div key={platformId} style={s.card}>
-                {/* Card header */}
-                <div style={s.cardHeader}>
-                  <div style={{ width: 34, height: 34, borderRadius: 8, background: p.color + '22', color: p.color, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, fontWeight: 700, flexShrink: 0 }}>
-                    {p.icon}
+              <article key={platformId} className={styles.card} style={{ '--platform-color': capability.color, '--platform-tint': tint } as React.CSSProperties}>
+                <div className={styles.cardHead}>
+                  <span className={styles.platformBadge}><PlatformIcon platform={platformId} size={19} /></span>
+                  <div className={styles.cardTitle}>
+                    <h3>{capability.name}</h3>
+                    <span>{platformAccounts.length} connected</span>
                   </div>
-                  <div style={{ flex: 1 }}>
-                    <div style={s.platformName}>{p.name}</div>
-                    <div style={s.platformSub}>{platformAccounts.length} connected</div>
-                  </div>
-                  <span style={{ fontSize: 10, fontWeight: 600, color: statusColor, background: statusColor + '14', border: `1px solid ${statusColor}33`, borderRadius: 20, padding: '3px 8px', whiteSpace: 'nowrap' }}>
-                    {statusLabel}
-                  </span>
+                  <span className={`${styles.status} ${status.className}`}>{status.label}</span>
                 </div>
 
-                {/* Account list */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
+                <div className={styles.accountList}>
                   {platformAccounts.length === 0 ? (
-                    <div style={s.emptySlot}>No accounts connected</div>
-                  ) : (
-                    platformAccounts.map(acc => (
-                      <div key={acc.id} style={s.accountRow}>
-                        <div style={{ width: 26, height: 26, borderRadius: '50%', background: p.color + '33', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, fontWeight: 700, color: p.color, flexShrink: 0, overflow: 'hidden' }}>
-                          {acc.avatarUrl
-                            ? <img src={acc.avatarUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                            : acc.name.charAt(0).toUpperCase()
-                          }
-                        </div>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontSize: 13, color: '#2a2a3e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{acc.name}</div>
-                          {acc.handle && <div style={{ fontSize: 11, color: '#888899' }}>{acc.handle}</div>}
-                          {acc.isExpired && <div style={{ fontSize: 10, color: '#d94040' }}>Reconnect required</div>}
-                        </div>
-                        <div style={{ width: 7, height: 7, borderRadius: '50%', background: acc.isExpired ? '#d94040' : '#1a9e65', flexShrink: 0 }} />
-                        <button
-                          style={s.disconnectBtn}
-                          onClick={() => disconnect(acc.id)}
-                          disabled={disconnecting === acc.id}
-                          title="Disconnect"
-                        >
-                          {disconnecting === acc.id ? '...' : '✕'}
-                        </button>
+                    <div className={styles.empty}>{needsConfig ? 'Connect after server setup' : 'No account connected'}</div>
+                  ) : platformAccounts.map(account => (
+                    <div key={account.id} className={styles.accountRow}>
+                      <span className={styles.avatar}>
+                        {account.avatarUrl ? <img src={account.avatarUrl} alt="" /> : account.name.charAt(0).toUpperCase()}
+                      </span>
+                      <div className={styles.accountMeta}>
+                        <div className={styles.accountName}>{account.name}</div>
+                        {account.handle && <div className={styles.accountHandle}>{account.handle}</div>}
                       </div>
-                    ))
-                  )}
+                      {account.isExpired
+                        ? <span className={`${styles.dot} ${styles.dotWarn}`} title="Reconnect required" />
+                        : <span className={`${styles.dot} ${styles.dotGood}`} title="Connected" />}
+                      <button
+                        className={styles.iconButton}
+                        onClick={() => disconnect(account)}
+                        disabled={disconnecting === account.id}
+                        title={`Disconnect ${account.name}`}
+                        aria-label={`Disconnect ${account.name}`}
+                      >
+                        <Icon name="close" size={14} />
+                      </button>
+                    </div>
+                  ))}
                 </div>
 
-                {/* Connect button */}
-                <button
-                  style={{ ...s.connectBtn, ...(needsConfig ? { opacity: 0.55, cursor: 'not-allowed' } : {}) }}
-                  disabled={needsConfig}
-                  title={needsConfig ? `Server setup required: ${config?.missing.join(', ')}` : undefined}
-                  onClick={() => {
-                    if (needsConfig) return
-                    // Token-based platforms go to a form; the rest trigger an OAuth redirect
-                    if (platformId === 'BLUESKY' || platformId === 'TELEGRAM' || platformId === 'WORDPRESS') router.push(connectPath)
-                    else window.location.href = connectPath
-                  }}
-                >
-                  {needsConfig ? 'Application configuration required' : `+ Connect ${platformAccounts.length > 0 ? 'another' : 'an'} account`}
-                </button>
+                <div className={styles.actions}>
+                  {reconnectRequired && !needsConfig && (
+                    <button className={styles.reconnect} onClick={() => openConnect(platformId)}>Reconnect</button>
+                  )}
+                  <button
+                    className={styles.connect}
+                    disabled={needsConfig}
+                    onClick={() => openConnect(platformId)}
+                    title={needsConfig ? 'Server setup is required first' : undefined}
+                  >
+                    {needsConfig ? 'Setup required' : platformAccounts.length > 0 ? '+ Add account' : '+ Connect account'}
+                  </button>
+                </div>
 
-                {needsConfig && (
-                  <div style={s.configBox}>
-                    Server setup required: set {config?.missing.join(', ')} in the environment. See env.example.
+                <details className={styles.details}>
+                  <summary>
+                    {needsConfig ? 'Setup' : 'Details'}
+                    <Icon name="chevron" size={12} />
+                  </summary>
+                  <div className={styles.detailsBody}>
+                    <div className={styles.capability}>{capabilitySummary(platformId, capability)}</div>
+                    {needsConfig && (
+                      <div className={styles.setup}>
+                        <strong>Server setup required.</strong> Add <code>{config?.missing.join(', ')}</code> to the server environment, then restart Postify. This is configuration, not a connection failure.
+                      </div>
+                    )}
+                    {note && <p className={styles.note}>{note}</p>}
+                    {capability.docsUrl && (
+                      <a className={styles.docs} href={capability.docsUrl} target="_blank" rel="noreferrer">
+                        Provider documentation <Icon name="link" size={12} />
+                      </a>
+                    )}
                   </div>
-                )}
-
-                {/* Notes */}
-                {p.note && (
-                  <div style={s.noteBox}>{p.note}</div>
-                )}
-              </div>
+                </details>
+              </article>
             )
           })}
         </div>
-        </>
       )}
 
-      {/* Toast */}
-      {toast && (
-        <div style={{
-          position: 'fixed', bottom: 24, right: 24,
-          background: '#ffffff', border: '1px solid rgba(0,0,0,0.12)',
-          borderRadius: 10, padding: '12px 16px', fontSize: 13, color: '#1a1a2e',
-          zIndex: 9999, maxWidth: 320,
-        }}>
-          {toast}
-        </div>
-      )}
+      {toast && <div className={styles.toast} role="status">{toast}</div>}
     </div>
   )
-}
-
-const s: Record<string, React.CSSProperties> = {
-  page: { padding: 24, minHeight: '100vh', background: '#f5f5f8' },
-  header: { marginBottom: 24 },
-  h1: { fontSize: 22, fontWeight: 600, color: '#1a1a2e', margin: '0 0 4px' },
-  sub: { fontSize: 13, color: '#777790', margin: 0 },
-  grid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 14 },
-  card: { background: '#ffffff', border: '1px solid rgba(0,0,0,0.08)', borderRadius: 12, padding: 18 },
-  cardHeader: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 },
-  platformName: { fontSize: 14, fontWeight: 600, color: '#1a1a2e' },
-  platformSub: { fontSize: 11, color: '#888899', marginTop: 1 },
-  accountRow: { display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px', borderRadius: 8, background: '#f0f0f5', border: '1px solid rgba(0,0,0,0.07)' },
-  emptySlot: { padding: '10px 12px', borderRadius: 8, background: '#f5f5f8', border: '1px dashed rgba(0,0,0,0.09)', fontSize: 12, color: '#aaaabc', textAlign: 'center' },
-  disconnectBtn: { background: 'none', border: 'none', color: '#aaaabc', cursor: 'pointer', fontSize: 12, padding: '2px 4px', borderRadius: 3, transition: 'color 0.15s', flexShrink: 0 },
-  connectBtn: { width: '100%', padding: '8px', background: 'none', border: '1px dashed rgba(0,0,0,0.12)', borderRadius: 8, color: '#888899', fontSize: 12, fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit', transition: 'all 0.15s' },
-  noteBox: { marginTop: 8, padding: '8px 10px', background: 'rgba(196,125,0,0.05)', border: '1px solid rgba(196,125,0,0.15)', borderRadius: 7, fontSize: 11, color: '#886644' },
-  configBox: { marginTop: 8, padding: '8px 10px', background: 'rgba(217,64,64,0.05)', border: '1px solid rgba(217,64,64,0.18)', borderRadius: 7, fontSize: 11, color: '#a33a3a' },
-  warnBanner: { marginBottom: 14, padding: '10px 14px', background: 'rgba(196,125,0,0.08)', border: '1px solid rgba(196,125,0,0.22)', borderRadius: 8, fontSize: 12, color: '#7a5200' },
 }

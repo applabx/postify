@@ -1,5 +1,13 @@
 # TODO.md
 
+## Production UX/UI remediation (2026-12-12)
+
+- [x] Responsive app shell (248/232/76px + mobile drawer), SVG navigation, unclipped labels/profile/sign-out.
+- [x] Compact Accounts redesign with header health summary, neutral setup states, expandable setup/capability details, correct provider-vs-Postify limits.
+- [x] App-wide spacing/overflow fixes: analytics grid, aligned pages, SVG icons, composer/save/schedule icons.
+- [x] Responsive browser acceptance at 1440/1280/1024/768/430/390/375/320; no overflow.
+- [ ] Authenticated production UI acceptance remains pending an owner session (not a code blocker).
+
 ## Cloudinary activation (2026-12-11)
 
 - [x] Corrected secret authenticated; real Admin API `usage` returns 200.

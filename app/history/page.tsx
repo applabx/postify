@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { PLATFORMS } from '@/lib/platforms'
+import { Icon } from '../icons'
 import { isInstagramMediaId, publicationLink } from '@/lib/publication-link'
 import { classifyRetryable, isTargetUncertain, uncertainDisplayMessage } from '@/lib/publishing-outcome'
 import { externalPostUrl } from '@/lib/external-link'
@@ -162,7 +163,7 @@ export default function HistoryPage() {
         <div style={s.emptyMsg}>Loading posts...</div>
       ) : posts.length === 0 ? (
         <div style={s.emptyCard}>
-          <div style={s.emptyIcon}>📋</div>
+          <div style={s.emptyIcon}><Icon name="history" size={30} /></div>
           <p style={s.emptyTitle}>No posts yet</p>
           <p style={s.emptySub}>Posts you publish will appear here</p>
         </div>
@@ -439,11 +440,11 @@ export default function HistoryPage() {
 }
 
 const s: Record<string, React.CSSProperties> = {
-  page: { padding: 24, minHeight: '100vh', background: '#f5f5f8', maxWidth: 860, margin: '0 auto' },
-  header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 },
+  page: { minHeight: '100vh', background: '#f5f5f8', maxWidth: 1100, margin: 0 },
+  header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 20 },
   h1: { fontSize: 22, fontWeight: 600, color: '#1a1a2e', margin: '0 0 4px' },
   sub: { fontSize: 13, color: '#777790', margin: 0 },
-  btnPrimary: { padding: '8px 16px', background: '#7c6eff', border: 'none', borderRadius: 8, color: 'white', fontSize: 13, fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit', textDecoration: 'none' },
+  btnPrimary: { padding: '8px 16px', background: '#7c6eff', border: 'none', borderRadius: 8, color: 'white', fontSize: 13, fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap', flexShrink: 0, textDecoration: 'none' },
   filterRow: { display: 'flex', gap: 6, marginBottom: 20, flexWrap: 'wrap' },
   filterBtn: { padding: '6px 14px', background: '#f0f0f5', border: '1px solid rgba(0,0,0,0.09)', borderRadius: 20, color: '#777790', fontSize: 12, cursor: 'pointer', fontFamily: 'inherit' },
   filterBtnActive: { background: 'rgba(124,110,255,0.10)', border: '1px solid rgba(124,110,255,0.35)', color: '#7c6eff' },

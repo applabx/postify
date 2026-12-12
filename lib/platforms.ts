@@ -22,7 +22,7 @@ export const PLATFORMS = {
       videoFormats: ['mp4'],
       maxVideoSizeBytes: 90 * 1024 * 1024,
     },
-    note: 'Native member video uses the LinkedIn Videos API (MP4, 3 seconds–30 minutes, up to 500 MB). Company Page video needs organization permissions that this app does not have.',
+    note: 'LinkedIn provider limit: MP4, 3 seconds–30 minutes, up to 500 MB. Postify caps every upload at 90 MiB. Company Page video needs organization permissions this app does not have.',
     docsUrl: 'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api',
   },
   FACEBOOK: {

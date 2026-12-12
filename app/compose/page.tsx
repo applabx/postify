@@ -5,6 +5,7 @@ import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import styles from './compose.module.css'
 import { countDestinationCharacters, detectMediaType, effectiveDestinationText, PLATFORMS, validateDestinationContent, type XTextParser } from '@/lib/platforms'
+import { Icon, PlatformIcon } from '../icons'
 import { APP_TZ, APP_TZ_LABEL, dayKeyInZone, formatInZone, validateSchedule, zonedTimeToUtc } from '@/lib/time'
 import { formatMiB, MAX_IMAGE_UPLOAD_BYTES, MAX_VIDEO_UPLOAD_BYTES } from '@/lib/upload-limits'
 import { YOUTUBE_SHORTS_GUIDANCE } from '@/lib/youtube-meta'
@@ -1231,7 +1232,7 @@ export default function ComposePage() {
                     aria-label={mediaKindOf(url) === 'video' ? 'Remove video' : 'Remove image'}
                     style={s.mediaRemove}
                     onClick={() => setMediaUrls(prev => prev.filter((_, j) => j !== i))}
-                  >✕</button>
+                  ><Icon name="close" size={14} /></button>
                 </div>
               ))}
             </div>
@@ -1330,7 +1331,7 @@ export default function ComposePage() {
                 return (
                   <div key={account.id} style={{ border: '1px solid rgba(0,0,0,0.09)', borderRadius: 10, padding: 12, background: '#fbfbfd' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                      <span style={{ width: 22, height: 22, borderRadius: 5, background: '#0085ff12', color: '#0085ff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 700 }}>☁</span>
+                      <span style={{ width: 22, height: 22, borderRadius: 5, background: '#0085ff12', color: '#0085ff', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><PlatformIcon platform="THREADS" size={14} /></span>
                       <div style={{ fontSize: 13, fontWeight: 600, color: '#1a1a2e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{account.name}</div>
                     </div>
                     <div style={s.inputLabel}>Video alt text (optional, up to 2,000 characters)</div>
@@ -1517,7 +1518,7 @@ export default function ComposePage() {
               return (
                 <details key={accountId} style={{ marginBottom: 6 }} open={Boolean(value)}>
                   <summary style={{ cursor: 'pointer', fontSize: 12, color: '#33334d', padding: '4px 0' }}>
-                    {PLATFORMS[platform as keyof typeof PLATFORMS]?.icon || '•'} {account?.name || accountId}
+                    <PlatformIcon platform={platform ?? ''} size={12} /> {account?.name || accountId}
                     {value ? ' · custom' : ''}
                   </summary>
                   <textarea
@@ -1618,14 +1619,14 @@ export default function ComposePage() {
             onClick={handleSaveDraft}
             disabled={draftBusy || publishing || uploading}
           >
-            {draftBusy ? 'Saving…' : '💾 Save draft'}
+            {draftBusy ? 'Saving…' : <><Icon name="save" size={14} /> Save draft</>}
           </button>
           <button
             style={{ ...s.btn, flex: 1, justifyContent: 'center', opacity: publishing || publishBlocked ? 0.5 : 1, cursor: publishBlocked ? 'not-allowed' : 'pointer' }}
             onClick={() => handlePublish(true)}
             disabled={publishing || publishBlocked || draftBusy || uploading}
           >
-            {uploading ? 'Uploading media…' : publishing ? 'Scheduling…' : '📅 Schedule'}
+            {uploading ? 'Uploading media…' : publishing ? 'Scheduling…' : <><Icon name="calendar" size={14} /> Schedule</>}
           </button>
           <button
             style={{ ...s.btnPrimary, flex: 2, justifyContent: 'center', opacity: publishing || publishBlocked ? 0.5 : 1, cursor: publishBlocked ? 'not-allowed' : 'pointer' }}
@@ -1694,8 +1695,8 @@ export default function ComposePage() {
                       }}
                       onClick={() => togglePlatformAll(platformId)}
                     >
-                      <div style={{ width: 26, height: 26, borderRadius: 6, background: p.color + '22', color: p.color, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700, flexShrink: 0 }}>
-                        {p.icon}
+                      <div style={{ width: 26, height: 26, borderRadius: 6, background: p.color + '22', color: p.color, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                        <PlatformIcon platform={platformId} size={15} />
                       </div>
                       <div style={{ flex: 1 }}>
                         <div style={{ fontSize: 13, fontWeight: 500, color: '#1a1a2e' }}>{p.name}</div>
@@ -1784,7 +1785,7 @@ export default function ComposePage() {
                     onClick={() => setPreviewAccountId(account.id)}
                     style={{ display: 'flex', alignItems: 'center', textAlign: 'left', gap: 8, padding: '6px 10px', borderRadius: 7, background: '#f0f0f5', cursor: 'pointer', border: `1px solid ${selected ? 'rgba(124,110,255,0.3)' : 'transparent'}` }}
                   >
-                    <span aria-hidden="true" style={{ width: 20, height: 20, flexShrink: 0, borderRadius: 5, background: platform.color + '22', color: platform.color, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 9, fontWeight: 700 }}>{platform.icon}</span>
+                    <span aria-hidden="true" style={{ width: 20, height: 20, flexShrink: 0, borderRadius: 5, background: platform.color + '22', color: platform.color, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><PlatformIcon platform={account.platform} size={12} /></span>
                     <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere', fontSize: 12, color: '#555570' }}>{account.name}</span>
                     <span style={{ fontSize: 11, fontFamily: 'monospace', color: over ? '#d94040' : warn ? '#c47d00' : '#1a9e65', background: over ? 'rgba(217,64,64,0.08)' : warn ? 'rgba(196,125,0,0.08)' : 'rgba(26,158,101,0.08)', padding: '2px 6px', borderRadius: 4 }}>
                       {account.platform === 'TWITTER' && !parseXText ? '…' : count}/{limit}
@@ -2066,7 +2067,7 @@ function YouTubeEditor({ account, value, onChange, uploadProgress, onUploadThumb
   return (
     <div style={{ border: '1px solid rgba(0,0,0,0.09)', borderRadius: 10, padding: 12, background: '#fbfbfd' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-        <span style={{ width: 22, height: 22, borderRadius: 5, background: '#ff000022', color: '#cc0000', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, fontWeight: 700 }}>▶</span>
+        <span style={{ width: 22, height: 22, borderRadius: 5, background: '#ff000022', color: '#cc0000', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><PlatformIcon platform="YOUTUBE" size={14} /></span>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 13, fontWeight: 600, color: '#1a1a2e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{account.name}</div>
           {account.handle && <div style={{ fontSize: 11, color: '#888899' }}>@{account.handle}</div>}

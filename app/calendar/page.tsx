@@ -350,7 +350,7 @@ export default function CalendarPage() {
 }
 
 const s: Record<string, React.CSSProperties> = {
-  wrap: { padding: 24, maxWidth: 1100, margin: '0 auto' },
+  wrap: { maxWidth: 1100, margin: 0 },
   header: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap', marginBottom: 14 },
   title: { fontSize: 20, margin: 0, color: '#1c1c2e' },
   sub: { fontSize: 12, color: '#8888a0', margin: '4px 0 0' },
