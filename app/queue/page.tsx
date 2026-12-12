@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import { PLATFORMS } from '@/lib/platforms'
+import { Icon } from '../icons'
 
 interface ScheduledPost {
   id: string
@@ -94,7 +95,7 @@ export default function QueuePage() {
         <div style={s.empty}>Loading scheduled posts...</div>
       ) : posts.length === 0 ? (
         <div style={s.emptyCard}>
-          <div style={s.emptyIcon}>⏱</div>
+          <div style={s.emptyIcon}><Icon name="queue" size={30} /></div>
           <p style={s.emptyTitle}>No scheduled posts</p>
           <p style={s.emptySub}>Posts you schedule will appear here</p>
           <a href="/compose" style={{ ...s.btnPrimary, marginTop: 16, display: 'inline-block', textDecoration: 'none' }}>Compose a post</a>
@@ -206,11 +207,11 @@ function Toast({ msg }: { msg: string }) {
 }
 
 const s: Record<string, React.CSSProperties> = {
-  page: { padding: 24, minHeight: '100vh', background: '#f5f5f8', maxWidth: 860, margin: '0 auto' },
+  page: { minHeight: '100vh', background: '#f5f5f8', maxWidth: 1100, margin: 0 },
   header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 28 },
   h1: { fontSize: 22, fontWeight: 600, color: '#1a1a2e', margin: '0 0 4px' },
   sub: { fontSize: 13, color: '#777790', margin: 0 },
-  btnPrimary: { padding: '8px 16px', background: '#7c6eff', border: 'none', borderRadius: 8, color: 'white', fontSize: 13, fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit' },
+  btnPrimary: { padding: '8px 16px', background: '#7c6eff', border: 'none', borderRadius: 8, color: 'white', fontSize: 13, fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap', flexShrink: 0 },
   btnGhost: { padding: '5px 10px', background: 'transparent', border: '1px solid rgba(0,0,0,0.12)', borderRadius: 6, color: '#555570', fontSize: 12, cursor: 'pointer', fontFamily: 'inherit' },
   btnDanger: { padding: '5px 10px', background: 'rgba(217,64,64,0.07)', border: '1px solid rgba(217,64,64,0.22)', borderRadius: 6, color: '#d94040', fontSize: 12, cursor: 'pointer', fontFamily: 'inherit' },
   dayLabel: { fontSize: 11, fontWeight: 600, letterSpacing: '0.08em', color: '#888899', textTransform: 'uppercase', marginBottom: 10, paddingLeft: 2 },
