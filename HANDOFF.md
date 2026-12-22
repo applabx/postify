@@ -2,6 +2,16 @@
 
 Update at the end of every session (keep it short).
 
+## POSTIFY-ANALYTICS-01 analytics foundation (2026-12-22)
+
+- Built in an isolated worktree `/var/lib/oc-dev-agents/worktrees/postify-social-analytics` on branch `feature/social-analytics`, based on remote master `f61941b4` (includes concurrent PRs #101–#103/OpenClaw internal publish + LinkedIn Company Page). Did not touch the concurrent account-activation workspace/processes or production DB.
+- Added full provider capability matrix (12 providers, verified official docs vs unverified assumptions), metric normalization rules and tests, additive analytics schema/migration `20261222180000_analytics_foundation`, brand resolution reusing explicit Brand rows + `POSTIFY_INTERNAL_BRANDS` + default virtual brand, snapshots/daily aggregates/sync state+receipts/content.
+- Implemented free collectors for LinkedIn Company Page (existing `rw_organization_admin` scopes), Bluesky public profile/feed, Telegram `getChatMemberCount`, Tumblr `user/info` + posts. LinkedIn Personal guarded on `r_member_postAnalytics`; Facebook paused by policy; X paid credits not approved (no calls); Instagram/Threads/YouTube/TikTok missing scopes; Pinterest verified but collector deferred to avoid board/user-account double counting.
+- Separate `postify:analytics` Bull queue with incremental/backfill windows, cursor pagination, rate-limit/Retry-After handling, retries, idempotent upserts, scheduled sync-all (default every 6h, configurable), fail-soft registration from worker/instrumentation; publishing queue behavior unchanged.
+- Rebuilt `/analytics` and `/api/analytics` into an executive dashboard (brand/platform/account drilldowns, UTC custom ranges, prior-period comparisons with coverage checks, KPI cards, trend charts, comparison tables, top content, freshness/blockers, publishing section, fixture banner) and added read-only `GET /api/internal/analytics/overview` + owner-only `POST /api/analytics/sync`.
+- Tests: 303/303 Node tests (incl. new analytics metrics/capabilities/collectors/dashboard/sync/queue/internal API tests), tsc clean, ESLint warning gate 28/29, `npx next build --webpack` success, worker bundle success, Playwright E2E 320–1440 px with zero overflow/console errors. Isolated fixture benchmark: 200 brands/1,000 accounts/240k daily rows → filtered brand ~0.2s, all-brands ~1.6–3.8s (CPU-dependent), response ~732 KB.
+- **Not deployed**: production remains `f61941b4` (health verified at session start: db/redis/queue/worker healthy, latest migration `20261222090000_internal_publish`, Cloudinary configured). Migration/deploy intentionally deferred until coordinated merge with the concurrent account-activation work is safe/authorized. See `docs/ANALYTICS_ARCHITECTURE.md` for full matrix/architecture/roadmap.
+
 ## Production UX/UI remediation (2026-12-12)
 
 - Replaced the 200px emoji sidebar with a responsive shell: 248px desktop, 232px at 1024–1279, 76px icon rail at 768–1023, and a mobile topbar/drawer below 768. Labels, logo, profile and sign-out no longer clip or wrap; consistent inline SVG icons throughout navigation, composer and empty states.

@@ -2,6 +2,7 @@ import { prisma } from './prisma'
 import { logger } from './logger'
 import { getSharedRedis, closeSharedRedis } from './redis'
 import { getPublishQueue, registerPublishProcessor } from './scheduler'
+import { closeAnalyticsQueue, registerAnalyticsWorker } from './analytics/queue'
 import { safeCaptureException } from './sentry'
 import { randomUUID } from 'node:crypto'
 import './env'
@@ -92,6 +93,12 @@ export async function startWorker(): Promise<void> {
   const queue = getPublishQueue()
   registerPublishProcessor(queue)
 
+  // Analytics runs on its own Bull queue and is started fail-soft: a Redis or
+  // scheduling problem in analytics must never disturb publishing workers.
+  void registerAnalyticsWorker().catch((err) => {
+    logger.error('analytics_worker_start_failed', { error: err instanceof Error ? err.message : 'unknown' })
+  })
+
   if (process.env.MEDIA_SELF_TEST === 'true') {
     // The dedicated worker is the one process guaranteed to start in split
     // deployments, so run the operator-triggered Cloudinary check here too.
@@ -146,6 +153,12 @@ export async function startWorker(): Promise<void> {
       await queue.close()
     } catch (err) {
       logger.error('worker_shutdown_queue_close_error', { error: (err as Error).message })
+    }
+
+    try {
+      await closeAnalyticsQueue()
+    } catch {
+      // Analytics queue shutdown is best-effort and must not block publish shutdown.
     }
 
     try {

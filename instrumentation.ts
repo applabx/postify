@@ -13,6 +13,14 @@ export async function register() {
       const queue = getPublishQueue()
       registerPublishProcessor(queue)
 
+      // Analytics has its own queue; fail-soft so an analytics/Redis problem
+      // never prevents the publishing processor from starting.
+      void import('./lib/analytics/queue')
+        .then(module => module.registerAnalyticsWorker())
+        .catch((err) => {
+          console.error('[App] Analytics worker registration failed (publishing unaffected):', err instanceof Error ? err.message : 'unknown')
+        })
+
       // The standalone server handles request shutdown. Stop dequeuing here
       // so in-flight jobs can drain without taking on another job.
       const pauseQueue = () => {

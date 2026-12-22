@@ -1,5 +1,23 @@
 # TODO.md
 
+## POSTIFY-ANALYTICS-01 — Social Intelligence and Analytics Foundation (2026-12-22)
+
+- [x] Worktree/branch isolation: `feature/social-analytics` at `/var/lib/oc-dev-agents/worktrees/postify-social-analytics`, based on remote master `f61941b4` (after concurrent PRs #101–#103); existing workspace/processes untouched.
+- [x] Existing analytics assessed: `/api/analytics` + `/analytics` only reported Postify publish volume, no provider metrics/snapshots/brand model.
+- [x] Verified provider analytics matrix for all 12 requested providers from official docs; scopes, approvals, quotas/costs, retention and blockers recorded in `lib/analytics/providers.ts` and `docs/ANALYTICS_ARCHITECTURE.md`.
+- [x] Additive Prisma schema + migration `20261222180000_analytics_foundation`: Brand grouping, account/content metric snapshots, daily aggregates, sync state/runs, canonical metric definitions; no existing column/OAuth change (SocialAccount gets optional nullable `brandId`).
+- [x] Metric normalization rules enforced in code/tests: missing ≠ 0, reach/non-additive never summed as period total or deduped people, follower snapshots never summed as period totals, weighted engagement rate, comparisons blocked on mismatched period length/coverage, provider metric name preserved.
+- [x] Free verified collectors implemented with fixtures/tests: LinkedIn Company Page (existing scopes), Bluesky public AppView, Telegram bot member count, Tumblr user-info/posts. LinkedIn Personal guarded (missing `r_member_postAnalytics`); Facebook paused; X paid not approved; Instagram/Threads/YouTube/TikTok missing scopes; Pinterest verified but dedupe deferred (board-vs-user account model).
+- [x] Synchronization: separate `postify:analytics` Bull queue, incremental/backfill windows with retention clamps, cursor pagination, rate-limit/Retry-After errors, retries/backoff, idempotent upserts, sync receipts, fail-soft worker registration; publishing queue/flow unchanged.
+- [x] Executive dashboard `/analytics` + `/api/analytics`: brand/platform/account drilldowns, UTC custom ranges, previous-period comparisons, KPI cards, charts, brand/platform tables, top content (Postify + historical), engagement/audience tiles, freshness/coverage + capability blockers, publishing section, fixture banner; responsive 320–1440 verified in browser.
+- [x] Read-only internal API `GET /api/internal/analytics/overview` (service bearer + brand allowlist, fail-closed, no tokens). Manual sync API `POST /api/analytics/sync` (owner only, reviewer read-only, rate-limited).
+- [x] Isolated fixture seeder `scripts/seed-analytics-fixtures.ts` (refuses production/remote DB; fixture credentials local-only).
+- [x] Tests: tsc, ESLint warning gate (28/29), 303 Node tests, production webpack build, worker build, Playwright browser E2E (all widths, drilldowns, filters, no console/page errors), 200-brand/1,000-account benchmark.
+- [ ] **Coordinated merge/deploy pending**: feature branch not merged to master/deployed; production remains `f61941b4` and migration is NOT applied in production while the concurrent social-account activation session is active (explicit instruction: no production DB changes during that work).
+- [ ] Post-merge: coordinated PR/merge + graceful container migration (`prisma migrate deploy` runs at start), verify `/analytics`, `/api/analytics`, `/api/internal/analytics/overview` on production with an authorized session; no owner terminal commands needed.
+- [ ] Provider approvals/reauth for richer analytics: LinkedIn `r_member_postAnalytics`; Meta `instagram_manage_insights` + App Review/Business Verification; Threads `threads_manage_insights`; YouTube `yt-analytics.readonly` + enable API; TikTok `user.info.stats` + `video.list`; Pinterest Standard access + board-account dedupe design; X paid credits owner approval (collector intentionally disabled); Facebook stays paused.
+- [ ] Roadmap next: per-post LinkedIn Page collector/live canaries, provider adapters for scope-gated providers, GA4/UTM connector, CSV/Excel/PDF exports, recommendation rules (FREE_ONLY), cache/rollup optimization for all-brands >200.
+
 ## Production UX/UI remediation (2026-12-12)
 
 - [x] Responsive app shell (248/232/76px + mobile drawer), SVG navigation, unclipped labels/profile/sign-out.
