@@ -157,13 +157,37 @@ export async function fetchLinkedInOrganizationHistory(
   let truncated = false
   let paginationComplete = true
 
+  // LinkedIn occasionally rejects optional finder params ("Invalid query parameters").
+  // Start with the documented parameter set and fall back progressively, caching the
+  // first accepted variant for subsequent pages of this request.
+  const variants: Array<(s: number) => Record<string, unknown>> = [
+    (s) => ({ author, q: 'author', count: pageSize, start: s, sortBy: 'LAST_MODIFIED' }),
+    (s) => ({ author, q: 'author', count: pageSize, start: s }),
+    (s) => ({ author, q: 'author', count: 50, start: s }),
+    (s) => ({ author, q: 'author', count: 10, start: s }),
+    (s) => ({ author, count: 10, start: s }),
+  ]
+  let variantIndex = 0
   while (pages < maxPages) {
-    const res = await http.get('https://api.linkedin.com/rest/posts', {
-      headers,
-      params: { author, q: 'author', count: pageSize, start, sortBy: 'LAST_MODIFIED' },
-      timeout: 20_000,
-      maxRedirects: 0,
-    })
+    let res
+    let lastError: unknown
+    for (; variantIndex < variants.length; variantIndex++) {
+      try {
+        res = await http.get('https://api.linkedin.com/rest/posts', {
+          headers,
+          params: variants[variantIndex](start),
+          timeout: 20_000,
+          maxRedirects: 0,
+        })
+        lastError = undefined
+        break
+      } catch (error) {
+        const status = (error as { response?: { status?: number } })?.response?.status
+        lastError = error
+        if (status !== 400) throw error
+      }
+    }
+    if (!res) throw lastError ?? new Error('LinkedIn posts finder failed')
     pages += 1
     const data = res.data as {
       elements?: Array<Record<string, unknown>>
