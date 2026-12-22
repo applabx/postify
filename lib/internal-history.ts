@@ -139,13 +139,15 @@ export async function fetchLinkedInOrganizationHistory(
   providerAccountId: string,
   options: { maxPages?: number; pageSize?: number } = {},
 ): Promise<ProviderHistoryResult> {
-  const maxPages = options.maxPages ?? 20
-  const pageSize = options.pageSize ?? 50
+  const maxPages = options.maxPages ?? 100
+  const pageSize = options.pageSize ?? 100
   const author = `urn:li:organization:${providerAccountId}`
   const headers = {
     Authorization: `Bearer ${accessToken}`,
+    Accept: 'application/json',
     'LinkedIn-Version': linkedInApiVersion(),
     'X-Restli-Protocol-Version': '2.0.0',
+    'X-RestLi-Method': 'FINDER',
   }
   const items: HistoryItem[] = []
   const seen = new Set<string>()
@@ -215,7 +217,7 @@ export async function fetchThreadsUserHistory(
   providerAccountId: string,
   options: { maxPages?: number; pageSize?: number } = {},
 ): Promise<ProviderHistoryResult> {
-  const maxPages = options.maxPages ?? 20
+  const maxPages = options.maxPages ?? 200
   const pageSize = options.pageSize ?? 100
   const items: HistoryItem[] = []
   const seen = new Set<string>()
@@ -293,7 +295,10 @@ function providerFailure(error: unknown): InternalApiResponse {
     return response(403, { ok: false, error: 'provider_permission_denied', definitive: true, providerStatus: status })
   }
   if (typeof status === 'number' && status >= 400 && status < 500) {
-    return response(422, { ok: false, error: 'provider_request_rejected', definitive: true, providerStatus: status })
+    const raw = e.response?.data as Record<string, unknown> | undefined
+    const nested = (raw?.error && typeof raw.error === 'object' ? raw.error as Record<string, unknown> : undefined)
+    const message = String(raw?.message ?? nested?.message ?? raw?.error_description ?? '').replace(/\s+/g, ' ').slice(0, 200)
+    return response(422, { ok: false, error: 'provider_request_rejected', definitive: true, providerStatus: status, ...(message ? { providerDetail: message } : {}) })
   }
   return response(502, { ok: false, error: 'provider_unavailable', definitive: true })
 }
