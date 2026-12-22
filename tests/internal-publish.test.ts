@@ -305,12 +305,25 @@ test('envelope enforces expiry, TTL, future issuance and content hashes', () => 
   if (!noUrlInCaption.ok) assert.equal(noUrlInCaption.error, 'article_url_not_in_caption')
 
   const unsupportedPlatform = verifyInternalEnvelope(
-    signInternalEnvelope(makePayload({ platform: 'linkedin' as never }), ENVELOPE_SECRET),
+    signInternalEnvelope(makePayload({ platform: 'youtube' as never }), ENVELOPE_SECRET),
     ENVELOPE_SECRET,
     NOW,
   )
   assert.equal(unsupportedPlatform.ok, false)
   if (!unsupportedPlatform.ok) assert.equal(unsupportedPlatform.status, 400)
+
+  const linkedinPlatform = verifyInternalEnvelope(
+    signInternalEnvelope(makePayload({
+      platform: 'linkedin',
+      accountId: 'linkedin-company-9cv9',
+      accountUrl: 'https://www.linkedin.com/company/9cv9',
+      destinationAccountId: 'acc_li',
+      providerAccountId: '13250249',
+    }), ENVELOPE_SECRET),
+    ENVELOPE_SECRET,
+    NOW,
+  )
+  assert.equal(linkedinPlatform.ok, true)
 })
 
 test('brand allowlist config fails closed and normalizes hosts', () => {
@@ -392,6 +405,59 @@ test('publishes synchronously once, records ledger and derives provider URL', as
   assert.equal(row.postId, 'post_1')
   assert.equal(row.providerPostId, '1234567890_999')
   assert.equal(row.providerUrl, 'https://www.facebook.com/1234567890/posts/999')
+})
+
+test('publishes a LinkedIn Company Page post via the bound Postify account', async () => {
+  const LINKEDIN_ACCOUNT: InternalAccountRow = {
+    id: 'acc_li',
+    userId: 'user_1',
+    platform: 'LINKEDIN',
+    accountType: 'PAGE',
+    externalId: '13250249',
+    name: '9cv9 | Vietnam Number One Career Platform',
+    handle: '9cv9',
+    isActive: true,
+    tokenExpiry: null,
+  }
+  const linkedinBrand = brandConfig({
+    platforms: ['linkedin'],
+    accounts: [
+      {
+        postifyAccountId: 'acc_li',
+        providerAccountId: '13250249',
+        accountUrl: 'https://www.linkedin.com/company/9cv9',
+        openclawAccountId: 'linkedin-company-9cv9',
+      },
+    ],
+  })
+  const { deps, calls, rows } = makeDeps({
+    env: { ...ENV, POSTIFY_INTERNAL_BRANDS: JSON.stringify({ '9cv9': linkedinBrand }) },
+    findAccountById: async id => id === 'acc_li' ? LINKEDIN_ACCOUNT : null,
+    findTarget: async () => ({
+      ...SUCCESS_TARGET,
+      id: 'target_li',
+      externalPostId: 'urn:li:share:1234567890',
+      socialAccount: { handle: '9cv9' },
+    }),
+  })
+  const payload = makePayload({
+    platform: 'linkedin',
+    accountId: 'linkedin-company-9cv9',
+    accountUrl: 'https://www.linkedin.com/company/9cv9',
+    destinationAccountId: 'acc_li',
+    providerAccountId: '13250249',
+    mediaUrl: null,
+    mediaHash: null,
+  })
+  const res = await handleInternalPublish(envelopeBody(payload), AUTH, deps)
+
+  assert.equal(res.status, 201)
+  assert.equal(res.body.status, 'published')
+  assert.equal(res.body.providerPostId, 'urn:li:share:1234567890')
+  assert.equal(res.body.providerUrl, 'https://www.linkedin.com/feed/update/urn:li:share:1234567890')
+  assert.equal(calls.ingestMedia.length, 0)
+  assert.deepEqual(calls.publishPost, ['post_1'])
+  assert.equal(rows.get(payload.executionId)?.status, 'PUBLISHED')
 })
 
 test('OpenClaw-managed posts never enter the Bull scheduler', () => {
