@@ -45,6 +45,9 @@ jobs:
         with:
           image-ref: postify:candidate
           severity: HIGH,CRITICAL
+          # trivy-action otherwise drops the severity filter for SARIF output,
+          # which makes exit-code fail on MEDIUM findings despite the gate above.
+          limit-severities-for-sarif: true
           exit-code: '1'
           ignore-unfixed: true
           format: sarif
