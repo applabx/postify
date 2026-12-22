@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { z } from 'zod'
 import { authOptions } from '@/lib/auth'
+import { prisma } from '@/lib/prisma'
+import { isOpenClawManagedSubmission } from '@/lib/openclaw-managed'
 import { reopenFailedTargets } from '@/lib/publish-retry'
 import { publishPost } from '@/lib/publisher'
 
@@ -19,6 +21,17 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   const { id } = await params
+  const owned = await prisma.post.findFirst({
+    where: { id, userId: session.user.id },
+    select: { submissionKey: true },
+  })
+  if (!owned) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (isOpenClawManagedSubmission(owned.submissionKey)) {
+    return NextResponse.json(
+      { error: 'This publication is managed by OpenClaw. Approve or reconcile it through OpenClaw; Postify will not re-dispatch it.' },
+      { status: 409 },
+    )
+  }
   const reopened = await reopenFailedTargets(id, session.user.id, new Date(body.data.expectedUpdatedAt))
   if (reopened.state === 'missing') return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (reopened.state === 'stale') {

@@ -243,3 +243,38 @@ model ScheduledJob {
   runAt     DateTime
   createdAt DateTime @default(now())
 }
+
+// Machine-to-machine publishing ledger for the OpenClaw control plane.
+// One row per signed approval execution. `executionId` is globally unique and
+// (approvalId, platform, destinationAccountId) is unique, so neither a retried
+// request nor a reused approval can dispatch a second provider publication.
+model InternalPublishExecution {
+  id                   String   @id @default(cuid())
+  executionId          String   @unique
+  approvalId           String
+  brandId              String
+  articleId            String
+  articleUrl           String   @db.Text
+  platform             Platform
+  destinationAccountId String
+  providerAccountId    String
+  ownerId              String
+  captionRevision      Int
+  captionHash          String
+  mediaHash            String?
+  mediaUrl             String?  @db.Text
+  requestHash          String
+  // DISPATCHING (claimed, outcome unknown) | PUBLISHED | FAILED | UNCERTAIN
+  status               String   @default("DISPATCHING")
+  postId               String?
+  providerPostId       String?
+  providerUrl          String?  @db.Text
+  providerStatus       String?
+  errorMessage         String?  @db.Text
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@unique([approvalId, platform, destinationAccountId], map: "InternalPublishExecution_approval_destination_key")
+  @@index([brandId, createdAt], map: "InternalPublishExecution_brand_created_idx")
+  @@index([postId], map: "InternalPublishExecution_post_idx")
+}

@@ -5,6 +5,7 @@ import { getFacebookReelStatus, getInstagramContainerStatus } from './oauth/meta
 import { getTikTokPublishStatus, tiktokVideoUrl } from './oauth/tiktok'
 import { getLinkedInVideoStatus } from './oauth/linkedin'
 import { getThreadsContainerStatus } from './oauth/threads'
+import { isOpenClawManagedSubmission } from './openclaw-managed'
 import {
   blueskyJobBlob,
   blueskyJobFailed,
@@ -91,6 +92,7 @@ export async function refreshDeliveredStatuses(options: { limit?: number; now?: 
       providerContainerId: true,
       providerUploadState: true,
       tiktokDelivery: true,
+      post: { select: { submissionKey: true } },
       socialAccount: { select: { platform: true, accessToken: true, pageToken: true, handle: true } },
     },
     orderBy: { post: { updatedAt: 'asc' } },
@@ -99,6 +101,9 @@ export async function refreshDeliveredStatuses(options: { limit?: number; now?: 
 
   let refreshed = 0
   for (const target of targets) {
+    // OpenClaw-managed executions are owned by OpenClaw's approval ledger;
+    // Postify's worker never continues or re-dispatches their targets.
+    if (isOpenClawManagedSubmission(target.post?.submissionKey)) continue
     try {
       if (target.socialAccount.platform === 'YOUTUBE' && target.externalPostId) {
         const token = decryptSecret(target.socialAccount.accessToken)

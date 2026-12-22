@@ -15,6 +15,7 @@ const PUBLIC_PREFIXES = [
   '/api/csrf',
   '/api/oauth/',       // OAuth routes have their own auth + need to work on redirect
   '/api/cron/',        // Cron routes have their own auth via CRON_SECRET
+  '/api/internal/',    // Machine routes authenticate with a service bearer + signed envelope
   '/_next/static',
   '/_next/image',
   '/favicon.ico',
@@ -64,6 +65,6 @@ export async function middleware(req: NextRequest) {
 // Apply to all paths except public ones
 export const config = {
   matcher: [
-    '/((?!login|register|forgot-password|reset-password|privacy|api/auth/|api/csrf|api/oauth/|api/cron/|_next/static|_next/image|favicon.ico|api/health).*)',
+    '/((?!login|register|forgot-password|reset-password|privacy|api/auth/|api/csrf|api/oauth/|api/cron/|api/internal/|_next/static|_next/image|favicon.ico|api/health).*)',
   ],
 }
