@@ -50,9 +50,9 @@ test('LinkedIn readiness checks identity with a read-only request and labels pub
   const original = http.defaults.adapter
   http.defaults.adapter = async config => {
     assert.equal(config.method, 'get')
-    assert.equal(config.url, 'https://api.linkedin.com/v2/userinfo')
+    assert.equal(config.url, 'https://api.linkedin.com/v2/me')
     assert.equal(config.maxRedirects, 0)
-    return { data: { sub: 'person-1' }, status: 200, statusText: 'OK', headers: {}, config }
+    return { data: { id: 'person-1' }, status: 200, statusText: 'OK', headers: {}, config }
   }
   try {
     const account = { platform: 'LINKEDIN', accessToken: encryptSecret('fixture-token'), externalId: 'person-1' } as SocialAccount

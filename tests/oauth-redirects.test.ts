@@ -38,14 +38,14 @@ test('redirectTo() falls back for local dev when env is unset', async () => {
 })
 
 // ─── Regression guard: LinkedIn OAuth scopes ─────────────────────────────────
-// w_member_social and offline_access are NOT provisioned on the production
-// LinkedIn app. Requesting them makes LinkedIn reject the entire
-// authorization request ("Bummer, something went wrong" + access_denied).
-// Guard: the auth URL must never contain those scopes until they are
-// provisioned and deliberately re-enabled.
+// The production LinkedIn app is the AppLabx Posting App (Community Management
+// API Standard Tier). It is provisioned for r_basicprofile, w_member_social,
+// rw_organization_admin, r_organization_social and w_organization_social —
+// and NOT for OpenID Connect (openid/profile/email) or offline_access.
+// Requesting an unprovisioned scope makes LinkedIn reject the whole request.
 
 test('LinkedIn auth URL requests EXACTLY the authorized scopes', async () => {
-  const { getLinkedInAuthUrl } = await import('../lib/oauth/linkedin')
+  const { getLinkedInAuthUrl, LINKEDIN_SCOPES } = await import('../lib/oauth/linkedin')
   process.env.NEXT_PUBLIC_APP_URL = 'https://postify.applabx.com'
   process.env.LINKEDIN_CLIENT_ID = 'test-client-id'
 
@@ -53,15 +53,21 @@ test('LinkedIn auth URL requests EXACTLY the authorized scopes', async () => {
   const params = new URL(url).searchParams
   const scope = params.get('scope')
 
-  // Exact scope string — verified against the LinkedIn Developer Console and
-  // LinkedIn's authorization endpoint (openid profile email w_member_social
-  // -> "Authorize" page; any other scope -> unauthorized/invalid_scope_error)
-  assert.equal(scope, 'openid profile email w_member_social',
-    `scope must be exactly "openid profile email w_member_social", got "${scope}"`)
+  // Exact scope string — verified in the LinkedIn Developer Console for the
+  // AppLabx Posting App (Community Management API, Standard Tier).
+  assert.deepEqual(LINKEDIN_SCOPES, [
+    'r_basicprofile',
+    'w_member_social',
+    'rw_organization_admin',
+    'r_organization_social',
+    'w_organization_social',
+  ])
+  assert.equal(scope, LINKEDIN_SCOPES.join(' '),
+    `scope must match the provisioned org + member scopes, got "${scope}"`)
 
-  // Hard-fail on every unauthorized scope, even if embedded
-  for (const forbidden of ['r_organization_admin', 'w_organization_social', 'offline_access']) {
-    assert.ok(!scope?.includes(forbidden), `unauthorized scope ${forbidden} present in ${scope}`)
+  // Hard-fail on every unprovisioned scope, even if embedded
+  for (const forbidden of ['openid', 'profile', 'email', 'offline_access']) {
+    assert.ok(!scope?.split(' ').includes(forbidden), `unprovisioned scope ${forbidden} present in ${scope}`)
   }
 
   // Redirect URI must use the public URL

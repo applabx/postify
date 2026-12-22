@@ -1406,8 +1406,7 @@ export default function ComposePage() {
           <div style={s.card}>
             <div style={s.cardLabel}>LinkedIn video</div>
             <div style={{ fontSize: 11, color: '#8888a0', marginBottom: 10 }}>
-              Native LinkedIn member video (MP4, 3 seconds–30 minutes). The post commentary comes from “Post Content” or this destination’s override.
-              Company Page video is not available with this app’s permissions.
+              Native LinkedIn video (MP4, 3 seconds–30 minutes) for personal profiles and Company Pages. The post commentary comes from “Post Content” or this destination’s override.
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               {selectedAccounts.filter(account => account.platform === 'LINKEDIN').map(account => {

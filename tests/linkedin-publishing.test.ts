@@ -333,25 +333,67 @@ test('LinkedIn publish: expired token fails fast without calling the API', { ski
   }
 })
 
-test('LinkedIn Company Pages are refused before contacting LinkedIn', { skip }, async () => {
+test('LinkedIn Company Pages publish as the organization URN stored in pageId', { skip }, async () => {
   const { prisma } = await import('../lib/prisma')
   const { encryptSecret } = await import('../lib/secrets')
   const { http } = await import('../lib/oauth/http')
   const { publishPost } = await import('../lib/publisher')
 
   let url = ''
+  let author = ''
   const originalAdapter = http.defaults.adapter
   http.defaults.adapter = (async (config: any) => {
     url = String(config.url)
-    return { data: { id: 'urn:li:share:page1' }, status: 201, headers: {}, config }
+    try { author = JSON.parse(String(config.data)).author } catch {}
+    return { data: {}, status: 201, headers: { 'x-restli-id': 'urn:li:share:page1' }, config }
   }) as any
 
   const user = await prisma.user.create({ data: { email: `li-page-${Date.now()}@test.invalid` } })
   try {
     const acc = await prisma.socialAccount.create({
       data: {
-        userId: user.id, platform: 'LINKEDIN', accountType: 'PAGE', externalId: 'org-1',
+        userId: user.id, platform: 'LINKEDIN', accountType: 'PAGE', externalId: '1',
         name: 'Org', accessToken: encryptSecret('t'), pageId: 'urn:li:organization:1',
+        tokenExpiry: new Date(Date.now() + 86_400_000),
+      },
+    })
+    const post = await prisma.post.create({
+      data: {
+        userId: user.id, text: 'page', mediaUrls: [], mediaTypes: [], status: 'PUBLISHING',
+        targets: { create: [{ socialAccountId: acc.id }] },
+      },
+    })
+    const r = await publishPost(post.id)
+    assert.equal(r.successCount, 1)
+    assert.equal(r.failCount, 0)
+    assert.match(url, /\/rest\/posts$/)
+    assert.equal(author, 'urn:li:organization:1')
+    const target = await prisma.postTarget.findFirstOrThrow({ where: { postId: post.id } })
+    assert.equal(target.status, 'SUCCESS')
+    assert.equal(target.externalPostId, 'urn:li:share:page1')
+  } finally {
+    http.defaults.adapter = originalAdapter
+    await prisma.post.deleteMany({ where: { userId: user.id } })
+    await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
+  }
+})
+
+test('LinkedIn Company Page with a non-organization pageId is refused before contacting LinkedIn', { skip }, async () => {
+  const { prisma } = await import('../lib/prisma')
+  const { encryptSecret } = await import('../lib/secrets')
+  const { http } = await import('../lib/oauth/http')
+  const { publishPost } = await import('../lib/publisher')
+
+  let calls = 0
+  const originalAdapter = http.defaults.adapter
+  http.defaults.adapter = (async () => { calls++; throw new Error('should not be called') }) as any
+
+  const user = await prisma.user.create({ data: { email: `li-page-bad-${Date.now()}@test.invalid` } })
+  try {
+    const acc = await prisma.socialAccount.create({
+      data: {
+        userId: user.id, platform: 'LINKEDIN', accountType: 'PAGE', externalId: 'org-1',
+        name: 'Org', accessToken: encryptSecret('t'), pageId: 'not-an-organization-urn',
         tokenExpiry: new Date(Date.now() + 86_400_000),
       },
     })
@@ -364,9 +406,9 @@ test('LinkedIn Company Pages are refused before contacting LinkedIn', { skip }, 
     const r = await publishPost(post.id)
     assert.equal(r.successCount, 0)
     assert.equal(r.failCount, 1)
-    assert.equal(url, '')
+    assert.equal(calls, 0)
     const target = await prisma.postTarget.findFirstOrThrow({ where: { postId: post.id } })
-    assert.match(target.errorMessage ?? '', /Company Page publishing requires approval/)
+    assert.match(target.errorMessage ?? '', /Reconnect this LinkedIn Company Page/)
   } finally {
     http.defaults.adapter = originalAdapter
     await prisma.post.deleteMany({ where: { userId: user.id } })
@@ -458,6 +500,6 @@ test('LinkedIn validates member URNs and version configuration', async () => {
   assert.equal(linkedInApiVersion('202506'), '202611')
   assert.throws(() => linkedInApiVersion('202613'), /version configuration/)
   await assert.rejects(postToLinkedInMember({
-    accessToken: 'unused', authorUrn: 'urn:li:organization:123', text: 'blocked',
-  }), /personal-profile author/)
+    accessToken: 'unused', authorUrn: 'urn:li:group:123', text: 'blocked',
+  }), /personal-profile or organization author/)
 })

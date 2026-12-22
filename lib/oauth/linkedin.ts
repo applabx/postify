@@ -4,27 +4,26 @@ const LINKEDIN_API = 'https://api.linkedin.com/v2'
 const LINKEDIN_AUTH = 'https://www.linkedin.com/oauth/v2'
 
 // ─── Step 1: Generate the OAuth URL the user clicks ─────────────────────────
+// Scopes provisioned on the AppLabx Posting App (Community Management API,
+// Standard Tier, verified in the LinkedIn Developer Console):
+//   r_basicprofile          -> member profile via /v2/me
+//   w_member_social         -> publish as the member
+//   rw_organization_admin   -> list organizations the member administers
+//   r_organization_social   -> read organization (Company Page) posts
+//   w_organization_social   -> publish as an organization (Company Page)
+// The app is NOT provisioned for Sign In with OpenID Connect (openid/profile/
+// email) or offline_access — requesting those makes LinkedIn reject the whole
+// authorization request. Keep this list in sync with the Developer Console.
+export const LINKEDIN_SCOPES = [
+  'r_basicprofile',
+  'w_member_social',
+  'rw_organization_admin',
+  'r_organization_social',
+  'w_organization_social',
+]
+
 export function getLinkedInAuthUrl(state: string, appOrigin?: string): string {
-  // NOTE: scope set verified against LinkedIn itself (2026-08-05, direct
-  // authorization-endpoint probes with client_id 86q9m9ka37vvqo) AND the
-  // LinkedIn Developer Console:
-  //   openid profile email                      -> LinkedIn "Authorize" page (OK)
-  //   + w_member_social                         -> LinkedIn "Authorize" page (OK)
-  //   + r_organization_admin                    -> unauthorized_scope_error
-  //   + w_organization_social                   -> unauthorized_scope_error
-  //   + offline_access                          -> invalid_scope_error
-  // The production LinkedIn app is authorized ONLY for the Sign In with
-  // LinkedIn using OpenID Connect product (openid profile email) and
-  // Share on LinkedIn (w_member_social). Requesting any other scope makes
-  // LinkedIn reject the ENTIRE request ("Bummer, something went wrong").
-  // Re-add org scopes ONLY after LinkedIn app review grants them and the
-  // probe returns the Authorize page without an error.
-  const scopes = [
-    'openid',
-    'profile',
-    'email',
-    'w_member_social',
-  ].join(' ')
+  const scopes = LINKEDIN_SCOPES.join(' ')
   const origin = appOrigin || process.env.NEXT_PUBLIC_APP_URL!
   const redirectUri = `${origin}/api/oauth/linkedin/callback`
 
@@ -77,63 +76,101 @@ export async function exchangeLinkedInCode(code: string, appOrigin?: string): Pr
 }
 
 // ─── Step 3: Get the user's own profile (for linking to our User) ─────────────
+// The AppLabx Posting App is provisioned for r_basicprofile (not OpenID
+// Connect), so the member identity comes from /v2/me rather than /userinfo.
 export async function getLinkedInProfile(accessToken: string): Promise<{
   id: string
   name: string
   email?: string
   picture?: string
 }> {
-  const res = await http.get(`${LINKEDIN_API}/userinfo`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
+  const res = await http.get(`${LINKEDIN_API}/me`, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'X-Restli-Protocol-Version': '2.0.0',
+    },
   })
-  const profile = res.data
-  if (typeof profile?.sub !== 'string' || !LINKEDIN_MEMBER_ID.test(profile.sub)) {
+  const profile = res.data as {
+    id?: string
+    localizedFirstName?: string
+    localizedLastName?: string
+    firstName?: { localized?: { en_US?: string }; preferredLocale?: { country?: string; language?: string } } | string
+    lastName?: { localized?: { en_US?: string } } | string
+    profilePicture?: {
+      'displayImage~'?: {
+        elements?: Array<{ identifiers?: Array<{ identifier?: string }> }>
+      }
+    }
+  }
+  if (typeof profile?.id !== 'string' || !LINKEDIN_MEMBER_ID.test(profile.id)) {
     throw new Error('LinkedIn did not return a valid member identity')
   }
+  const first = profile.localizedFirstName
+    || (typeof profile.firstName === 'string' ? profile.firstName : profile.firstName?.localized?.en_US)
+    || ''
+  const last = profile.localizedLastName
+    || (typeof profile.lastName === 'string' ? profile.lastName : profile.lastName?.localized?.en_US)
+    || ''
+  const pictureElements = profile.profilePicture?.['displayImage~']?.elements ?? []
+  const picture = pictureElements[pictureElements.length - 1]?.identifiers?.[0]?.identifier
   return {
-    id: profile.sub,
-    name: profile.name || 'LinkedIn member',
-    email: profile.email,
-    picture: profile.picture,
+    id: profile.id,
+    name: `${first} ${last}`.trim() || 'LinkedIn member',
+    picture,
   }
 }
 
 // ─── Step 4: Get ALL Pages/Organizations this user admins ────────────────────
-// This is the key call — returns whatever pages they manage, not hardcoded ones
+// Uses the versioned Community Management API (requires rw_organization_admin).
 export async function getLinkedInAdminPages(accessToken: string): Promise<LinkedInPage[]> {
-  // Fetch all organizations where this person has ADMINISTRATOR role
-  const res = await http.get(`${LINKEDIN_API}/organizationAcls`, {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'LinkedIn-Version': '202304',
-    },
+  const headers = linkedInRestHeaders(accessToken)
+  const res = await http.get(`${LINKEDIN_REST}/organizationAcls`, {
+    headers,
     params: {
       q: 'roleAssignee',
       role: 'ADMINISTRATOR',
-      projection: '(elements*(organization~(id,name,vanityName,logoV2(original~:playbackUrl))))',
+      state: 'APPROVED',
       count: 50,
     },
   })
 
   const elements = (res.data.elements || []) as Array<{
-    'organization~'?: {
-      id?: string | number
-      name?: { localized?: { en_US?: string } } | string
-      vanityName?: string
-      logoV2?: { 'original~'?: { elements?: Array<{ identifiers?: Array<{ identifier?: string }> }> } }
-    }
+    organization?: string
+    organizationTarget?: string
+    role?: string
+    state?: string
   }>
 
-  const pages: LinkedInPage[] = elements.map((el) => {
-    const org = el['organization~']
-    return {
-      id: String(org?.id || ''),
-      urn: `urn:li:organization:${org?.id}`,
-      name: (typeof org?.name === 'string' ? org.name : org?.name?.localized?.en_US) || 'Unnamed Page',
-      vanityName: org?.vanityName,
-      logoUrl: org?.logoV2?.['original~']?.elements?.[0]?.identifiers?.[0]?.identifier,
+  const urns = [...new Set(
+    elements
+      .map(el => el.organization || el.organizationTarget || '')
+      .filter(urn => /^urn:li:organization:\d+$/.test(urn)),
+  )]
+
+  const pages = await Promise.all(urns.map(async (urn): Promise<LinkedInPage> => {
+    const id = urn.split(':').pop() as string
+    let name = `Organization ${id}`
+    let vanityName: string | undefined
+    let logoUrl: string | undefined
+    try {
+      const org = await http.get(`${LINKEDIN_REST}/organizations/${id}`, { headers })
+      const data = org.data as {
+        localizedName?: string
+        name?: { localized?: { en_US?: string } } | string
+        vanityName?: string
+        logoV2?: { 'original~'?: { elements?: Array<{ identifiers?: Array<{ identifier?: string }> }> } }
+      }
+      name = (typeof data.localizedName === 'string' && data.localizedName)
+        || (typeof data.name === 'string' ? data.name : data.name?.localized?.en_US)
+        || name
+      vanityName = data.vanityName
+      const logoElements = data.logoV2?.['original~']?.elements ?? []
+      logoUrl = logoElements[logoElements.length - 1]?.identifiers?.[0]?.identifier
+    } catch {
+      // Organization details are display-only; keep the URN usable for publishing.
     }
-  })
+    return { id, urn, name, vanityName, logoUrl }
+  }))
 
   return pages
 }
@@ -232,13 +269,13 @@ export interface LinkedInVideoSession {
   instructions: LinkedInVideoInstruction[]
 }
 
-/** Step 1: initialize a multipart video upload for a member. */
+/** Step 1: initialize a multipart video upload for a member or Company Page. */
 export async function initializeLinkedInVideoUpload(
   accessToken: string,
   ownerUrn: string,
   fileSizeBytes: number,
 ): Promise<LinkedInVideoSession> {
-  requireLinkedInMemberUrn(ownerUrn)
+  requireLinkedInAuthorUrn(ownerUrn)
   let res
   try {
     res = await withLinkedInRetry(() => http.post(
@@ -379,19 +416,22 @@ export interface LinkedInPage {
   logoUrl?: string
 }
 
-// ─── Member (personal profile) publishing ───────────────────────────────────
-// The production LinkedIn app is approved for "Share on LinkedIn"
-// (w_member_social) only. Personal publishing uses the versioned REST API:
-//   POST /rest/posts            (create a post as urn:li:person:{sub})
+// ─── Member (personal profile) and Company Page publishing ──────────────────
+// The production LinkedIn app (AppLabx Posting App) is approved for Share on
+// LinkedIn (w_member_social) and Community Management API Standard Tier
+// (rw_organization_admin, r_organization_social, w_organization_social).
+// Publishing uses the versioned REST API:
+//   POST /rest/posts            (as urn:li:person:{id} or urn:li:organization:{id})
 //   POST /rest/images           (initialize an image upload)
 //   PUT  <uploadUrl>            (binary upload)
-// Organization scopes are NOT approved; page publishing stays behind that gate.
+// Organization access is resolved at connect time via /rest/organizationAcls.
 
 // LINKEDIN_REST_ORIGIN is a local-fixture override; production uses api.linkedin.com.
 const LINKEDIN_REST_ORIGIN = process.env.LINKEDIN_REST_ORIGIN || 'https://api.linkedin.com'
 const LINKEDIN_REST = `${LINKEDIN_REST_ORIGIN}/rest`
 const LINKEDIN_MEMBER_ID = /^[A-Za-z0-9_-]+$/
 const LINKEDIN_MEMBER_URN = /^urn:li:person:[A-Za-z0-9_-]+$/
+const LINKEDIN_ORGANIZATION_URN = /^urn:li:organization:\d+$/
 
 // Active through November 2027 per LinkedIn's Marketing API migration table.
 export const DEFAULT_LINKEDIN_API_VERSION = '202611'
@@ -409,8 +449,19 @@ export function getLinkedInMemberUrn(memberId: string): string {
   return `urn:li:person:${memberId}`
 }
 
-function requireLinkedInMemberUrn(urn: string): void {
-  if (!LINKEDIN_MEMBER_URN.test(urn)) throw new Error('LinkedIn requires a valid personal-profile author')
+/** Accept a Company Page organization URN stored in SocialAccount.pageId. */
+export function getLinkedInOrganizationUrn(pageId: string | null | undefined): string {
+  const urn = (pageId || '').trim()
+  if (!LINKEDIN_ORGANIZATION_URN.test(urn)) {
+    throw new Error('Reconnect this LinkedIn Company Page before publishing')
+  }
+  return urn
+}
+
+function requireLinkedInAuthorUrn(urn: string): void {
+  if (!LINKEDIN_MEMBER_URN.test(urn) && !LINKEDIN_ORGANIZATION_URN.test(urn)) {
+    throw new Error('LinkedIn requires a valid personal-profile or organization author')
+  }
 }
 
 function linkedInRestHeaders(accessToken: string, extra: Record<string, string> = {}) {
@@ -493,7 +544,7 @@ export async function initializeLinkedInImageUpload(
   accessToken: string,
   ownerUrn: string
 ): Promise<LinkedInImageUpload> {
-  requireLinkedInMemberUrn(ownerUrn)
+  requireLinkedInAuthorUrn(ownerUrn)
   const headers = linkedInRestHeaders(accessToken, { 'Content-Type': 'application/json' })
   const res = await withLinkedInRetry(() =>
     http.post(
@@ -529,7 +580,8 @@ export async function uploadLinkedInImage(
 }
 
 /**
- * Publish as a member (personal profile). Returns the created post URN.
+ * Publish as a member (personal profile) or a Company Page (organization).
+ * Returns the created post URN.
  * Text is required by LinkedIn; images are optional (one image supported here).
  */
 export async function postToLinkedInMember(params: {
@@ -540,7 +592,7 @@ export async function postToLinkedInMember(params: {
   videoUrn?: string
   videoTitle?: string
 }): Promise<string> {
-  requireLinkedInMemberUrn(params.authorUrn)
+  requireLinkedInAuthorUrn(params.authorUrn)
   if (!params.text?.trim() && !params.imageUrn && !params.videoUrn) {
     throw new Error('LinkedIn requires text or an image')
   }

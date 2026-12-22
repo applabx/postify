@@ -12,7 +12,7 @@ export const PLATFORMS = {
     color: '#0077b5',
     charLimit: 3000,
     supportsMultiAccount: true,
-    accountTypes: ['PERSONAL'],
+    accountTypes: ['PERSONAL', 'PAGE'],
     mediaSupport: {
       image: true,
       video: true,
@@ -22,7 +22,7 @@ export const PLATFORMS = {
       videoFormats: ['mp4'],
       maxVideoSizeBytes: 90 * 1024 * 1024,
     },
-    note: 'LinkedIn provider limit: MP4, 3 seconds–30 minutes, up to 500 MB. Postify caps every upload at 90 MiB. Company Page video needs organization permissions this app does not have.',
+    note: 'LinkedIn provider limit: MP4, 3 seconds–30 minutes, up to 500 MB. Postify caps every upload at 90 MiB. Company Page publishing uses Community Management API organization permissions.',
     docsUrl: 'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api',
   },
   FACEBOOK: {
@@ -310,7 +310,7 @@ export function validateDestinationContent(content: DestinationContent, parseXTe
   const { name, charLimit, mediaSupport, accountTypes } = capability
 
   if (!(accountTypes as readonly string[]).includes(accountType)) {
-    if (platform === 'LINKEDIN') return 'LinkedIn Company Page publishing requires approval. Select a personal profile.'
+    if (platform === 'LINKEDIN') return 'Select a LinkedIn personal profile or Company Page you administer.'
     if (platform === 'FACEBOOK') return 'Publishing requires a connected Facebook Page.'
     if (platform === 'WORDPRESS') return 'Reconnect this WordPress site before publishing.'
     return `Publishing to this type of ${name} account is unavailable.`

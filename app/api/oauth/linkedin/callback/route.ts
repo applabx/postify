@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { exchangeLinkedInCode, getLinkedInProfile } from '@/lib/oauth/linkedin'
-import { prisma } from '@/lib/prisma'
+import {
+  exchangeLinkedInCode,
+  getLinkedInAdminPages,
+  getLinkedInProfile,
+  type LinkedInPage,
+} from '@/lib/oauth/linkedin'
 import { isValidOAuthState, clearOAuthStateCookie } from '@/lib/oauth-state'
-import { encryptSecret } from '@/lib/secrets'
+import { storeOAuthData } from '@/lib/oauth-temp-store'
 import { ensureSessionUser } from '@/lib/session-user'
 import { redirectTo } from '@/lib/redirect-url'
 import { oauthEvent, oauthError } from '@/lib/oauth/telemetry'
@@ -39,45 +43,27 @@ export async function GET(req: NextRequest) {
     // 1. Exchange code for access token
     const { accessToken, refreshToken, expiresIn } = await exchangeLinkedInCode(code)
 
-    // 2. Get user's LinkedIn profile
+    // 2. Get the member profile (r_basicprofile -> /v2/me)
     const profile = await getLinkedInProfile(accessToken)
 
-    const tokenExpiry = new Date(Date.now() + expiresIn * 1000)
+    // 3. Get the Company Pages this member administers (rw_organization_admin).
+    //    A failure here must not block connecting the personal profile.
+    let pages: LinkedInPage[] = []
+    try {
+      pages = await getLinkedInAdminPages(accessToken)
+    } catch (err) {
+      oauthError('linkedin', 'pages', err)
+    }
 
-    // The approved OAuth grant supports personal profiles.
-    await prisma.socialAccount.upsert({
-      where: {
-        userId_platform_externalId: {
-          userId: session.user.id,
-          platform: 'LINKEDIN',
-          externalId: profile.id,
-        },
-      },
-      update: {
-        accountType: 'PERSONAL',
-        pageId: null,
-        accessToken: encryptSecret(accessToken),
-        refreshToken: refreshToken ? encryptSecret(refreshToken) : undefined,
-        tokenExpiry,
-        name: profile.name,
-        avatarUrl: profile.picture,
-        isActive: true,
-      },
-      create: {
-        userId: session.user.id,
-        platform: 'LINKEDIN',
-        accountType: 'PERSONAL',
-        externalId: profile.id,
-        name: profile.name,
-        handle: profile.email,
-        avatarUrl: profile.picture,
-        accessToken: encryptSecret(accessToken),
-        refreshToken: refreshToken ? encryptSecret(refreshToken) : null,
-        tokenExpiry,
-        isActive: true,
-      },
-    })
-    const res = NextResponse.redirect(redirectTo('/accounts?success=linkedin'))
+    // 4. Stage the pending selection for the connect page and let the owner pick
+    //    the exact personal profile / Company Pages to connect.
+    const tokenExpiry = new Date(Date.now() + expiresIn * 1000).toISOString()
+    const key = storeOAuthData(
+      { provider: 'linkedin', accessToken, refreshToken, tokenExpiry, profile, pages },
+      session.user.id,
+    )
+
+    const res = NextResponse.redirect(redirectTo(`/accounts/connect/linkedin?key=${key}`))
     clearOAuthStateCookie(res, 'linkedin')
     oauthEvent('linkedin', 'callback', 'success')
     return res

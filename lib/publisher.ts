@@ -3,6 +3,7 @@ import { decryptSecret } from '@/lib/secrets'
 import {
   postToLinkedInMember,
   getLinkedInMemberUrn,
+  getLinkedInOrganizationUrn,
   LinkedInAmbiguousError,
   LinkedInVideoError,
   type LinkedInVideoUploadState,
@@ -374,8 +375,10 @@ async function publishToTarget(
 
   switch (acc.platform) {
     case 'LINKEDIN': {
-      if (acc.pageId) throw new Error('LinkedIn Company Page publishing requires approval. Select a personal profile.')
-      const authorUrn = getLinkedInMemberUrn(acc.externalId)
+      const isCompanyPage = acc.accountType === 'PAGE'
+      const authorUrn = isCompanyPage
+        ? getLinkedInOrganizationUrn(acc.pageId)
+        : getLinkedInMemberUrn(acc.externalId)
       const kind = mediaUrls.length === 1 ? (mediaTypes?.[0] ?? detectMediaType(mediaUrls[0])) : null
 
       if (kind === 'video') {
