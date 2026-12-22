@@ -132,8 +132,7 @@ function LinkedInConnectContent() {
             <strong>Connect my personal profile</strong> — publish as {data.profile.name}
             <br />
             <span style={{ color: '#77778c', fontSize: 12 }}>
-              Works with the approved “Share on LinkedIn” permission. Page publishing needs
-              LinkedIn&apos;s Community Management API approval.
+              Publishes as your personal profile using the approved “Share on LinkedIn” permission.
             </span>
           </span>
         </label>

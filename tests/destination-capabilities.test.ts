@@ -26,7 +26,9 @@ test('destination limits apply to the effective override and use shared text for
 })
 
 test('unsupported account types and unknown platforms are refused', () => {
-  assert.match(validateDestinationContent({ ...destination, accountType: 'PAGE' }) ?? '', /requires approval/)
+  // LinkedIn Company Pages are supported through the Community Management API.
+  assert.equal(validateDestinationContent({ ...destination, accountType: 'PAGE' }), null)
+  assert.match(validateDestinationContent({ ...destination, accountType: 'GROUP' }) ?? '', /LinkedIn personal profile or Company Page/)
   assert.match(validateDestinationContent({ ...destination, platform: 'FACEBOOK', accountType: 'GROUP' }) ?? '', /Facebook Page/)
   assert.match(validateDestinationContent({ ...destination, platform: 'MASTODON' }) ?? '', /unavailable/)
   assert.match(validateDestinationContent({ ...destination, platform: 'constructor' }) ?? '', /unavailable/)

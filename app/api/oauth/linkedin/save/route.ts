@@ -104,6 +104,8 @@ export async function POST(req: NextRequest) {
           },
         },
         update: {
+          accountType: 'PAGE',
+          pageId: page.urn,
           name: page.name,
           handle: page.vanityName,
           avatarUrl: page.logoUrl,

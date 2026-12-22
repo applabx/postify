@@ -1,7 +1,7 @@
 import type { SocialAccount } from '@prisma/client'
 import { decryptSecret } from './secrets'
 import { http } from './oauth/http'
-import { getLinkedInMemberUrn, linkedInApiVersion } from './oauth/linkedin'
+import { getLinkedInAdminPages, getLinkedInMemberUrn, linkedInApiVersion } from './oauth/linkedin'
 import { getFacebookPages, getInstagramAccount, getMetaEffectiveExpiry, getMetaTokenInfo, META_GRAPH_VERSION, type MetaTokenInfo } from './oauth/meta'
 import { inspectTelegramChannel } from './oauth/telegram'
 import { inspectWordPressSite, splitBasicCredential } from './oauth/wordpress'
@@ -32,11 +32,20 @@ export async function inspectProviderAccount(account: SocialAccount) {
   const token = decryptSecret(account.accessToken)
   switch (account.platform) {
     case 'LINKEDIN': {
-      const me = await http.get<{ sub: string }>('https://api.linkedin.com/v2/userinfo', bearer(token))
+      if (account.accountType === 'PAGE' && account.pageId) {
+        const pages = await getLinkedInAdminPages(token)
+        return {
+          version: linkedInApiVersion(),
+          tokenAccepted: true,
+          identityMatches: pages.some(page => page.urn === account.pageId),
+          publishAccess: 'unverified',
+        }
+      }
+      const me = await http.get<{ id: string }>('https://api.linkedin.com/v2/me', bearer(token))
       return {
         version: linkedInApiVersion(),
         tokenAccepted: true,
-        identityMatches: getLinkedInMemberUrn(me.data.sub) === getLinkedInMemberUrn(account.externalId),
+        identityMatches: getLinkedInMemberUrn(me.data.id) === getLinkedInMemberUrn(account.externalId),
         publishAccess: 'unverified',
       }
     }

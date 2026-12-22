@@ -37,13 +37,14 @@ after(() => {
 
 // ─── LinkedIn ─────────────────────────────────────────────────────────────────
 test('linkedin auth URL: exact scopes, redirect_uri, opaque state', async () => {
-  const { getLinkedInAuthUrl } = await import('../lib/oauth/linkedin')
+  const { getLinkedInAuthUrl, LINKEDIN_SCOPES } = await import('../lib/oauth/linkedin')
   const state = 'a'.repeat(32)
   const url = new URL(getLinkedInAuthUrl(state, APP_URL))
 
   assert.equal(url.origin + url.pathname, 'https://www.linkedin.com/oauth/v2/authorization')
-  // Production-hardened scope set — the entire request fails on any extra scope
-  assert.equal(url.searchParams.get('scope'), 'openid profile email w_member_social')
+  // Provisioned AppLabx Posting App scopes — the entire request fails on any unprovisioned scope
+  assert.equal(url.searchParams.get('scope'), LINKEDIN_SCOPES.join(' '))
+  assert.equal(url.searchParams.get('scope'), 'r_basicprofile w_member_social rw_organization_admin r_organization_social w_organization_social')
   assert.equal(url.searchParams.get('redirect_uri'), `${APP_URL}/api/oauth/linkedin/callback`)
   assert.equal(url.searchParams.get('response_type'), 'code')
   assert.equal(url.searchParams.get('state'), state)
