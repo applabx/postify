@@ -1,0 +1,206 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { http } from '../lib/oauth/http'
+import { handleInternalHistory } from '../lib/internal-history'
+import { encryptSecret } from '../lib/secrets'
+
+process.env.TOKEN_ENCRYPTION_KEY ||= 'test-only-encryption-key'
+
+const SERVICE_SECRET = 'history-test-secret-not-for-production'
+const AUTH = `Bearer ${SERVICE_SECRET}`
+const NOW = Date.parse('2026-12-23T10:00:00.000Z')
+
+const BRANDS = {
+  '9cv9': {
+    ownerEmail: 'owner@9cv9.test',
+    platforms: ['linkedin', 'threads'],
+    accounts: [
+      { postifyAccountId: 'acc_li', providerAccountId: '13250249', accountUrl: 'https://www.linkedin.com/company/9cv9', openclawAccountId: 'linkedin-company-9cv9' },
+      { postifyAccountId: 'acc_th', providerAccountId: '29317874814577975', accountUrl: 'https://www.threads.com/@9cv9official', openclawAccountId: 'threads-9cv9-official' },
+    ],
+    articleHosts: ['blog.9cv9.com'],
+    mediaHosts: ['blog.9cv9.com'],
+  },
+}
+
+const ENV = {
+  POSTIFY_INTERNAL_SERVICE_SECRET: SERVICE_SECRET,
+  POSTIFY_INTERNAL_BRANDS: JSON.stringify(BRANDS),
+}
+
+const ACCOUNTS: Record<string, any> = {
+  acc_li: {
+    id: 'acc_li', userId: 'user_1', platform: 'LINKEDIN', accountType: 'PAGE', externalId: '13250249',
+    name: '9cv9 | Vietnam Number One Career Platform', handle: '9cv9', isActive: true, tokenExpiry: null,
+    accessToken: encryptSecret('fixture-token'), refreshToken: null,
+  },
+  acc_th: {
+    id: 'acc_th', userId: 'user_1', platform: 'THREADS', accountType: 'PERSONAL', externalId: '29317874814577975',
+    name: '9cv9', handle: '9cv9official', isActive: true, tokenExpiry: null,
+    accessToken: encryptSecret('fixture-token'), refreshToken: null,
+  },
+}
+
+const baseDeps = {
+  env: ENV,
+  now: () => NOW,
+  findOwnerByEmail: async (email: string) => email.toLowerCase() === 'owner@9cv9.test' ? { id: 'user_1' } : null,
+  findAccountById: async (id: string) => ACCOUNTS[id] ?? null,
+  logError: () => {},
+  fetchLinkedInHistory: async () => ({
+    items: [{ providerPublicationId: 'urn:li:share:1', caption: 'Hello https://blog.9cv9.com/a/', publishedAt: '2026-12-20T10:00:00.000Z', url: 'https://www.linkedin.com/feed/update/urn:li:share:1', mediaIds: [], mediaType: 'text' }],
+    coverage: { platform: 'linkedin', pages: 1, retrieved: 1, pageSize: 50, truncated: false, paginationComplete: true, missingFields: { caption: 0, publishedAt: 0, url: 0, media: 1 }, oldestPublishedAt: '2026-12-20T10:00:00.000Z', newestPublishedAt: '2026-12-20T10:00:00.000Z', notes: [] },
+  }),
+  fetchThreadsHistory: async () => ({
+    items: [{ providerPublicationId: 'th-1', caption: 'Threads post', publishedAt: '2026-12-21T10:00:00.000Z', url: 'https://www.threads.com/@9cv9official/post/th-1', mediaIds: [], mediaType: 'text' }],
+    coverage: { platform: 'threads', pages: 1, retrieved: 1, pageSize: 100, truncated: false, paginationComplete: true, missingFields: { caption: 0, publishedAt: 0, url: 0, media: 1 }, oldestPublishedAt: '2026-12-21T10:00:00.000Z', newestPublishedAt: '2026-12-21T10:00:00.000Z', notes: [] },
+  }),
+}
+
+const LINKEDIN_BODY = { brandId: '9cv9', platform: 'linkedin', postifyAccountId: 'acc_li', providerAccountId: '13250249' }
+const THREADS_BODY = { brandId: '9cv9', platform: 'threads', postifyAccountId: 'acc_th', providerAccountId: '29317874814577975' }
+
+test('internal history requires service bearer and allowlisted destination', async () => {
+  const noAuth = await handleInternalHistory(LINKEDIN_BODY, null, baseDeps)
+  assert.equal(noAuth.status, 401)
+
+  const wrong = await handleInternalHistory(LINKEDIN_BODY, 'Bearer wrong', baseDeps)
+  assert.equal(wrong.status, 401)
+
+  const bad = await handleInternalHistory({ ...LINKEDIN_BODY, providerAccountId: '999' }, AUTH, baseDeps)
+  assert.equal(bad.status, 403)
+  assert.equal(bad.body.error, 'destination_not_authorized')
+
+  const mismatch = await handleInternalHistory(THREADS_BODY, AUTH, {
+    ...baseDeps,
+    findAccountById: async () => ({ ...ACCOUNTS.acc_th, externalId: 'other' }),
+  })
+  assert.equal(mismatch.status, 403)
+  assert.equal(mismatch.body.error, 'destination_mismatch')
+})
+
+test('internal history returns normalized LinkedIn/Threads items and coverage', async () => {
+  const li = await handleInternalHistory(LINKEDIN_BODY, AUTH, baseDeps)
+  assert.equal(li.status, 200)
+  assert.equal(li.body.ok, true)
+  assert.equal(li.body.platform, 'linkedin')
+  assert.equal((li.body.items as any[]).length, 1)
+  assert.equal((li.body.items as any[])[0].providerPublicationId, 'urn:li:share:1')
+  assert.equal((li.body.coverage as any).permissionsStatus, 'read_ok')
+
+  const th = await handleInternalHistory(THREADS_BODY, AUTH, baseDeps)
+  assert.equal(th.status, 200)
+  assert.equal((th.body.items as any[])[0].url, 'https://www.threads.com/@9cv9official/post/th-1')
+})
+
+test('internal history fails closed when the token is expired or provider denies access', async () => {
+  const expired = await handleInternalHistory(LINKEDIN_BODY, AUTH, {
+    ...baseDeps,
+    findAccountById: async () => ({ ...ACCOUNTS.acc_li, tokenExpiry: new Date(NOW - 1000) }),
+  })
+  assert.equal(expired.status, 401)
+  assert.equal(expired.body.error, 'provider_token_expired')
+
+  const denied = await handleInternalHistory(LINKEDIN_BODY, AUTH, {
+    ...baseDeps,
+    fetchLinkedInHistory: async () => {
+      const err = new Error('denied') as Error & { response?: unknown }
+      err.response = { status: 403, data: {} }
+      throw err
+    },
+  })
+  assert.equal(denied.status, 403)
+  assert.equal(denied.body.error, 'provider_permission_denied')
+
+  const rateLimited = await handleInternalHistory(LINKEDIN_BODY, AUTH, {
+    ...baseDeps,
+    fetchLinkedInHistory: async () => {
+      const err = new Error('limited') as Error & { response?: unknown }
+      err.response = { status: 429, headers: { 'retry-after': '60' }, data: {} }
+      throw err
+    },
+  })
+  assert.equal(rateLimited.status, 429)
+  assert.equal(rateLimited.body.error, 'provider_rate_limited')
+  assert.equal(rateLimited.body.retryAfter, '60')
+})
+
+test('LinkedIn provider history paginates with start/count and normalizes fields', async () => {
+  const original = http.defaults.adapter
+  const starts: string[] = []
+  http.defaults.adapter = (async (config: any) => {
+    assert.equal(config.method, 'get')
+    assert.equal(config.url, 'https://api.linkedin.com/rest/posts')
+    assert.equal(config.params.q, 'author')
+    assert.equal(config.params.author, 'urn:li:organization:13250249')
+    starts.push(String(config.params.start))
+    if (String(config.params.start) === '0') {
+      return {
+        data: {
+          elements: [{
+            id: 'urn:li:share:101',
+            commentary: 'First post https://blog.9cv9.com/a/',
+            publishedAt: Date.parse('2026-12-20T10:00:00Z'),
+            content: { media: { id: 'urn:li:image:abc' } },
+          }],
+          paging: { links: [{ rel: 'next' }] },
+        },
+        status: 200, headers: {}, config,
+      }
+    }
+    return {
+      data: { elements: [{ id: 'urn:li:share:102', commentary: 'Second post', createdAt: Date.parse('2026-12-21T10:00:00Z') }] },
+      status: 200, headers: {}, config,
+    }
+  }) as any
+  try {
+    const { fetchLinkedInOrganizationHistory } = await import('../lib/internal-history')
+    const res = await fetchLinkedInOrganizationHistory('token', '13250249', { pageSize: 1 })
+    assert.deepEqual(starts, ['0', '1'])
+    assert.equal(res.items.length, 2)
+    assert.equal(res.items[0].url, 'https://www.linkedin.com/feed/update/urn:li:share:101')
+    assert.deepEqual(res.items[0].mediaIds, ['urn:li:image:abc'])
+    assert.equal(res.items[1].caption, 'Second post')
+    assert.equal(res.coverage.pages, 2)
+    assert.equal(res.coverage.paginationComplete, true)
+  } finally {
+    http.defaults.adapter = original
+  }
+})
+
+test('Threads provider history follows cursors and normalizes fields', async () => {
+  const original = http.defaults.adapter
+  const cursors: string[] = []
+  http.defaults.adapter = (async (config: any) => {
+    assert.equal(config.method, 'get')
+    assert.match(String(config.url), /^https:\/\/graph\.threads\.net\/v1\.0\/29317874814577975\/threads$/)
+    cursors.push(String(config.params.after ?? 'first'))
+    if (!config.params.after) {
+      return {
+        data: {
+          data: [{ id: 'th-1', text: 'First', timestamp: '2026-12-20T10:00:00+0000', permalink: 'https://www.threads.com/@9cv9official/post/th-1', media_type: 'TEXT_POST' }],
+          paging: { cursors: { after: 'cursor-2' }, next: 'https://graph.threads.net/v1.0/29317874814577975/threads?after=cursor-2' },
+        },
+        status: 200, headers: {}, config,
+      }
+    }
+    return {
+      data: {
+        data: [{ id: 'th-2', text: 'Second', timestamp: '2026-12-21T10:00:00+0000', permalink: 'https://www.threads.com/@9cv9official/post/th-2', media_type: 'IMAGE', media_url: 'https://scontent.example/img.jpg' }],
+        paging: { cursors: { after: 'cursor-3' } },
+      },
+      status: 200, headers: {}, config,
+    }
+  }) as any
+  try {
+    const { fetchThreadsUserHistory } = await import('../lib/internal-history')
+    const res = await fetchThreadsUserHistory('token', '29317874814577975', { pageSize: 1 })
+    assert.deepEqual(cursors, ['first', 'cursor-2'])
+    assert.equal(res.items.length, 2)
+    assert.equal(res.items[0].publishedAt, '2026-12-20T10:00:00.000Z')
+    assert.deepEqual(res.items[1].mediaIds, ['https://scontent.example/img.jpg'])
+    assert.equal(res.coverage.truncated, false)
+  } finally {
+    http.defaults.adapter = original
+  }
+})
