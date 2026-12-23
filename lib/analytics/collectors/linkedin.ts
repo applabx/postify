@@ -489,20 +489,26 @@ async function fetchLinkedInPage(context: CollectorContext): Promise<CollectorCo
   const batchSize = envPositiveInt(env, 'ANALYTICS_LINKEDIN_POST_STATS_BATCH', 50, 100)
   let statsReturned = 0
 
-  function postStatsQuery(batch: string[], kind: 'shares' | 'ugcPosts', encodeIds: boolean): string {
-    const parts: Array<[string, string]> = [
+  function sharesStatsQuery(batch: string[], encodeIds: boolean): string {
+    return restliQuery([
       ['q', 'organizationalEntity'],
       ['organizationalEntity', encodeURIComponent(urn!)],
-    ]
-    if (kind === 'shares') {
-      parts.push(['shares', `List(${batch.map(id => (encodeIds ? encodeURIComponent(id) : id)).join(',')})`])
-    } else {
-      batch.forEach((id, index) => parts.push([`ugcPosts[${index}]`, encodeIds ? encodeURIComponent(id) : id]))
-    }
-    return restliQuery(parts)
+      ['shares', `List(${batch.map(id => (encodeIds ? encodeURIComponent(id) : id)).join(',')})`],
+    ])
   }
 
   async function fetchPostStatsBatch(batch: string[], kind: 'shares' | 'ugcPosts'): Promise<void> {
+    if (kind === 'ugcPosts') {
+      // LinkedIn's organization share statistics endpoint only accepts share
+      // URNs; the documented ugcPosts query parameter is rejected with HTTP
+      // 400 param validation. Leave legacy UGC posts without metrics rather
+      // than fabricating zeroes or burning provider calls on a known 400.
+      warnings.push({
+        code: 'post_statistics_ugc_unsupported',
+        message: `LinkedIn share statistics does not support ugcPost URNs (${batch.length} legacy UGC post${batch.length === 1 ? '' : 's'} skipped; metrics remain unavailable, not zero).`,
+      })
+      return
+    }
     async function attempt(query: string): Promise<LinkedInCollection | null | 'bad_request'> {
       httpRequests++
       try {
@@ -523,17 +529,16 @@ async function fetchLinkedInPage(context: CollectorContext): Promise<CollectorCo
         throw error
       }
     }
-    // LinkedIn accepts percent-encoded URNs for share lists, while the
-    // documented ugcPosts[0] array form expects raw URN values. Retry the
-    // alternate encoding on HTTP 400 before degrading to a warning.
-    let data = await attempt(postStatsQuery(batch, kind, true))
+    // LinkedIn accepts percent-encoded URNs for share lists; retry raw URNs
+    // on HTTP 400 before degrading to a warning.
+    let data = await attempt(sharesStatsQuery(batch, true))
     if (data === 'bad_request') {
-      data = await attempt(postStatsQuery(batch, kind, false))
+      data = await attempt(sharesStatsQuery(batch, false))
     }
     if (data === 'bad_request') {
       warnings.push({
-        code: `post_statistics_${kind}_400`,
-        message: `LinkedIn rejected the ${kind} post statistics batch query (HTTP 400 param validation); batch skipped.`,
+        code: 'post_statistics_shares_400',
+        message: 'LinkedIn rejected the shares post statistics batch query (HTTP 400 param validation); batch skipped.',
       })
       return
     }

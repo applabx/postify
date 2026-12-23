@@ -479,9 +479,10 @@ test('LinkedIn Page collector discovers historical posts and maps per-post lifet
   assert.equal(capturedOptions?.stopAtId, 'urn:li:share:recent')
   assert.equal(result.content.length, 4)
   assert.equal(result.content.find(item => item.providerContentId === 'urn:li:share:new1')?.source, 'HISTORICAL')
-  assert.equal(result.httpRequests, 7, '4 page/org requests + 1 history page + 2 post stat batches')
+  assert.equal(result.httpRequests, 6, '4 page/org requests + 1 history page + 1 share stat batch (ugcPosts unsupported)')
+  assert.ok(result.warnings?.some(item => item.code === 'post_statistics_ugc_unsupported'))
   assert.equal((result.metadata?.posts as { discovered?: number } | undefined)?.discovered, 4)
-  assert.equal((result.metadata?.posts as { statsReturned?: number } | undefined)?.statsReturned, 2)
+  assert.equal((result.metadata?.posts as { statsReturned?: number } | undefined)?.statsReturned, 1)
 
   const shareMetrics = result.contentMetrics.filter(item => item.providerContentId === 'urn:li:share:new1')
   const shareMap = Object.fromEntries(shareMetrics.map(item => [item.providerMetric, item]))
@@ -498,14 +499,11 @@ test('LinkedIn Page collector discovers historical posts and maps per-post lifet
   assert.equal(result.dailyMetrics.some(item => item.metricKey === 'IMPRESSIONS'), false, 'post lifetime stats are not mixed into org daily flows')
 
   const ugcMetrics = result.contentMetrics.filter(item => item.providerContentId === 'urn:li:ugcPost:ugc1')
-  const ugcMap = Object.fromEntries(ugcMetrics.map(item => [item.providerMetric, item]))
-  assert.equal(ugcMap['postShareStatistics.derivedEngagement']?.value, 5)
-  assert.equal(ugcMap['derived:postShareStatistics.engagement']?.value, 0.05)
-  assert.equal(ugcMap['derived:postShareStatistics.engagement']?.metricKey, 'ENGAGEMENT_RATE')
+  assert.equal(ugcMetrics.length, 0, 'legacy UGC posts have no provider share statistics and are not fabricated as zero')
   assert.equal(result.contentMetrics.some(item => item.providerContentId === 'urn:li:activity:999'), false)
   assert.equal(result.contentMetrics.some(item => item.providerContentId === 'urn:li:share:recent'), false, 'missing stats element is not fabricated as zero')
   assert.ok(urls.some(url => url.includes('shares=') && url.includes('urn%3Ali%3Ashare%3Arecent')))
-  assert.ok(urls.some(url => url.includes('ugcPosts[0]=urn%3Ali%3AugcPost%3Augc1')))
+  assert.equal(urls.some(url => url.includes('ugcPosts')), false, 'unsupported ugcPosts query is not sent to LinkedIn')
 })
 
 test('LinkedIn Page backfill resumes historical posts from cursor offset and returns next cursor', async () => {
@@ -714,7 +712,7 @@ test('Pinterest collector degrades to warnings on 403 and keeps permitted accoun
   assert.equal(result.content.length, 0)
 })
 
-test('LinkedIn Page collector retries ugcPosts batch with raw URNs when encoded array form is rejected with HTTP 400', async () => {
+test('LinkedIn Page collector skips unsupported ugcPosts share statistics query without provider call', async () => {
   const urls: string[] = []
   const fakeFetch: typeof fetch = async (input) => {
     const url = String(input)
@@ -724,19 +722,7 @@ test('LinkedIn Page collector retries ugcPosts batch with raw URNs when encoded 
     if (url.includes('/rest/organizationPageStatistics')) return jsonResponse({ elements: [] })
     if (url.includes('/rest/organizationalEntityShareStatistics')) {
       if (url.includes('timeIntervals')) return jsonResponse({ elements: [] })
-      if (url.includes('ugcPosts')) {
-        if (url.includes('urn%3Ali%3AugcPost')) {
-          return jsonResponse({ message: 'Multiple errors occurred during param validation.', errorDetails: [] }, 400)
-        }
-        assert.ok(url.includes('ugcPosts[0]=urn:li:ugcPost:ugc1'))
-        return jsonResponse({
-          elements: [{
-            organizationalEntity: 'urn:li:organization:123456',
-            ugcPost: 'urn:li:ugcPost:ugc1',
-            totalShareStatistics: { clickCount: 0, commentCount: 0, likeCount: 4, shareCount: 0, impressionCount: 80 },
-          }],
-        })
-      }
+      throw new Error(`unexpected post stats query ${url}`)
     }
     throw new Error(`unexpected URL ${url}`)
   }
@@ -754,8 +740,9 @@ test('LinkedIn Page collector retries ugcPosts batch with raw URNs when encoded 
   })
   assert.ok(!('skipped' in result))
   if ('skipped' in result) return
-  assert.deepEqual(result.warnings, [])
-  assert.equal(urls.filter(url => url.includes('ugcPosts')).length, 2)
-  assert.equal(result.httpRequests, 7, '4 org requests + 1 history page + 2 ugc stat attempts')
-  assert.equal(result.contentMetrics.find(item => item.providerMetric === 'postShareStatistics.impressionCount')?.value, 80)
+  assert.equal(urls.some(url => url.includes('ugcPosts')), false)
+  assert.equal(result.httpRequests, 5, '4 org requests + 1 history page, no doomed ugcPosts call')
+  assert.equal(result.content.length, 1)
+  assert.equal(result.contentMetrics.length, 0)
+  assert.equal(result.warnings?.find(item => item.code === 'post_statistics_ugc_unsupported')?.message.includes('not zero'), true)
 })
