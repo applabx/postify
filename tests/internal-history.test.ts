@@ -49,11 +49,11 @@ const baseDeps = {
   logError: () => {},
   fetchLinkedInHistory: async () => ({
     items: [{ providerPublicationId: 'urn:li:share:1', caption: 'Hello https://blog.9cv9.com/a/', publishedAt: '2026-12-20T10:00:00.000Z', url: 'https://www.linkedin.com/feed/update/urn:li:share:1', mediaIds: [], mediaType: 'text' }],
-    coverage: { platform: 'linkedin', pages: 1, retrieved: 1, pageSize: 50, truncated: false, paginationComplete: true, missingFields: { caption: 0, publishedAt: 0, url: 0, media: 1 }, oldestPublishedAt: '2026-12-20T10:00:00.000Z', newestPublishedAt: '2026-12-20T10:00:00.000Z', notes: [] },
+    coverage: { platform: 'linkedin', pages: 1, retrieved: 1, pageSize: 50, truncated: false, paginationComplete: true, incremental: false, stopAtIdFound: null, incrementalComplete: null, missingFields: { caption: 0, publishedAt: 0, url: 0, media: 1 }, oldestPublishedAt: '2026-12-20T10:00:00.000Z', newestPublishedAt: '2026-12-20T10:00:00.000Z', notes: [] },
   }),
   fetchThreadsHistory: async () => ({
     items: [{ providerPublicationId: 'th-1', caption: 'Threads post', publishedAt: '2026-12-21T10:00:00.000Z', url: 'https://www.threads.com/@9cv9official/post/th-1', mediaIds: [], mediaType: 'text' }],
-    coverage: { platform: 'threads', pages: 1, retrieved: 1, pageSize: 100, truncated: false, paginationComplete: true, missingFields: { caption: 0, publishedAt: 0, url: 0, media: 1 }, oldestPublishedAt: '2026-12-21T10:00:00.000Z', newestPublishedAt: '2026-12-21T10:00:00.000Z', notes: [] },
+    coverage: { platform: 'threads', pages: 1, retrieved: 1, pageSize: 100, truncated: false, paginationComplete: true, incremental: false, stopAtIdFound: null, incrementalComplete: null, missingFields: { caption: 0, publishedAt: 0, url: 0, media: 1 }, oldestPublishedAt: '2026-12-21T10:00:00.000Z', newestPublishedAt: '2026-12-21T10:00:00.000Z', notes: [] },
   }),
 }
 

@@ -21,6 +21,8 @@ const HistoryRequestSchema = z.object({
   platform: z.enum(['linkedin', 'threads']),
   postifyAccountId: z.string().min(1).max(128),
   providerAccountId: z.string().min(1).max(256),
+  maxPages: z.number().int().min(1).max(200).optional(),
+  stopAtId: z.string().min(1).max(256).optional(),
 }).strict()
 
 export type HistoryItem = {
@@ -39,6 +41,9 @@ export type HistoryCoverage = {
   pageSize: number
   truncated: boolean
   paginationComplete: boolean
+  incremental: boolean
+  stopAtIdFound: boolean | null
+  incrementalComplete: boolean | null
   missingFields: { caption: number; publishedAt: number; url: number; media: number }
   oldestPublishedAt: string | null
   newestPublishedAt: string | null
@@ -56,8 +61,8 @@ export type InternalHistoryDeps = {
   now?: () => number
   findOwnerByEmail?: (email: string) => Promise<{ id: string } | null>
   findAccountById?: (id: string) => Promise<HistoryAccountRow | null>
-  fetchLinkedInHistory?: (accessToken: string, providerAccountId: string) => Promise<ProviderHistoryResult>
-  fetchThreadsHistory?: (accessToken: string, providerAccountId: string) => Promise<ProviderHistoryResult>
+  fetchLinkedInHistory?: (accessToken: string, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string }) => Promise<ProviderHistoryResult>
+  fetchThreadsHistory?: (accessToken: string, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string }) => Promise<ProviderHistoryResult>
   logError?: (message: string, error: unknown) => void
 }
 
@@ -137,10 +142,12 @@ function collectLinkedInMediaIds(content: unknown): string[] {
 export async function fetchLinkedInOrganizationHistory(
   accessToken: string,
   providerAccountId: string,
-  options: { maxPages?: number; pageSize?: number } = {},
+  options: { maxPages?: number; pageSize?: number; stopAtId?: string } = {},
 ): Promise<ProviderHistoryResult> {
   const maxPages = options.maxPages ?? 100
   const pageSize = options.pageSize ?? 100
+  const stopAtId = options.stopAtId
+  let stopAtIdFound = stopAtId ? false : null
   const author = `urn:li:organization:${providerAccountId}`
   const headers = {
     Authorization: `Bearer ${accessToken}`,
@@ -209,6 +216,10 @@ export async function fetchLinkedInOrganizationHistory(
       if (mediaIds.length === 0) missing.media += 1
       items.push({ providerPublicationId: id, caption, publishedAt, url, mediaIds, mediaType: mediaIds.length ? 'image' : 'text' })
     }
+    if (stopAtId && elements.some(el => typeof el.id === 'string' && el.id === stopAtId)) {
+      stopAtIdFound = true
+      break
+    }
     const links = Array.isArray(data?.paging?.links) ? data!.paging!.links! : null
     const hasNextLink = links ? links.some(link => link?.rel === 'next') : false
     if (elements.length === 0) break
@@ -219,6 +230,9 @@ export async function fetchLinkedInOrganizationHistory(
   }
 
   const dates = items.map(i => i.publishedAt).filter((v): v is string => Boolean(v)).sort()
+  const incremental = Boolean(stopAtId)
+  const notes = truncated ? ['pagination_cap_reached'] : []
+  if (incremental) notes.push(stopAtIdFound ? 'incremental_stop_at_known_id' : 'incremental_stop_id_not_reached')
   return {
     items,
     coverage: {
@@ -228,10 +242,13 @@ export async function fetchLinkedInOrganizationHistory(
       pageSize,
       truncated,
       paginationComplete,
+      incremental,
+      stopAtIdFound,
+      incrementalComplete: incremental ? Boolean(stopAtIdFound) : null,
       missingFields: missing,
       oldestPublishedAt: dates[0] ?? null,
       newestPublishedAt: dates[dates.length - 1] ?? null,
-      notes: truncated ? ['pagination_cap_reached'] : [],
+      notes,
     },
   }
 }
@@ -240,10 +257,12 @@ export async function fetchLinkedInOrganizationHistory(
 export async function fetchThreadsUserHistory(
   accessToken: string,
   providerAccountId: string,
-  options: { maxPages?: number; pageSize?: number } = {},
+  options: { maxPages?: number; pageSize?: number; stopAtId?: string } = {},
 ): Promise<ProviderHistoryResult> {
   const maxPages = options.maxPages ?? 200
   const pageSize = options.pageSize ?? 100
+  const stopAtId = options.stopAtId
+  let stopAtIdFound = stopAtId ? false : null
   const items: HistoryItem[] = []
   const seen = new Set<string>()
   const missing = { caption: 0, publishedAt: 0, url: 0, media: 0 }
@@ -285,6 +304,10 @@ export async function fetchThreadsUserHistory(
       if (mediaIds.length === 0) missing.media += 1
       items.push({ providerPublicationId: id, caption, publishedAt, url, mediaIds, mediaType: mediaType ?? (mediaIds.length ? 'media' : 'text') })
     }
+    if (stopAtId && rows.some(row => typeof row.id === 'string' && row.id === stopAtId)) {
+      stopAtIdFound = true
+      break
+    }
     const nextAfter = data?.paging?.cursors?.after
     const hasNext = Boolean(data?.paging?.next && nextAfter)
     if (rows.length === 0 || !hasNext || !nextAfter) break
@@ -293,6 +316,9 @@ export async function fetchThreadsUserHistory(
   }
 
   const dates = items.map(i => i.publishedAt).filter((v): v is string => Boolean(v)).sort()
+  const incremental = Boolean(stopAtId)
+  const notes = truncated ? ['pagination_cap_reached'] : []
+  if (incremental) notes.push(stopAtIdFound ? 'incremental_stop_at_known_id' : 'incremental_stop_id_not_reached')
   return {
     items,
     coverage: {
@@ -302,10 +328,13 @@ export async function fetchThreadsUserHistory(
       pageSize,
       truncated,
       paginationComplete,
+      incremental,
+      stopAtIdFound,
+      incrementalComplete: incremental ? Boolean(stopAtIdFound) : null,
       missingFields: missing,
       oldestPublishedAt: dates[0] ?? null,
       newestPublishedAt: dates[dates.length - 1] ?? null,
-      notes: truncated ? ['pagination_cap_reached'] : [],
+      notes,
     },
   }
 }
@@ -341,7 +370,7 @@ export async function handleInternalHistory(
 
   const parsed = HistoryRequestSchema.safeParse(rawBody)
   if (!parsed.success) return response(400, { ok: false, error: 'invalid_request', definitive: true })
-  const { brandId, platform, postifyAccountId, providerAccountId } = parsed.data
+  const { brandId, platform, postifyAccountId, providerAccountId, maxPages, stopAtId } = parsed.data
 
   const brandsResult = loadInternalBrands(env)
   if (!brandsResult.ok) return response(503, { ok: false, error: brandsResult.error, definitive: true })
@@ -374,9 +403,10 @@ export async function handleInternalHistory(
   }
 
   try {
+    const opts = { ...(maxPages ? { maxPages } : {}), ...(stopAtId ? { stopAtId } : {}) }
     const result = platform === 'linkedin'
-      ? await (overrides.fetchLinkedInHistory ?? fetchLinkedInOrganizationHistory)(accessToken, providerAccountId)
-      : await (overrides.fetchThreadsHistory ?? fetchThreadsUserHistory)(accessToken, providerAccountId)
+      ? await (overrides.fetchLinkedInHistory ?? fetchLinkedInOrganizationHistory)(accessToken, providerAccountId, opts)
+      : await (overrides.fetchThreadsHistory ?? fetchThreadsUserHistory)(accessToken, providerAccountId, opts)
     return response(200, {
       ok: true,
       brandId,
