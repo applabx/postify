@@ -713,3 +713,49 @@ test('Pinterest collector degrades to warnings on 403 and keeps permitted accoun
   assert.equal(result.dailyMetrics.length, 0)
   assert.equal(result.content.length, 0)
 })
+
+test('LinkedIn Page collector retries ugcPosts batch with raw URNs when encoded array form is rejected with HTTP 400', async () => {
+  const urls: string[] = []
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = String(input)
+    urls.push(url)
+    if (url.includes('/v2/networkSizes/')) return jsonResponse({ firstDegreeSize: 10 })
+    if (url.includes('/rest/organizationalEntityFollowerStatistics')) return jsonResponse({ elements: [] })
+    if (url.includes('/rest/organizationPageStatistics')) return jsonResponse({ elements: [] })
+    if (url.includes('/rest/organizationalEntityShareStatistics')) {
+      if (url.includes('timeIntervals')) return jsonResponse({ elements: [] })
+      if (url.includes('ugcPosts')) {
+        if (url.includes('urn%3Ali%3AugcPost')) {
+          return jsonResponse({ message: 'Multiple errors occurred during param validation.', errorDetails: [] }, 400)
+        }
+        assert.ok(url.includes('ugcPosts[0]=urn:li:ugcPost:ugc1'))
+        return jsonResponse({
+          elements: [{
+            organizationalEntity: 'urn:li:organization:123456',
+            ugcPost: 'urn:li:ugcPost:ugc1',
+            totalShareStatistics: { clickCount: 0, commentCount: 0, likeCount: 4, shareCount: 0, impressionCount: 80 },
+          }],
+        })
+      }
+    }
+    throw new Error(`unexpected URL ${url}`)
+  }
+  const result = await linkedInPageCollector.collect({
+    account: account(),
+    window: { startDate: '2026-12-20', endDate: '2026-12-21' },
+    mode: 'INCREMENTAL',
+    now: new Date('2026-12-22T10:00:00Z'),
+    fetchImpl: fakeFetch,
+    env: {},
+    linkedInHistoryFetcher: async () => ({
+      items: [{ providerPublicationId: 'urn:li:ugcPost:ugc1', caption: 'UGC', publishedAt: '2026-12-20T10:00:00Z', url: null, mediaIds: [], mediaType: 'text' }],
+      coverage: { pages: 1, retrieved: 1 },
+    }),
+  })
+  assert.ok(!('skipped' in result))
+  if ('skipped' in result) return
+  assert.deepEqual(result.warnings, [])
+  assert.equal(urls.filter(url => url.includes('ugcPosts')).length, 2)
+  assert.equal(result.httpRequests, 7, '4 org requests + 1 history page + 2 ugc stat attempts')
+  assert.equal(result.contentMetrics.find(item => item.providerMetric === 'postShareStatistics.impressionCount')?.value, 80)
+})
