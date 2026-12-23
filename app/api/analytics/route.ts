@@ -3,7 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { safeError } from '@/lib/safe-error'
-import { AnalyticsQueryError, buildDashboardData, parseDashboardFilters } from '@/lib/analytics/dashboard'
+import { AnalyticsQueryError, parseDashboardFilters } from '@/lib/analytics/dashboard'
+import { getDashboardDataCached } from '@/lib/analytics/cache'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -29,8 +30,13 @@ export async function GET(req: NextRequest) {
   }
   try {
     const filters = parseDashboardFilters(req.nextUrl.searchParams)
-    const data = await buildDashboardData({ owner, filters })
-    return NextResponse.json(data, { headers: NO_STORE })
+    const result = await getDashboardDataCached({ owner, filters })
+    return NextResponse.json(result.data, {
+      headers: {
+        ...NO_STORE,
+        'X-Analytics-Cache': result.cacheStatus + (result.cacheSource ? `-${result.cacheSource}` : ''),
+      },
+    })
   } catch (error) {
     if (error instanceof AnalyticsQueryError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status, headers: NO_STORE })

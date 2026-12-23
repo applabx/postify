@@ -1,16 +1,18 @@
 'use client'
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { PLATFORMS } from '@/lib/platforms'
 import { addDaysIso, todayUtc } from '@/lib/analytics/dates'
 import { formatDayLabel } from '@/lib/day-label'
 import type {
+  AnalyticsAccountOption,
   AnalyticsComparisonRow,
   AnalyticsDashboardResponse,
   AnalyticsFreshnessAccount,
   AnalyticsMetricSeries,
   AnalyticsMetricSummary,
+  AnalyticsPaginationInfo,
   AnalyticsTopContentRow,
 } from '@/lib/analytics/contracts'
 import styles from './analytics.module.css'
@@ -33,6 +35,8 @@ const ENGAGEMENT_KEYS: Array<AnalyticsMetricSummary['metricKey']> = [
   'SAVES',
   'LINK_CLICKS',
   'VIDEO_VIEWS',
+  'CONTENT_VIEWS',
+  'PIN_CLICKS',
   'WATCH_TIME_SECONDS',
   'PROFILE_VIEWS',
   'WEBSITE_CLICKS',
@@ -122,6 +126,8 @@ function KpiCard({ metric }: { metric: AnalyticsMetricSummary }) {
       <div className={styles.kpiValue}>{formatValue(metric.value, metric.unit)}</div>
       {metric.metricKey === 'REACH' ? (
         <div className={styles.kpiMeta}>Daily reach only · not summed as unique people</div>
+      ) : metric.metricKey === 'FOLLOWERS' ? (
+        <div className={styles.kpiMeta}>Sum across accounts · not deduplicated people</div>
       ) : !hasData ? (
         <div className={styles.kpiMeta}>No provider data reported</div>
       ) : null}
@@ -354,10 +360,40 @@ function TopContentTable({ rows, onSelectAccount }: { rows: AnalyticsTopContentR
   )
 }
 
+function Pager({
+  info,
+  onPage,
+}: {
+  info: AnalyticsPaginationInfo
+  onPage: (page: number) => void
+}) {
+  if (info.page <= 1 && !info.hasMore) return null
+  const totalText = info.total !== null
+    ? `of ${info.total}`
+    : (info.hasMore ? 'more available' : '')
+  return (
+    <div className={styles.pager}>
+      <span className={styles.cardHint}>
+        Page {info.page} {totalText} · {info.pageSize} per page
+      </span>
+      <div className={styles.pagerActions}>
+        <button className={styles.button} onClick={() => onPage(info.page - 1)} disabled={info.page <= 1}>
+          Previous
+        </button>
+        <button className={styles.button} onClick={() => onPage(info.page + 1)} disabled={!info.hasMore}>
+          Next
+        </button>
+      </div>
+    </div>
+  )
+}
+
 function FreshnessPanel({
   data,
+  onPage,
 }: {
   data: AnalyticsDashboardResponse
+  onPage: (page: number) => void
 }) {
   const summary = data.freshness.summary
   const providerBadge = (status: string): string => {
@@ -436,9 +472,10 @@ function FreshnessPanel({
               ))}
             </tbody>
           </table>
-          {data.freshness.truncated && <p className={styles.footnote}>Showing the first {data.freshness.accounts.length} accounts in scope.</p>}
+          {data.freshness.truncated && <p className={styles.footnote}>Showing {data.freshness.accounts.length} accounts on this page.</p>}
         </div>
       )}
+      <Pager info={data.pagination.freshness} onPage={onPage} />
       <details className={styles.details}>
         <summary>Provider capability &amp; blockers ({data.capabilities.length} providers)</summary>
         <div className={styles.providerList}>
@@ -566,6 +603,253 @@ function PublishingSection({ data }: { data: AnalyticsDashboardResponse }) {
   )
 }
 
+
+interface BrandManagerBrand {
+  id: string
+  key: string
+  name: string
+  isActive: boolean
+  accountCount: number
+  openclawBrand: boolean
+}
+
+interface BrandManagerAccount {
+  id: string
+  platform: string
+  accountType: string
+  name: string
+  handle: string | null
+  externalId: string
+  brandId: string | null
+  isActive: boolean
+  openclawBrandKeys: string[]
+  assignmentLocked: boolean
+}
+
+function BrandManager({ onChanged }: { onChanged: () => void }) {
+  const [brands, setBrands] = useState<BrandManagerBrand[]>([])
+  const [accounts, setAccounts] = useState<BrandManagerAccount[]>([])
+  const [loading, setLoading] = useState(true)
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch('/api/brands', { cache: 'no-store' })
+      const json = await res.json()
+      if (!res.ok) {
+        setError(json.error || 'Could not load brands.')
+        return
+      }
+      setBrands(Array.isArray(json.brands) ? json.brands : [])
+      setAccounts(Array.isArray(json.accounts) ? json.accounts : [])
+      setError(null)
+    } catch {
+      setError('Could not load brands.')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => { void load() }, [load])
+
+  const createBrand = useCallback(async (event: FormEvent) => {
+    event.preventDefault()
+    const trimmed = name.trim()
+    if (!trimmed) return
+    setBusy(true)
+    setMessage(null)
+    try {
+      const res = await fetch('/api/brands', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: trimmed }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setError(json.error || 'Could not create brand.')
+        return
+      }
+      setName('')
+      setMessage(`Created brand “${json.brand?.name ?? trimmed}”.`)
+      setError(null)
+      await load()
+      onChanged()
+    } catch {
+      setError('Could not create brand.')
+    } finally {
+      setBusy(false)
+    }
+  }, [load, name, onChanged])
+
+  const deleteBrand = useCallback(async (brand: BrandManagerBrand) => {
+    setBusy(true)
+    setMessage(null)
+    try {
+      const res = await fetch(`/api/brands/${encodeURIComponent(brand.id)}`, { method: 'DELETE' })
+      const json = await res.json()
+      if (!res.ok) {
+        setError(json.error || 'Could not delete brand.')
+        return
+      }
+      setMessage(`Deleted brand “${brand.name}”.`)
+      setError(null)
+      await load()
+      onChanged()
+    } catch {
+      setError('Could not delete brand.')
+    } finally {
+      setBusy(false)
+    }
+  }, [load, onChanged])
+
+  const assignAccount = useCallback(async (account: BrandManagerAccount, brandId: string) => {
+    setBusy(true)
+    setMessage(null)
+    try {
+      const res = await fetch('/api/brands/assign', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId: account.id, brandId: brandId || null }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setError(json.error || 'Could not assign account brand.')
+        return
+      }
+      setMessage(`${account.name} ${brandId ? 'assigned' : 'unassigned'}. Publishing destinations are unchanged.`)
+      setError(null)
+      await load()
+      onChanged()
+    } catch {
+      setError('Could not assign account brand.')
+    } finally {
+      setBusy(false)
+    }
+  }, [load, onChanged])
+
+  return (
+    <div className={styles.card}>
+      <div className={styles.cardHead}>
+        <h2 className={styles.cardTitle}>Brands &amp; account assignment</h2>
+        <span className={styles.cardHint}>Analytics grouping only · publishing destinations unchanged · OpenClaw-mapped accounts are locked</span>
+      </div>
+      <form className={styles.brandForm} onSubmit={createBrand}>
+        <label className={styles.filterGroup}>
+          <span className={styles.filterLabel}>New brand</span>
+          <input
+            className={styles.input}
+            value={name}
+            onChange={event => setName(event.target.value)}
+            placeholder="Brand name"
+            maxLength={80}
+            aria-label="New brand name"
+          />
+        </label>
+        <button className={`${styles.button} ${styles.buttonPrimary}`} type="submit" disabled={busy || !name.trim()}>
+          {busy ? 'Saving…' : 'Create brand'}
+        </button>
+      </form>
+      {error && <div className={styles.managerAlert} role="alert">{error}</div>}
+      {message && <div className={styles.managerNotice} role="status">{message}</div>}
+      {loading && brands.length === 0 && accounts.length === 0 ? (
+        <div className={styles.empty}>Loading brands…</div>
+      ) : (
+        <>
+          {brands.length > 0 && (
+            <div className={styles.tableWrap} style={{ marginTop: 10 }}>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th>Brand</th>
+                    <th>Key</th>
+                    <th className={styles.num}>Accounts</th>
+                    <th>Mapped</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {brands.map(brand => (
+                    <tr key={brand.id}>
+                      <td>{brand.name}{!brand.isActive && <span className={styles.subtle}>Inactive</span>}</td>
+                      <td><code>{brand.key}</code></td>
+                      <td className={styles.num}>{brand.accountCount}</td>
+                      <td>{brand.openclawBrand ? <span className={`${styles.badge} ${styles.badgeAccent}`}>OpenClaw</span> : <span className={styles.subtle}>—</span>}</td>
+                      <td>
+                        <button
+                          className={styles.button}
+                          onClick={() => void deleteBrand(brand)}
+                          disabled={busy || brand.openclawBrand}
+                          title={brand.openclawBrand ? 'Mapped in POSTIFY_INTERNAL_BRANDS; remove mapping first.' : 'Delete brand'}
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {accounts.length === 0 ? (
+            <div className={styles.empty}>No social accounts connected yet.</div>
+          ) : (
+            <div className={styles.tableWrap} style={{ marginTop: 10 }}>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th>Account</th>
+                    <th>Platform</th>
+                    <th>OpenClaw mapping</th>
+                    <th>Analytics brand</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {accounts.map(account => {
+                    const allowedBrands = account.assignmentLocked
+                      ? brands.filter(brand => account.openclawBrandKeys.includes(brand.key))
+                      : brands
+                    const hasCurrentOutside = account.brandId && !allowedBrands.some(brand => brand.id === account.brandId)
+                    return (
+                      <tr key={account.id}>
+                        <td>{account.name}<span className={styles.subtle}>{account.handle ?? account.externalId}</span></td>
+                        <td>{platformMeta(account.platform).name}<span className={styles.subtle}>{account.accountType}</span></td>
+                        <td>
+                          {account.openclawBrandKeys.length > 0
+                            ? <span className={`${styles.badge} ${styles.badgeAccent}`}>{account.openclawBrandKeys.join(', ')}</span>
+                            : <span className={styles.subtle}>—</span>}
+                        </td>
+                        <td>
+                          <select
+                            className={styles.select}
+                            value={account.brandId ?? ''}
+                            disabled={busy}
+                            aria-label={`Brand for ${account.name}`}
+                            onChange={event => void assignAccount(account, event.target.value)}
+                          >
+                            <option value="">Unassigned</option>
+                            {hasCurrentOutside && <option value={account.brandId ?? ''}>Current brand</option>}
+                            {allowedBrands.map(brand => (
+                              <option key={brand.id} value={brand.id}>{brand.name}</option>
+                            ))}
+                          </select>
+                          {account.assignmentLocked && <span className={styles.subtle}>Locked to OpenClaw key(s)</span>}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
 function AnalyticsContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -576,6 +860,8 @@ function AnalyticsContent() {
   const [error, setError] = useState<string | null>(null)
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null)
   const [syncing, setSyncing] = useState(false)
+  const [accountOptions, setAccountOptions] = useState<AnalyticsAccountOption[]>([])
+  const [accountOptionsLoading, setAccountOptionsLoading] = useState(true)
 
   const refreshData = useCallback(async () => {
     setRefreshing(true)
@@ -623,6 +909,28 @@ function AnalyticsContent() {
     }
   }, [queryString])
   useEffect(() => {
+    if (!data) return
+    const controller = new AbortController()
+    const params = new URLSearchParams()
+    if (data.filters.brandId) params.set('brandId', data.filters.brandId)
+    if (data.filters.platform) params.set('platform', data.filters.platform)
+    fetch(`/api/analytics/account-options${params.toString() ? `?${params.toString()}` : ''}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then(async res => ({ res, json: await res.json() }))
+      .then(({ res, json }) => {
+        if (!res.ok) return
+        setAccountOptions(Array.isArray(json.accounts) ? json.accounts : [])
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted) setAccountOptionsLoading(false)
+      })
+    return () => controller.abort()
+  }, [data])
+
+  useEffect(() => {
     if (!toast) return
     const timer = setTimeout(() => setToast(null), 6000)
     return () => clearTimeout(timer)
@@ -640,6 +948,16 @@ function AnalyticsContent() {
       if (value) params.set(key, value)
       else params.delete(key)
       if (key === 'brandId' || key === 'platform') params.delete('accountId')
+      params.delete('brandsPage')
+      params.delete('freshnessPage')
+      params.delete('contentPage')
+    })
+  }, [updateParams])
+
+  const setPage = useCallback((key: 'brandsPage' | 'freshnessPage' | 'contentPage', page: number) => {
+    updateParams(params => {
+      if (page > 1) params.set(key, String(page))
+      else params.delete(key)
     })
   }, [updateParams])
 
@@ -648,6 +966,9 @@ function AnalyticsContent() {
       const to = todayUtc()
       params.set('from', addDaysIso(to, -(days - 1)))
       params.set('to', to)
+      params.delete('brandsPage')
+      params.delete('freshnessPage')
+      params.delete('contentPage')
     })
   }, [updateParams])
 
@@ -692,14 +1013,15 @@ function AnalyticsContent() {
     accountId: searchParams.get('accountId') ?? '',
   }), [searchParams])
 
-  const accountOptions = useMemo(() => {
-    const accounts = data?.options.accounts ?? []
-    return accounts.filter(account => {
+  const effectiveAccountOptions = useMemo(() => {
+    if (accountOptions.length > 0) return accountOptions
+    const legacy = data?.options.accounts ?? []
+    return legacy.filter(account => {
       if (filters.brandId && account.brandId !== filters.brandId) return false
       if (filters.platform && account.platform !== filters.platform) return false
       return true
     })
-  }, [data, filters.brandId, filters.platform])
+  }, [accountOptions, data, filters.brandId, filters.platform])
 
   if (loading && !data) {
     return <div className={styles.loading}>Loading analytics…</div>
@@ -806,8 +1128,8 @@ function AnalyticsContent() {
         <label className={styles.filterGroup}>
           <span className={styles.filterLabel}>Account</span>
           <select className={styles.select} value={filters.accountId} onChange={event => setFilter('accountId', event.target.value)}>
-            <option value="">All accounts</option>
-            {accountOptions.map(account => (
+            <option value="">{accountOptionsLoading ? 'Loading accounts…' : 'All accounts'}</option>
+            {effectiveAccountOptions.map(account => (
               <option key={account.id} value={account.id}>{account.name} ({platformMeta(account.platform).name})</option>
             ))}
           </select>
@@ -906,6 +1228,7 @@ function AnalyticsContent() {
           kind="brand"
           onSelectBrand={brandId => setFilter('brandId', brandId)}
         />
+        <Pager info={data.pagination.brands} onPage={page => setPage('brandsPage', page)} />
       </div>
 
       <div className={styles.card}>
@@ -926,9 +1249,12 @@ function AnalyticsContent() {
           <span className={styles.cardHint}>Latest content snapshots · provider metric definitions preserved</span>
         </div>
         <TopContentTable rows={data.topContent} onSelectAccount={accountId => setFilter('accountId', accountId)} />
+        <Pager info={data.pagination.topContent} onPage={page => setPage('contentPage', page)} />
       </div>
 
-      <FreshnessPanel data={data} />
+      <FreshnessPanel data={data} onPage={page => setPage('freshnessPage', page)} />
+
+      <BrandManager onChanged={() => void refreshData()} />
 
       <PublishingSection data={data} />
 

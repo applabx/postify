@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { constantTimeEquals, extractBearer } from '@/lib/cron-auth'
 import { safeError } from '@/lib/safe-error'
-import { parseInternalBrands } from '@/lib/analytics/brands'
-import { AnalyticsQueryError, buildDashboardData, parseDashboardFilters } from '@/lib/analytics/dashboard'
+import { allowedInternalBrandAccountIds, parseInternalBrands } from '@/lib/analytics/brands'
+import { AnalyticsQueryError, parseDashboardFilters } from '@/lib/analytics/dashboard'
+import { getDashboardDataCached } from '@/lib/analytics/cache'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -49,16 +50,31 @@ export async function GET(req: NextRequest) {
     if (!owner) {
       return NextResponse.json({ ok: false, error: 'brand_owner_not_found' }, { status: 404, headers: NO_STORE })
     }
+    const ownerAccounts = await prisma.socialAccount.findMany({
+      where: { userId: owner.id },
+      select: { id: true, userId: true, externalId: true },
+    })
+    const allowedAccountIds = allowedInternalBrandAccountIds(owner.id, ownerAccounts, brand)
     const filters = {
       ...parseDashboardFilters(req.nextUrl.searchParams),
       brandId,
     }
-    const dashboard = await buildDashboardData({ owner, filters })
+    const result = await getDashboardDataCached({
+      owner,
+      filters,
+      allowedAccountIds,
+      restrictOptionsToScope: true,
+    })
     return NextResponse.json({
       ok: true,
       brandId,
-      ...dashboard,
-    }, { headers: NO_STORE })
+      ...result.data,
+    }, {
+      headers: {
+        ...NO_STORE,
+        'X-Analytics-Cache': result.cacheStatus + (result.cacheSource ? `-${result.cacheSource}` : ''),
+      },
+    })
   } catch (error) {
     if (error instanceof AnalyticsQueryError) {
       return NextResponse.json({ ok: false, error: error.code }, { status: error.status, headers: NO_STORE })

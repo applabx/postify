@@ -1,5 +1,19 @@
 # TODO.md
 
+## POSTIFY-ANALYTICS-02 — Operationalization, performance, LinkedIn posts, Pinterest, brand management (2026-12-23)
+
+- [x] Synced with master `78f89d5` (concurrent PR #109 `internal-history-resumable-offset` merged/deployed; no conflicts), preserved concurrent `lib/internal-history.ts` and reused it without edits.
+- [x] Focused self-review fixes: strict internal brand allowlist/options isolation; top-content providerMetric aggregation; Pinterest/TikTok/Meta/Threads/LinkedIn post metric mapping corrections; inline follower/reach caveats; day-level comparison coverage including engagement-rate denominator.
+- [x] Performance: Redis versioned short-TTL dashboard cache + memory L1 + stampede lock + sync/brand invalidation; lazy `/api/analytics/account-options`; server pagination for brands/freshness/top content; owner-scoped SQL subqueries; compact response. 200-brand/1,000-account/240k-row benchmark: direct cold all p50 2.66 s / filtered p50 147 ms; cache warm p50 1–2 ms (local HTTP API 22–25 ms); payload 112.3 KB; local browser load 1.33 s.
+- [x] LinkedIn Company Page post-level analytics + historical posts via existing posts finder (`stopAtId` incremental, `startOffset`/`nextStart` backfill cursor) and batched lifetime specific-share/UGC statistics stored as content snapshots, separate from org daily aggregates; fixture tests.
+- [x] Guarded Pinterest collector: canonical oldest board row collects token-account follower + daily analytics once; sibling board rows skipped with `pinterest_account_deduplicated`; historical Pin discovery across boards + bounded Pin analytics (impressions/saves/pin clicks/outbound clicks/video/followers); 403 warnings; capability matrix updated to implemented; no live requests made this session.
+- [x] Lightweight analytics-only brand management API/UI (`/api/brands`, `/api/brands/[id]`, `/api/brands/assign`; `/analytics` card): ownership isolation, immutable keys, OpenClaw mapping locks, mapped-brand deletion block, cache invalidation; publishing destinations unchanged.
+- [x] Verification: tsc, lint gate 28/29, full regression 317/317 (analytics subset 39/39), webpack production build, worker build, fresh-DB `prisma migrate deploy` (22 migrations incl. `20261222180000_analytics_foundation`, 7 analytics tables + nullable brandId; fresh DB dropped), Playwright E2E 320–1440 px with lazy options/pagers/brand CRUD/zero overflow/no console errors.
+- [ ] Release/deploy via `phase-analytics/analytics-02` auto-merge/Release/Coolify pipeline; verify production `/api/health` commit/fingerprint/migration/queue/worker/Cloudinary and unauthenticated dashboard/API guards. (Record actual deployed revision in HANDOFF/final report.)
+- [ ] Authenticated production `/analytics` acceptance + live provider canaries (LinkedIn Company Pages, Bluesky, Telegram, Tumblr, Pinterest) remain blocked on an owner production session; no publishing canary was run; Facebook remains paused, X remains disabled/no paid calls.
+- [ ] Owner actions: provider scope/approval activation if richer providers are wanted (LinkedIn `r_member_postAnalytics`; Instagram `instagram_manage_insights` + review; Threads `threads_manage_insights`; YouTube `yt-analytics.readonly` + API enablement; TikTok `user.info.stats`/`video.list`; Pinterest Standard access confirmation; X paid credits only with explicit approval). No new mandatory env vars for analytics.
+
+
 ## POSTIFY-ANALYTICS-01 — Social Intelligence and Analytics Foundation (2026-12-22)
 
 - [x] Worktree/branch isolation: `feature/social-analytics` at `/var/lib/oc-dev-agents/worktrees/postify-social-analytics`, based on remote master `f61941b4` (after concurrent PRs #101–#103); existing workspace/processes untouched.

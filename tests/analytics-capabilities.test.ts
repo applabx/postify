@@ -52,7 +52,9 @@ test('provider capability matrix covers all 12 requested providers', () => {
   assert.match(x.costs, /\$0\.005/)
   assert.match(x.costs, /\$0\.010/)
   assert.equal(x.collector.status, 'paid_not_approved')
-  assert.equal(PROVIDER_CAPABILITIES.PINTEREST.collector.status, 'planned')
+  assert.equal(PROVIDER_CAPABILITIES.PINTEREST.collector.status, 'implemented')
+  assert.equal(PROVIDER_CAPABILITIES.PINTEREST.collector.id, 'pinterest')
+  assert.equal(PROVIDER_CAPABILITIES.PINTEREST.blockers.length, 0)
   assert.equal(PROVIDER_CAPABILITIES.LINKEDIN_PAGE.collector.status, 'implemented')
 })
 
@@ -86,7 +88,7 @@ test('LinkedIn Company Page collector is available with existing app scopes even
   assert.equal(noCreds.status, 'missing_credentials')
 })
 
-test('genuine blockers: missing scopes, paused Facebook, paid X, planned Pinterest', () => {
+test('genuine blockers: missing scopes, paused Facebook, paid X; Pinterest is available when scoped', () => {
   const linkedInPersonal = evaluateAccountCapability(account({ accountType: 'PERSONAL', pageId: null, externalId: 'member-1' }))
   assert.equal(linkedInPersonal.status, 'missing_scope')
   assert.deepEqual(linkedInPersonal.missingScopes, ['r_member_postAnalytics'])
@@ -138,8 +140,22 @@ test('genuine blockers: missing scopes, paused Facebook, paid X, planned Pintere
     platform: 'PINTEREST', accountType: 'BOARD', externalId: 'board-1', pageId: 'board-1',
     scopes: ['pins:read', 'boards:read', 'user_accounts:read'],
   }))
-  assert.equal(pinterest.status, 'collector_planned')
-  assert.match(pinterest.reason, /dedupe|double-count/i)
+  assert.equal(pinterest.status, 'available')
+  assert.equal(pinterest.collectorId, 'pinterest')
+
+  const pinterestMissing = evaluateAccountCapability(account({
+    platform: 'PINTEREST', accountType: 'BOARD', externalId: 'board-1', pageId: 'board-1',
+    scopes: ['pins:read'],
+  }))
+  assert.equal(pinterestMissing.status, 'missing_scope')
+  assert.deepEqual(pinterestMissing.missingScopes, ['boards:read', 'user_accounts:read'])
+
+  const pinterestExpired = evaluateAccountCapability(account({
+    platform: 'PINTEREST', accountType: 'BOARD', externalId: 'board-1', pageId: 'board-1',
+    scopes: ['pins:read', 'boards:read', 'user_accounts:read'],
+    tokenExpiry: new Date(Date.now() - 1000),
+  }))
+  assert.equal(pinterestExpired.status, 'token_expired')
 })
 
 test('free implemented providers evaluate correctly (Bluesky, Telegram, Tumblr)', () => {

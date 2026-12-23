@@ -9,6 +9,26 @@ export interface TumblrClientLike {
   ): void
 }
 
+export interface ProviderHistoryItemLike {
+  providerPublicationId: string
+  caption: string | null
+  publishedAt: string | null
+  url: string | null
+  mediaIds: string[]
+  mediaType: string | null
+}
+
+export interface ProviderHistoryLike {
+  items: ProviderHistoryItemLike[]
+  coverage: unknown
+}
+
+export type LinkedInHistoryFetcher = (
+  accessToken: string,
+  providerAccountId: string,
+  options?: { maxPages?: number; stopAtId?: string; startOffset?: number },
+) => Promise<ProviderHistoryLike>
+
 export interface CollectorContext {
   account: AnalyticsAccountLike
   window: CollectorWindow
@@ -23,6 +43,12 @@ export interface CollectorContext {
     token: string
     tokenSecret: string
   }) => TumblrClientLike
+  /** Recent stored content IDs for this account, newest first. */
+  recentContent?: Array<{ providerContentId: string }>
+  /** Pinterest accounts are board-scoped; account-level metrics use one canonical board. */
+  pinterestOwnerGroup?: { canonicalAccountId: string; accountIds: string[] }
+  /** Injectable LinkedIn publication-history fetcher (tests/fixtures). */
+  linkedInHistoryFetcher?: LinkedInHistoryFetcher
 }
 
 export interface AnalyticsCollector {

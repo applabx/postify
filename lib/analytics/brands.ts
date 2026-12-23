@@ -202,3 +202,71 @@ export async function loadBrandGroupsForOwner(owner: {
 export function brandIdForAccount(groups: BrandGroup[], accountId: string): string | null {
   return groups.find(group => group.accountIds.includes(accountId))?.id ?? null
 }
+
+/** Strict allowlist intersection for internal analytics brand access. */
+export function allowedInternalBrandAccountIds(
+  ownerId: string,
+  accounts: Array<{ id: string; userId: string; externalId?: string }>,
+  config: { accounts?: Array<{ postifyAccountId?: string; providerAccountId?: string }> } | undefined,
+): string[] {
+  if (!config?.accounts || config.accounts.length === 0) return []
+  const allowed = new Set<string>()
+  for (const account of accounts) {
+    if (account.userId !== ownerId) continue
+    const match = config.accounts.some(entry => {
+      if (entry.postifyAccountId && entry.postifyAccountId !== account.id) return false
+      if (entry.providerAccountId && entry.providerAccountId !== account.externalId) return false
+      return Boolean(entry.postifyAccountId || entry.providerAccountId)
+    })
+    if (match) allowed.add(account.id)
+  }
+  return [...allowed].sort()
+}
+
+export const BRAND_KEY_PATTERN = BRAND_KEY
+
+export interface OpenClawMapping {
+  ownerEmail: string
+  keys: string[]
+}
+
+/**
+ * Returns the OpenClaw internal-brand keys that match an owned account by
+ * Postify account id or provider external id. Used to prevent brand assignment
+ * changes from silently breaking OpenClaw authorization mappings.
+ */
+export function openClawKeysForAccount(
+  ownerEmail: string | null | undefined,
+  account: { id: string; externalId?: string | null },
+  internalBrands: Record<string, InternalBrandConfig>,
+): string[] {
+  const email = (ownerEmail ?? '').trim().toLowerCase()
+  if (!email) return []
+  const matched: string[] = []
+  for (const key of Object.keys(internalBrands).sort()) {
+    const cfg = internalBrands[key]
+    if ((cfg.ownerEmail ?? '').trim().toLowerCase() !== email) continue
+    const accounts = cfg.accounts ?? []
+    if (accounts.some(entry =>
+      (entry.postifyAccountId && entry.postifyAccountId === account.id) ||
+      (entry.providerAccountId && account.externalId && entry.providerAccountId === account.externalId),
+    )) {
+      matched.push(key)
+    }
+  }
+  return matched
+}
+
+/** Maps owned accounts to the OpenClaw brand keys configured for them. */
+export function openClawMappingByAccount(
+  ownerEmail: string | null | undefined,
+  accounts: Array<{ id: string; externalId?: string | null }>,
+  internalBrands: Record<string, InternalBrandConfig>,
+): Map<string, string[]> {
+  const out = new Map<string, string[]>()
+  for (const account of accounts) {
+    const keys = openClawKeysForAccount(ownerEmail, account, internalBrands)
+    if (keys.length > 0) out.set(account.id, keys)
+  }
+  return out
+}

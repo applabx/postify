@@ -5,6 +5,7 @@ import type { AnalyticsCollector, CollectorContext } from './collectors/shared'
 import { addDaysIso, clampWindowToRetention, dateAtUtcMidnight, isValidIsoDate, isoDate, todayUtc } from './dates'
 import { evaluateAccountCapability } from './providers'
 import { errorCodeOf, linkPostifyContentForAccount, persistCollectionResult, sanitizeAnalyticsError } from './store'
+import { invalidateAnalyticsCache } from './cache'
 import type { AnalyticsAccountLike, AnalyticsSyncMode, CollectorWindow, ProviderAnalyticsKey } from './types'
 
 export class AnalyticsSyncError extends Error {
@@ -28,6 +29,7 @@ export interface SyncAccountOptions {
   fetchImpl?: typeof fetch
   collector?: AnalyticsCollector
   tumblrClientFactory?: CollectorContext['tumblrClientFactory']
+  linkedInHistoryFetcher?: CollectorContext['linkedInHistoryFetcher']
 }
 
 export interface SyncAccountResult {
@@ -260,6 +262,27 @@ export async function runSyncForAccount(
   let linkified = 0
   try {
     linkified = await linkPostifyContentForAccount(account.id, account.userId, now)
+    const recentContent = providerKey === 'LINKEDIN_PAGE' || providerKey === 'PINTEREST'
+      ? await prisma.analyticsContent.findMany({
+          where: { socialAccountId: account.id },
+          orderBy: [{ publishedAt: 'desc' }, { id: 'desc' }],
+          take: 100,
+          select: { providerContentId: true },
+        })
+      : []
+    let pinterestOwnerGroup: CollectorContext['pinterestOwnerGroup']
+    if (providerKey === 'PINTEREST') {
+      const siblings = await prisma.socialAccount.findMany({
+        where: { userId: account.userId, platform: 'PINTEREST', isActive: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true },
+      })
+      // Account-level Pinterest analytics are token-user scoped; every stored
+      // board row shares that user account. Pick the oldest board row as the
+      // single canonical collector to avoid double-counting account metrics.
+      const canonical = siblings[0]?.id ?? account.id
+      pinterestOwnerGroup = { canonicalAccountId: canonical, accountIds: siblings.map(item => item.id) }
+    }
     const result = await collector.collect({
       account,
       window,
@@ -269,6 +292,9 @@ export async function runSyncForAccount(
       env,
       fetchImpl: options.fetchImpl,
       tumblrClientFactory: options.tumblrClientFactory,
+      recentContent,
+      pinterestOwnerGroup,
+      linkedInHistoryFetcher: options.linkedInHistoryFetcher,
     })
 
     if ('skipped' in result) {
@@ -353,6 +379,7 @@ export async function runSyncForAccount(
         ...(clearingBackfillCursor ? { backfillCompletedAt: completedAt } : {}),
       },
     })
+    await invalidateAnalyticsCache(account.userId).catch(() => {})
 
     return {
       status,

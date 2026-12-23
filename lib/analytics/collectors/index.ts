@@ -2,6 +2,7 @@ import type { ProviderAnalyticsKey } from '../types'
 import type { AnalyticsCollector } from './shared'
 import { blueskyCollector } from './bluesky'
 import { linkedInPageCollector, linkedInPersonalCollector } from './linkedin'
+import { pinterestCollector } from './pinterest'
 import { telegramCollector } from './telegram'
 import { tumblrCollector } from './tumblr'
 
@@ -11,6 +12,7 @@ const COLLECTORS: AnalyticsCollector[] = [
   blueskyCollector,
   telegramCollector,
   tumblrCollector,
+  pinterestCollector,
 ]
 
 const BY_PROVIDER = new Map<ProviderAnalyticsKey, AnalyticsCollector>(COLLECTORS.map(collector => [collector.providerKey, collector]))

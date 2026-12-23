@@ -1,5 +1,48 @@
 # POSTIFY-ANALYTICS-01 — Social Intelligence & Analytics Foundation
 
+# POSTIFY-ANALYTICS-02 — Operationalization, performance, LinkedIn posts, Pinterest, brand management (2026-12-23)
+
+This section supersedes ANALYTICS-01 status notes below where they mention deferred work. Implemented on `feature/social-analytics` (merged with master `78f89d5` including concurrent `internal-history` work) and released through the standard `phase-*` PR/Release/Coolify pipeline.
+
+## Implemented / fixture-tested
+
+- **Self-review fixes**:
+  - Internal analytics API (`GET /api/internal/analytics/overview`) now intersects accounts strictly with the explicit `POSTIFY_INTERNAL_BRANDS` allowlist even when a persisted Brand has the same key; options/accounts never expose sibling accounts, tokens, names or values; `options.accounts` is compact/empty and brand/platform scope is restricted.
+  - Top-content aggregation now groups by latest row per `(contentId, metricKey, providerMetric)` and sums multiple provider metrics mapping to one canonical key (e.g. Bluesky repostCount + quoteCount → SHARES), with `ENGAGEMENT_RATE` non-additive.
+  - Metric mappings corrected: Pinterest `OUTBOUND_CLICK` → `LINK_CLICKS`, Pinterest `PIN_CLICK` → new distinct `PIN_CLICKS`; generic Meta/Threads `views` → distinct `CONTENT_VIEWS` (not video-only `VIDEO_VIEWS`); TikTok cumulative `user.likes_count` no longer mapped to daily `LIKES`; LinkedIn post-level metrics added under `postShareStatistics.*`.
+  - Comparison coverage now checks day-level coverage per metric and for both numerator and denominator of `ENGAGEMENT_RATE`, rejecting mismatches with `day_coverage_mismatch`. Missing data stays absent/null, never zero.
+  - UI shows inline Followers caveat (“Sum across accounts · not deduplicated people”) and Reach non-additive caveat; `CONTENT_VIEWS` and `PIN_CLICKS` surfaced in metric tiles.
+- **Performance / payload**:
+  - `lib/analytics/cache.ts`: short-TTL Redis dashboard cache keyed by `postify:analytics:dashboard:v1:<owner>:<version>:<filterHash>`, process L1 cache (≤10 s), Redis `SET NX PX` stampede lock with wait-for-winner polling, version-bump invalidation on successful sync and brand changes, `ANALYTICS_CACHE_TTL_SECONDS` (default 60), lazy `/api/analytics/account-options` endpoint, server pagination for brands/freshness/topContent (default 20/20/10), owner-scoped SQL subqueries instead of 1000-ID lists, combined flow totals+day coverage, compact response (no embedded account options).
+  - Benchmark (isolated DB, 200 brands / 1,000 accounts / 240,000 `MetricDailyAggregate` rows / 1,000 content rows / 5,000 content snapshots):
+    - direct cold all-brands p50 2.66 s, p95 2.69 s; direct cold filtered brand p50 147 ms, p95 162 ms.
+    - cached cold (MISS) all-brands p50 3.78 s, p95 4.43 s; cached cold filtered p50 185 ms, p95 424 ms.
+    - cached warm (HIT) all-brands p50 1 ms, p95 2 ms; warm filtered p50 1 ms, p95 2 ms (in-process; local Next HTTP warm API from browser E2E 22–25 ms).
+    - response payload 112.3 KB (<150 KB target) at 200 brands/30-day period with content; local browser initial `/analytics` load 1,325 ms (<1.5 s).
+- **LinkedIn Company Page post-level analytics + historical posts**:
+  - Reuses `fetchLinkedInOrganizationHistory` (shared `lib/internal-history.ts`, unchanged; lazy import to avoid publishing graph cycle) for `/rest/posts` discovery with incremental `stopAtId` and backfill `startOffset`/`nextStart` cursor pagination.
+  - Batched lifetime specific-share/UGC statistics (`organizationalEntityShareStatistics` with `shares=List(...)` and `ugcPosts[n]`) for newest known + discovered posts within configurable limits (`ANALYTICS_LINKEDIN_HISTORY_MAX_PAGES`, `ANALYTICS_LINKEDIN_POST_STATS_LIMIT`, `ANALYTICS_LINKEDIN_POST_STATS_BATCH`); stores `AnalyticsContent` + `ContentMetricSnapshot` (`postShareStatistics.*`, derived engagement and engagement ratio) separately from org daily aggregates to avoid double counting. Missing stats elements are not fabricated as zero; 403 endpoints degrade to warnings, 401/429/5xx propagate.
+- **Pinterest guarded collector**:
+  - `lib/analytics/collectors/pinterest.ts` registered; capability matrix status `implemented` (guarded by required scopes/credentials; no live requests made from this environment).
+  - Board-vs-account dedupe: sync selects the oldest active Pinterest board row as canonical; canonical row collects token-user-account follower snapshot, daily `user_account/analytics` (READY/ESTIMATE days only, duplicate payload entries deduped), discovers boards/pins historically with bounded pagination, and collects Pin analytics within bounded budgets (`ANALYTICS_PINTEREST_*` env caps). Sibling board rows return skipped reason `pinterest_account_deduplicated` without network calls. Supports impressions, saves, pin clicks, outbound clicks, video MRC views, followers, comments/reactions via documented metrics; 403 degrades to warnings.
+- **Brand management (lightweight, analytics-only)**:
+  - Helpers `lib/analytics/brand-management.ts` + routes `GET/POST /api/brands`, `PATCH/DELETE /api/brands/[id]`, `PATCH /api/brands/assign`; UI card on `/analytics`.
+  - Ownership enforced on every query; brand keys immutable after creation and globally unique; OpenClaw `POSTIFY_INTERNAL_BRANDS` mapped accounts are locked from being moved to a different brand key, mapped brands cannot be deleted, provider mappings remain authoritative; publishing destinations and `PostTarget` rows are untouched (only `SocialAccount.brandId` analytics grouping changes; cache invalidated).
+- **Provider matrix**: all 12 providers remain documented; Pinterest collector now implemented with canonical dedupe; LinkedIn Personal/Instagram/Threads/YouTube/TikTok remain correctly scope-gated (no calls without required scopes/approvals); Facebook paused; X paid not approved. Official docs links and unverified assumptions preserved in `lib/analytics/providers.ts`.
+
+## Verification (2026-12-23, isolated DB/Redis)
+
+- `npx tsc --noEmit` pass; `npm run lint:gate` pass (`28/29`); `npx next build --webpack` pass; `npm run build:worker` pass.
+- Full regression: `npx tsx --test --test-force-exit tests/*.test.ts` — **317/317 pass** (includes new `analytics-brands`, LinkedIn post/backfill and Pinterest collector tests, dashboard pagination/cache tests and metrics day-coverage tests; analytics-focused subset 39/39).
+- Fresh-database migration test: `prisma migrate deploy` on `postify_analytics_fresh` applied all 22 migrations including `20261222180000_analytics_foundation`; all 7 analytics tables + nullable `SocialAccount.brandId` present; fresh DB dropped after verification. Migration is additive (new enum/tables/indexes/nullable column); rollback before writes = drop new tables/types/column, or revert deploy commit and re-deploy previous image (do not run destructive down migration on populated prod).
+- Browser E2E (Playwright Chromium, production build, local isolated fixture DB, credentials login): 320/375/390/430/768/1024/1280/1440 px zero horizontal overflow; lazy account options, brand/account drilldowns, 7D preset, all 3 pagers, brand create/assign/restore/delete, no console/page errors; local initial load 1,325 ms; warm `/api/analytics` 22–25 ms, payload 47 KB (fixture), `/api/analytics/account-options` 27 ms.
+- Live provider canaries (LinkedIn Page, Bluesky, Telegram, Tumblr, Pinterest): **not run this session** — no authenticated production owner session or provider credentials were available in this environment; all provider behavior above is implemented + fixture-tested only until an owner session runs live canaries. No publishing occurred; Facebook remains paused; X remains disabled/no paid calls.
+
+## Deployment
+
+- Released through the standard `phase-analytics/analytics-02` branch/PR/auto-merge/Release/Coolify pipeline after syncing with master `78f89d5` (PR #109 merged). Production verification after deploy: see HANDOFF.md latest entry / `/api/health` (commit, fingerprint, migration `20261222180000_analytics_foundation`, db/redis/queue/worker healthy). Authenticated production dashboard and live canaries remain owner-session dependent.
+
+
 Date: 2026-12-22
 Branch/worktree: `feature/social-analytics` at `/var/lib/oc-dev-agents/worktrees/postify-social-analytics`
 

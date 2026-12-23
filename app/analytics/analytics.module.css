@@ -661,3 +661,54 @@
   .toolbar { align-items: stretch; }
   .sectionGrid { grid-template-columns: 1fr; }
 }
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.pagerActions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.brandForm {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.managerAlert,
+.managerNotice {
+  margin-top: 9px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.managerAlert {
+  border: 1px solid rgba(217, 64, 64, 0.25);
+  background: rgba(217, 64, 64, 0.07);
+  color: var(--red);
+}
+
+.managerNotice {
+  border: 1px solid rgba(26, 158, 101, 0.25);
+  background: rgba(26, 158, 101, 0.07);
+  color: #167c50;
+}
+
+@media (max-width: 520px) {
+  .brandForm { align-items: stretch; }
+  .brandForm .filterGroup { flex: 1 1 100%; }
+  .brandForm .input { max-width: none; }
+  .pager { align-items: flex-start; }
+}

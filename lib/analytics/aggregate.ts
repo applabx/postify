@@ -22,6 +22,8 @@ export const KPI_METRIC_KEYS: CanonicalMetricKey[] = [
   'SAVES',
   'LINK_CLICKS',
   'VIDEO_VIEWS',
+  'CONTENT_VIEWS',
+  'PIN_CLICKS',
   'WATCH_TIME_SECONDS',
   'PROFILE_VIEWS',
   'WEBSITE_CLICKS',
@@ -47,6 +49,8 @@ export interface AccountMetricValues {
   brandId: string | null
   current: Partial<Record<CanonicalMetricKey, number | null>>
   previous: Partial<Record<CanonicalMetricKey, number | null>>
+  /** Number of distinct reporting days per metric/period; used to reject comparisons with mismatched day coverage. */
+  dayCoverage?: Partial<Record<CanonicalMetricKey, { current: number | null; previous: number | null }>>
   reachCurrent?: boolean
   reachPrevious?: boolean
 }
@@ -135,6 +139,27 @@ function computeScopeValue(
   return { value: summed.value, accounts: accountsWith }
 }
 
+function coverageKeyCompatible(
+  accounts: AccountMetricValues[],
+  metricKey: CanonicalMetricKey,
+): boolean {
+  const rows = accounts
+    .map(account => ({ accountId: account.accountId, coverage: account.dayCoverage?.[metricKey] }))
+    .filter(row => row.coverage && (row.coverage.current !== null || row.coverage.previous !== null))
+  if (rows.length === 0) return true
+  // Flow comparisons require every account to have equal current/previous day counts.
+  return rows.every(row => row.coverage!.current !== null && row.coverage!.previous !== null && row.coverage!.current === row.coverage!.previous)
+}
+
+function dayCoverageCompatible(accounts: AccountMetricValues[], metricKey: CanonicalMetricKey): boolean {
+  if (metricKey === 'ENGAGEMENT_RATE') {
+    // A ratio is only comparable when both its numerator and denominator have
+    // matching day coverage in both periods.
+    return coverageKeyCompatible(accounts, 'ENGAGEMENTS') && coverageKeyCompatible(accounts, 'IMPRESSIONS')
+  }
+  return coverageKeyCompatible(accounts, metricKey)
+}
+
 function aggregateMetric(
   accounts: AccountMetricValues[],
   metricKey: CanonicalMetricKey,
@@ -159,7 +184,7 @@ function aggregateMetric(
   const currentComputed = computeScopeValue(accounts, metricKey, 'current')
   const previousComputed = computeScopeValue(accounts, metricKey, 'previous')
   const definition = METRIC_DEFINITIONS[metricKey]
-  const comparison = comparableDelta({
+  let comparison = comparableDelta({
     current: currentComputed.value,
     previous: previousComputed.value,
     currentAccounts: currentComputed.accounts,
@@ -169,6 +194,9 @@ function aggregateMetric(
     unit: definition.unit,
     metricKey,
   })
+  if (comparison.comparable && !dayCoverageCompatible(accounts, metricKey)) {
+    comparison = { delta: null, deltaPct: null, comparable: false, reason: 'day_coverage_mismatch' }
+  }
   return {
     value: currentComputed.value,
     previous: previousComputed.value,

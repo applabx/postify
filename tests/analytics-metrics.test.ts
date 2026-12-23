@@ -55,6 +55,14 @@ test('provider metric mapping preserves provider names and distinguishes missing
   assert.equal(mapProviderMetric('BLUESKY', 'post.quoteCount', 4)?.metricKey, 'SHARES')
   assert.equal(mapProviderMetric('BLUESKY', 'actor.getProfile.followersCount', 100)?.metricKey, 'FOLLOWERS')
   assert.equal(PROVIDER_METRIC_MAP.INSTAGRAM['account.reach'].metricKey, 'REACH')
+  assert.equal(mapProviderMetric('INSTAGRAM', 'account.views', 50)?.metricKey, 'CONTENT_VIEWS')
+  assert.equal(mapProviderMetric('THREADS', 'media.views', 50)?.metricKey, 'CONTENT_VIEWS')
+  assert.equal(mapProviderMetric('PINTEREST', 'userAccountAnalytics.OUTBOUND_CLICK', 5)?.metricKey, 'LINK_CLICKS')
+  assert.equal(mapProviderMetric('PINTEREST', 'userAccountAnalytics.PIN_CLICK', 5)?.metricKey, 'PIN_CLICKS')
+  assert.equal(mapProviderMetric('PINTEREST', 'pinAnalytics.PIN_CLICK', 5)?.metricKey, 'PIN_CLICKS')
+  assert.equal(mapProviderMetric('TIKTOK', 'user.likes_count', 500), null, 'cumulative TikTok likes are not mapped to daily LIKES')
+  assert.equal(mapProviderMetric('LINKEDIN_PAGE', 'postShareStatistics.impressionCount', 7)?.metricKey, 'IMPRESSIONS')
+  assert.equal(mapProviderMetric('LINKEDIN_PAGE', 'derived:postShareStatistics.engagement', 0.02)?.metricKey, 'ENGAGEMENT_RATE')
 })
 
 test('sumKnown never treats missing inputs as zero', () => {
@@ -183,4 +191,45 @@ test('summarizeMetrics sums known accounts, preserves coverage, does not zero-fi
   assert.equal(reachSummaries[0].previous, null)
   assert.equal(reachSummaries[0].coverage.accountsWithData, 2)
   assert.equal(reachSummaries[0].previousCoverage.accountsWithData, 1)
+})
+
+
+test('period comparisons reject mismatched day coverage, including engagement-rate denominator coverage', () => {
+  const base: AccountMetricValues = {
+    accountId: 'a', platform: 'LINKEDIN', brandId: 'b1',
+    current: { IMPRESSIONS: 1000, ENGAGEMENTS: 80 },
+    previous: { IMPRESSIONS: 800, ENGAGEMENTS: 40 },
+    dayCoverage: {
+      IMPRESSIONS: { current: 10, previous: 10 },
+      ENGAGEMENTS: { current: 10, previous: 10 },
+    },
+  }
+  const ok = Object.fromEntries(summarizeMetrics([base], { periodDays: 30, previousPeriodDays: 30 }).map(item => [item.metricKey, item]))
+  assert.equal(ok.IMPRESSIONS.comparable, true)
+  assert.equal(ok.ENGAGEMENT_RATE.comparable, true)
+
+  const partialDays: AccountMetricValues = {
+    ...base,
+    dayCoverage: {
+      IMPRESSIONS: { current: 10, previous: 10 },
+      ENGAGEMENTS: { current: 10, previous: 7 },
+    },
+  }
+  const partial = Object.fromEntries(summarizeMetrics([partialDays], { periodDays: 30, previousPeriodDays: 30 }).map(item => [item.metricKey, item]))
+  assert.equal(partial.IMPRESSIONS.comparable, true, 'day count matches for impressions')
+  assert.equal(partial.ENGAGEMENTS.comparable, false)
+  assert.equal(partial.ENGAGEMENTS.comparisonReason, 'day_coverage_mismatch')
+  assert.equal(partial.ENGAGEMENT_RATE.comparable, false)
+  assert.equal(partial.ENGAGEMENT_RATE.comparisonReason, 'day_coverage_mismatch')
+
+  const denomMismatch: AccountMetricValues = {
+    ...base,
+    dayCoverage: {
+      IMPRESSIONS: { current: 10, previous: 5 },
+      ENGAGEMENTS: { current: 10, previous: 10 },
+    },
+  }
+  const denom = Object.fromEntries(summarizeMetrics([denomMismatch], { periodDays: 30, previousPeriodDays: 30, metricKeys: ['ENGAGEMENT_RATE'] }).map(item => [item.metricKey, item]))
+  assert.equal(denom.ENGAGEMENT_RATE.comparable, false)
+  assert.equal(denom.ENGAGEMENT_RATE.comparisonReason, 'day_coverage_mismatch')
 })

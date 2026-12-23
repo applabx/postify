@@ -1,5 +1,19 @@
 # HANDOFF.md
 
+## POSTIFY-ANALYTICS-02 operationalization (2026-12-23)
+
+- Worktree `/var/lib/oc-dev-agents/worktrees/postify-social-analytics`, branch `feature/social-analytics`, merged with master `78f89d5` (includes concurrent PR #109 internal-history resumable offset; shared `lib/internal-history.ts` untouched). Existing analytics foundation schema/migration `20261222180000_analytics_foundation` reused unchanged; no shared OAuth/publisher/scheduler/Prisma edits.
+- Fixed self-review issues: internal analytics allowlist/options strictness, top-content aggregation across provider metrics, metric mapping correctness (`CONTENT_VIEWS`, `PIN_CLICKS`, Pinterest outbound clicks, TikTok cumulative likes, LinkedIn post metrics), day-level comparison coverage, inline follower/reach caveats.
+- Performance: `lib/analytics/cache.ts` Redis versioned cache + memory L1 + stampede lock + invalidation; pagination (brands/freshness/top content) and lazy `/api/analytics/account-options`; owner-scoped SQL subqueries; compact response. Benchmark 200 brands/1,000 accounts/240k metric rows/1,000 content rows: direct cold all p50 2.66 s, filtered p50 147 ms; cache warm p50 1 ms/p95 2 ms; payload 112.3 KB; local browser load 1.33 s. 30-day fixture API warm 22–25 ms.
+- LinkedIn Company Page: post-level historical discovery via shared `fetchLinkedInOrganizationHistory` (incremental `stopAtId`, BACKFILL `startOffset` cursor) + batched lifetime specific-share/UGC stats (`postShareStatistics.*`, derived engagement/rate) stored in content snapshots, no org/double counting; configurable bounds via `ANALYTICS_LINKEDIN_*`.
+- Pinterest: guarded collector implemented (`pinterest` collector id, capability available when scopes/credentials present); canonical oldest board account collects token account metrics + all-board Pin discovery + bounded Pin analytics, sibling board rows skip (`pinterest_account_deduplicated`); 403 degradation; row-level tests/fixtures. No live Pinterest requests made.
+- Brand management: `lib/analytics/brand-management.ts`, `/api/brands`, `/api/brands/[id]`, `/api/brands/assign`, and `/analytics` Brands & account assignment card. Analytics-only `SocialAccount.brandId`; OpenClaw-mapped accounts locked to their configured key(s), OpenClaw-key brands cannot be deleted, keys immutable, ownership enforced, cache invalidated.
+- Verification: tsc clean; lint gate 28/29; full regression **317/317**; webpack production build; worker build; fresh-DB migration apply 22/22 incl. analytics migration; Playwright E2E 320–1440 px zero overflow/no console/page errors with lazy options, three pagers, brand create/assign/restore/delete, warm API/payload checks.
+- Production/deploy: released via standard `phase-analytics/analytics-02` branch -> Auto Merge/Release/Coolify (see final line below and `/api/health`). Migration is additive; fresh-DB deploy verified; rollback before data writes = drop new analytics tables/enum/column or revert deploy commit; never run destructive down migration on populated prod.
+- Live canaries (LinkedIn Company Pages, Bluesky, Telegram, Tumblr, Pinterest) and authenticated production dashboard could NOT be run — no owner production session/credentials; implemented/fixture-tested only, not claimed live-operational. No publishing occurred; Facebook remains paused; X remains disabled/no paid calls.
+- Post-deploy: verify `/api/health` commit/fingerprint/migration `20261222180000_analytics_foundation`, db/redis/queue/worker healthy, Cloudinary configured; `/analytics` redirects/login and `/api/analytics` 401 unchanged; authenticated acceptance/live canaries require owner.
+
+
 Update at the end of every session (keep it short).
 
 ## POSTIFY-ANALYTICS-01 analytics foundation (2026-12-22)

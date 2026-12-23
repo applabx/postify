@@ -191,6 +191,19 @@ export interface AnalyticsPublishingSummary {
   chartData: Array<{ day: string; count: number }>
 }
 
+export interface AnalyticsPaginationInfo {
+  page: number
+  pageSize: number
+  total: number | null
+  hasMore: boolean
+}
+
+export interface AnalyticsPagination {
+  brands: AnalyticsPaginationInfo
+  freshness: AnalyticsPaginationInfo
+  topContent: AnalyticsPaginationInfo
+}
+
 export interface AnalyticsDashboardResponse {
   dataOrigin: 'production' | 'fixture'
   generatedAt: string
@@ -200,6 +213,7 @@ export interface AnalyticsDashboardResponse {
     platform: string | null
     accountId: string | null
   }
+  pagination: AnalyticsPagination
   options: AnalyticsFilterOptions
   scope: AnalyticsScopeInfo
   kpis: AnalyticsMetricSummary[]

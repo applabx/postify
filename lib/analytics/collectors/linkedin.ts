@@ -6,9 +6,11 @@ import { mapProviderMetric } from '../metrics'
 import type {
   CollectorCollectionResult,
   NormalizedAccountSnapshot,
+  NormalizedContentMetric,
+  NormalizedContentRecord,
   NormalizedDailyMetric,
 } from '../types'
-import type { AnalyticsCollector, CollectorContext } from './shared'
+import type { AnalyticsCollector, CollectorContext, LinkedInHistoryFetcher } from './shared'
 import { envOf } from './shared'
 
 interface LinkedInCollection {
@@ -112,6 +114,115 @@ function mapPageStatistics(element: Record<string, unknown>, daily: NormalizedDa
   )
 }
 
+
+function organizationNumericId(account: { pageId?: string | null; externalId?: string }): string | null {
+  for (const candidate of [account.pageId, account.externalId]) {
+    const value = candidate?.trim()
+    if (!value) continue
+    const match = value.match(/^urn:li:organization:(\d+)$/)
+    if (match) return match[1]
+    if (/^\d+$/.test(value)) return value
+  }
+  return null
+}
+
+function envPositiveInt(env: Record<string, string | undefined>, key: string, fallback: number, max: number): number {
+  const value = Number(env[key])
+  if (!Number.isFinite(value) || value < 1) return fallback
+  return Math.min(max, Math.floor(value))
+}
+
+function pushContentMetric(
+  target: NormalizedContentMetric[],
+  providerContentId: string,
+  providerMetric: string,
+  value: unknown,
+  snapshotDate: string,
+): void {
+  const mapped = mapProviderMetric('LINKEDIN_PAGE', providerMetric, value)
+  if (!mapped) return
+  target.push({ ...mapped, providerContentId, snapshotDate })
+}
+
+function mapPostShareStatistics(
+  providerContentId: string,
+  stats: Record<string, unknown>,
+  snapshotDate: string,
+  contentMetrics: NormalizedContentMetric[],
+): boolean {
+  let emitted = 0
+  const before = contentMetrics.length
+  pushContentMetric(contentMetrics, providerContentId, 'postShareStatistics.impressionCount', stats.impressionCount, snapshotDate)
+  pushContentMetric(contentMetrics, providerContentId, 'postShareStatistics.uniqueImpressionsCount',
+    stats.uniqueImpressionsCount ?? stats.uniqueImpressionsCounts,
+    snapshotDate,
+  )
+  pushContentMetric(contentMetrics, providerContentId, 'postShareStatistics.likeCount', stats.likeCount, snapshotDate)
+  pushContentMetric(contentMetrics, providerContentId, 'postShareStatistics.commentCount', stats.commentCount, snapshotDate)
+  pushContentMetric(contentMetrics, providerContentId, 'postShareStatistics.shareCount', stats.shareCount, snapshotDate)
+  pushContentMetric(contentMetrics, providerContentId, 'postShareStatistics.clickCount', stats.clickCount, snapshotDate)
+  emitted += contentMetrics.length - before
+
+  const components = {
+    clickCount: stats.clickCount,
+    likeCount: stats.likeCount,
+    commentCount: stats.commentCount,
+    shareCount: stats.shareCount,
+  }
+  const completeComponents = Object.values(components).every(
+    value => typeof value === 'number' && Number.isFinite(value),
+  )
+  if (completeComponents) {
+    const engagement = Object.values(components as Record<string, number>).reduce((sum, value) => sum + value, 0)
+    const mapped = mapProviderMetric('LINKEDIN_PAGE', 'postShareStatistics.derivedEngagement', engagement)
+    if (mapped) {
+      contentMetrics.push({
+        ...mapped,
+        providerContentId,
+        snapshotDate,
+        source: 'DERIVED',
+        metadata: {
+          ...(mapped.metadata ?? {}),
+          components,
+          providerEngagementRatio: typeof stats.engagement === 'number' ? stats.engagement : undefined,
+        },
+      })
+      emitted++
+    }
+  }
+  if (typeof stats.engagement === 'number' && Number.isFinite(stats.engagement)) {
+    const mapped = mapProviderMetric('LINKEDIN_PAGE', 'postShareStatistics.engagement', stats.engagement)
+    if (mapped) {
+      contentMetrics.push({ ...mapped, providerContentId, snapshotDate })
+      emitted++
+    }
+  } else if (
+    completeComponents &&
+    typeof stats.impressionCount === 'number' &&
+    Number.isFinite(stats.impressionCount) &&
+    stats.impressionCount > 0
+  ) {
+    const engagement = Object.values(components as Record<string, number>).reduce((sum, value) => sum + value, 0)
+    const rate = engagement / stats.impressionCount
+    const mapped = mapProviderMetric('LINKEDIN_PAGE', 'derived:postShareStatistics.engagement', rate)
+    if (mapped) {
+      contentMetrics.push({
+        ...mapped,
+        providerContentId,
+        snapshotDate,
+        source: 'DERIVED',
+        metadata: {
+          ...(mapped.metadata ?? {}),
+          numerator: engagement,
+          denominator: stats.impressionCount,
+        },
+      })
+      emitted++
+    }
+  }
+  return emitted > 0
+}
+
 async function fetchLinkedInPage(context: CollectorContext): Promise<CollectorCollectionResult> {
   const env = envOf(context)
   const urn = organizationUrn(context.account)
@@ -136,6 +247,8 @@ async function fetchLinkedInPage(context: CollectorContext): Promise<CollectorCo
   const snapshotDate = todayUtc(now)
   const accountSnapshots: NormalizedAccountSnapshot[] = []
   const dailyMetrics: NormalizedDailyMetric[] = []
+  const content: NormalizedContentRecord[] = []
+  const contentMetrics: NormalizedContentMetric[] = []
   const warnings: Array<{ code: string; message: string }> = []
   let httpRequests = 0
 
@@ -211,14 +324,159 @@ async function fetchLinkedInPage(context: CollectorContext): Promise<CollectorCo
     if (element && typeof element === 'object') mapPageStatistics(element as Record<string, unknown>, dailyMetrics)
   }
 
+  // Post-level and historical content analytics. Reuses the shared LinkedIn
+  // organization posts finder (read-only) and requests lifetime per-post
+  // statistics in batches. Content snapshots live separately from org daily
+  // aggregates so org-level and post-level metrics are never double counted.
+  const providerAccountId = organizationNumericId(context.account)
+  let historyFetcher: LinkedInHistoryFetcher | null = context.linkedInHistoryFetcher ?? null
+  if (!historyFetcher && !context.fetchImpl && providerAccountId) {
+    // Lazy import avoids pulling the publishing/OAuth graph into the collector
+    // module at import time (and keeps tests fetch-injectable).
+    const mod = await import('../../internal-history')
+    historyFetcher = mod.fetchLinkedInOrganizationHistory
+  }
+  const historyItems: Array<Record<string, unknown>> = []
+  let historyCoverage: unknown = null
+  let historyAttempted = false
+  let historyNextOffset: number | null = null
+  if (historyFetcher && providerAccountId) {
+    historyAttempted = true
+    const backfill = context.mode === 'BACKFILL'
+    const maxPages = envPositiveInt(
+      env,
+      'ANALYTICS_LINKEDIN_HISTORY_MAX_PAGES',
+      backfill ? 5 : 2,
+      20,
+    )
+    const stopAtId = !backfill ? context.recentContent?.[0]?.providerContentId : undefined
+    const rawCursorOffset = backfill && context.cursor ? Number(context.cursor) : 0
+    const startOffset = Number.isFinite(rawCursorOffset) && rawCursorOffset >= 0 ? Math.floor(rawCursorOffset) : 0
+    try {
+      const history = await historyFetcher(token, providerAccountId, {
+        maxPages,
+        ...(stopAtId ? { stopAtId } : {}),
+        ...(backfill && startOffset > 0 ? { startOffset } : {}),
+      })
+      const coverage = history.coverage as { pages?: unknown; nextStart?: unknown } | null
+      const pages = Number(coverage?.pages)
+      if (Number.isFinite(pages) && pages > 0) httpRequests += pages
+      const nextStart = Number(coverage?.nextStart)
+      if (Number.isFinite(nextStart) && nextStart > 0) historyNextOffset = Math.floor(nextStart)
+      historyCoverage = history.coverage
+      for (const item of history.items ?? []) {
+        if (!item || typeof item.providerPublicationId !== 'string' || !item.providerPublicationId.trim()) continue
+        historyItems.push({
+          providerContentId: item.providerPublicationId,
+          providerUrl: item.url ?? null,
+          caption: item.caption ?? null,
+          mediaType: item.mediaType ?? null,
+          publishedAt: item.publishedAt ?? null,
+        })
+      }
+    } catch (error) {
+      const status = (error as { status?: number; response?: { status?: number } }).status
+        ?? (error as { response?: { status?: number } }).response?.status
+      if (status === 403) {
+        warnings.push({ code: 'posts_history_forbidden', message: 'LinkedIn denied access to the organization posts finder (HTTP 403).' })
+      } else {
+        throw error
+      }
+    }
+  }
+
+  const seenContent = new Set<string>()
+  for (const item of historyItems) {
+    const id = String(item.providerContentId)
+    if (seenContent.has(id)) continue
+    seenContent.add(id)
+    content.push({
+      providerContentId: id,
+      providerUrl: (item.providerUrl as string | null | undefined) ?? null,
+      caption: (item.caption as string | null | undefined) ?? null,
+      mediaType: (item.mediaType as string | null | undefined) ?? null,
+      publishedAt: (item.publishedAt as string | null | undefined) ?? null,
+      source: 'HISTORICAL',
+      metadata: { discoveredVia: 'linkedin_organization_posts' },
+    })
+  }
+
+  const recentIds = (context.recentContent ?? [])
+    .map(item => item.providerContentId)
+    .filter(id => typeof id === 'string' && id.trim().length > 0)
+  const candidateIds: string[] = []
+  const candidateSet = new Set<string>()
+  const addCandidate = (id: string) => {
+    if (!id || candidateSet.has(id)) return
+    if (!/^urn:li:(share|ugcPost):.+/.test(id)) return
+    candidateSet.add(id)
+    candidateIds.push(id)
+  }
+  // Refresh the newest known posts first, then newly discovered historical posts.
+  for (const id of recentIds) addCandidate(id)
+  for (const item of historyItems) addCandidate(String(item.providerContentId))
+  const statsLimit = envPositiveInt(env, 'ANALYTICS_LINKEDIN_POST_STATS_LIMIT', 150, 500)
+  const statsIds = candidateIds.slice(0, statsLimit)
+  const shares = statsIds.filter(id => id.startsWith('urn:li:share:'))
+  const ugcPosts = statsIds.filter(id => id.startsWith('urn:li:ugcPost:'))
+  const batchSize = envPositiveInt(env, 'ANALYTICS_LINKEDIN_POST_STATS_BATCH', 50, 100)
+  let statsReturned = 0
+
+  async function fetchPostStatsBatch(batch: string[], kind: 'shares' | 'ugcPosts'): Promise<void> {
+    const query = new URLSearchParams({
+      q: 'organizationalEntity',
+      organizationalEntity: urn!,
+    })
+    if (kind === 'shares') {
+      query.set('shares', `List(${batch.join(',')})`)
+    } else {
+      batch.forEach((id, index) => query.set(`ugcPosts[${index}]`, id))
+    }
+    const data = await getElement(
+      `${origin}/rest/organizationalEntityShareStatistics?${query.toString()}`,
+      'post_statistics_forbidden',
+    ) as LinkedInCollection | null
+    const elements = Array.isArray(data?.elements) ? data!.elements! : []
+    for (const element of elements) {
+      if (!element || typeof element !== 'object') continue
+      const record = element as Record<string, unknown>
+      const id = typeof record.share === 'string'
+        ? record.share
+        : (typeof record.ugcPost === 'string' ? record.ugcPost : null)
+      if (!id) continue
+      const stats = record.totalShareStatistics as Record<string, unknown> | undefined
+      if (!stats) continue
+      if (mapPostShareStatistics(id, stats, snapshotDate, contentMetrics)) statsReturned++
+    }
+  }
+
+  for (let offset = 0; offset < shares.length; offset += batchSize) {
+    await fetchPostStatsBatch(shares.slice(offset, offset + batchSize), 'shares')
+  }
+  for (let offset = 0; offset < ugcPosts.length; offset += batchSize) {
+    await fetchPostStatsBatch(ugcPosts.slice(offset, offset + batchSize), 'ugcPosts')
+  }
+
   return {
     accountSnapshots,
     dailyMetrics,
-    content: [],
-    contentMetrics: [],
+    content,
+    contentMetrics,
+    ...(context.mode === 'BACKFILL' ? { cursorAfter: historyNextOffset !== null ? String(historyNextOffset) : null } : {}),
     httpRequests,
     warnings,
-    metadata: { pageUrn: urn, window: context.window, collectedAt: isoDate(now) },
+    metadata: {
+      pageUrn: urn,
+      window: context.window,
+      collectedAt: isoDate(now),
+      posts: {
+        historyAttempted,
+        historyCoverage,
+        discovered: content.length,
+        statsCandidates: statsIds.length,
+        statsReturned,
+      },
+    },
   }
 }
 

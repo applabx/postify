@@ -26,8 +26,6 @@ import { METRIC_DEFINITIONS, getMetricDefinition, type CanonicalMetricKey } from
 import { evaluateAccountCapability, providerSummaryMatrix } from './providers'
 
 const MAX_RANGE_DAYS = 730
-const TOP_CONTENT_LIMIT = 10
-const MAX_FRESHNESS_ACCOUNTS = 100
 
 export class AnalyticsQueryError extends Error {
   readonly code: string
@@ -46,6 +44,52 @@ export interface DashboardFilters {
   brandId?: string
   platform?: string
   accountId?: string
+  brandsPage?: string
+  brandsPageSize?: string
+  freshnessPage?: string
+  freshnessPageSize?: string
+  contentPage?: string
+  contentPageSize?: string
+}
+
+export interface DashboardPaginationInput {
+  brandsPage: number
+  brandsPageSize: number
+  freshnessPage: number
+  freshnessPageSize: number
+  contentPage: number
+  contentPageSize: number
+}
+
+function positiveInt(value: string | undefined, fallback: number, max: number): number {
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback
+  return Math.min(max, Math.floor(parsed))
+}
+
+function resolvePagination(filters: DashboardFilters): DashboardPaginationInput {
+  return {
+    brandsPage: positiveInt(filters.brandsPage, 1, 1_000_000),
+    brandsPageSize: positiveInt(filters.brandsPageSize, 20, 100),
+    freshnessPage: positiveInt(filters.freshnessPage, 1, 1_000_000),
+    freshnessPageSize: positiveInt(filters.freshnessPageSize, 20, 100),
+    contentPage: positiveInt(filters.contentPage, 1, 1_000_000),
+    contentPageSize: positiveInt(filters.contentPageSize, 10, 50),
+  }
+}
+
+interface AccountScope {
+  ownerId: string
+  accountIds: string[]
+  allOwned: boolean
+}
+
+function scopeWhere(scope: AccountScope): Prisma.Sql {
+  if (scope.allOwned) {
+    return Prisma.sql`"socialAccountId" IN (SELECT id FROM "SocialAccount" WHERE "userId" = ${scope.ownerId})`
+  }
+  if (scope.accountIds.length === 0) return Prisma.sql`FALSE`
+  return Prisma.sql`"socialAccountId" IN (${Prisma.join(scope.accountIds)})`
 }
 
 type AccountRow = {
@@ -98,32 +142,20 @@ function dbDateToIso(value: unknown): string | null {
   return null
 }
 
-async function queryFlowTotals(accountIds: string[], from: string, to: string): Promise<Array<{ socialAccountId: string; metricKey: string; value: number }>> {
-  if (accountIds.length === 0) return []
-  const rows = await prisma.$queryRaw<Array<{ socialAccountId: string; metricKey: string; value: number | string }>>(Prisma.sql`
-    SELECT "socialAccountId", "metricKey", SUM(value)::float8 AS value
+async function queryFlowTotals(scope: AccountScope, from: string, to: string): Promise<Array<{ socialAccountId: string; metricKey: string; value: number; days: number }>> {
+  if (!scope.allOwned && scope.accountIds.length === 0) return []
+  const rows = await prisma.$queryRaw<Array<{ socialAccountId: string; metricKey: string; value: number | string; days: number | string }>>(Prisma.sql`
+    SELECT "socialAccountId", "metricKey", SUM(value)::float8 AS value, COUNT(DISTINCT "metricDate")::int AS days
     FROM "MetricDailyAggregate"
-    WHERE "socialAccountId" IN (${Prisma.join(accountIds)})
+    WHERE ${scopeWhere(scope)}
       AND "metricDate" >= ${dateAtUtcMidnight(from)}
       AND "metricDate" <= ${dateAtUtcMidnight(to)}
-      AND "metricKey" <> 'REACH'
       AND "metricKey" <> 'ENGAGEMENT_RATE'
     GROUP BY "socialAccountId", "metricKey"
   `)
-  return rows.map(row => ({ ...row, value: Number(row.value) })).filter(row => Number.isFinite(row.value))
-}
-
-async function queryReachCoverage(accountIds: string[], from: string, to: string): Promise<Set<string>> {
-  if (accountIds.length === 0) return new Set()
-  const rows = await prisma.$queryRaw<Array<{ socialAccountId: string }>>(Prisma.sql`
-    SELECT DISTINCT "socialAccountId"
-    FROM "MetricDailyAggregate"
-    WHERE "socialAccountId" IN (${Prisma.join(accountIds)})
-      AND "metricDate" >= ${dateAtUtcMidnight(from)}
-      AND "metricDate" <= ${dateAtUtcMidnight(to)}
-      AND "metricKey" = 'REACH'
-  `)
-  return new Set(rows.map(row => row.socialAccountId))
+  return rows
+    .map(row => ({ ...row, value: Number(row.value), days: Number(row.days) }))
+    .filter(row => Number.isFinite(row.value) && Number.isFinite(row.days))
 }
 
 interface FollowerSnapshotRow {
@@ -132,15 +164,15 @@ interface FollowerSnapshotRow {
   snapshotDate: string
 }
 
-async function queryLatestFollowerSnapshots(accountIds: string[], endDate: string, before = false): Promise<Map<string, FollowerSnapshotRow>> {
+async function queryLatestFollowerSnapshots(scope: AccountScope, endDate: string, before = false): Promise<Map<string, FollowerSnapshotRow>> {
   const out = new Map<string, FollowerSnapshotRow>()
-  if (accountIds.length === 0) return out
+  if (!scope.allOwned && scope.accountIds.length === 0) return out
   const end = dateAtUtcMidnight(endDate)
   const rows = await prisma.$queryRaw<Array<{ socialAccountId: string; value: number | string; snapshotDate: unknown }>>(Prisma.sql`
     SELECT DISTINCT ON ("socialAccountId")
       "socialAccountId", value, "snapshotDate"
     FROM "AccountMetricSnapshot"
-    WHERE "socialAccountId" IN (${Prisma.join(accountIds)})
+    WHERE ${scopeWhere(scope)}
       AND "metricKey" = 'FOLLOWERS'
       AND "snapshotDate" ${before ? Prisma.sql`<` : Prisma.sql`<=`} ${end}
     ORDER BY "socialAccountId", "snapshotDate" DESC, "capturedAt" DESC, id DESC
@@ -154,17 +186,17 @@ async function queryLatestFollowerSnapshots(accountIds: string[], endDate: strin
   return out
 }
 
-async function queryPublishingCounts(ownerId: string, accountIds: string[], from: string, to: string): Promise<Map<string, number>> {
+async function queryPublishingCounts(scope: AccountScope, from: string, to: string): Promise<Map<string, number>> {
   const out = new Map<string, number>()
-  if (accountIds.length === 0) return out
+  if (!scope.allOwned && scope.accountIds.length === 0) return out
   const endExclusive = new Date(dateAtUtcMidnight(to).getTime() + DAY_MS)
   const rows = await prisma.postTarget.groupBy({
     by: ['socialAccountId'],
     where: {
-      socialAccountId: { in: accountIds },
+      ...(scope.allOwned ? { socialAccount: { userId: scope.ownerId } } : { socialAccountId: { in: scope.accountIds } }),
       status: 'SUCCESS',
       publishedAt: { gte: dateAtUtcMidnight(from), lt: endExclusive },
-      post: { userId: ownerId },
+      post: { userId: scope.ownerId },
     },
     _count: { _all: true },
   })
@@ -172,15 +204,18 @@ async function queryPublishingCounts(ownerId: string, accountIds: string[], from
   return out
 }
 
-async function queryPublishingDaily(ownerId: string, accountIds: string[], from: string, to: string): Promise<Array<{ date: string; count: number }>> {
-  if (accountIds.length === 0) return []
+async function queryPublishingDaily(scope: AccountScope, from: string, to: string): Promise<Array<{ date: string; count: number }>> {
+  if (!scope.allOwned && scope.accountIds.length === 0) return []
   const endExclusive = new Date(dateAtUtcMidnight(to).getTime() + DAY_MS)
+  const accountCondition = scope.allOwned
+    ? Prisma.sql`EXISTS (SELECT 1 FROM "SocialAccount" a WHERE a.id = t."socialAccountId" AND a."userId" = ${scope.ownerId})`
+    : Prisma.sql`t."socialAccountId" IN (${Prisma.join(scope.accountIds)})`
   const rows = await prisma.$queryRaw<Array<{ date: string; count: number | bigint }>>(Prisma.sql`
     SELECT to_char(t."publishedAt", 'YYYY-MM-DD') AS date, COUNT(*)::int AS count
     FROM "PostTarget" t
     JOIN "Post" p ON p.id = t."postId"
-    WHERE p."userId" = ${ownerId}
-      AND t."socialAccountId" IN (${Prisma.join(accountIds)})
+    WHERE p."userId" = ${scope.ownerId}
+      AND ${accountCondition}
       AND t.status = 'SUCCESS'
       AND t."publishedAt" >= ${dateAtUtcMidnight(from)}
       AND t."publishedAt" < ${endExclusive}
@@ -190,12 +225,12 @@ async function queryPublishingDaily(ownerId: string, accountIds: string[], from:
   return rows.map(row => ({ date: String(row.date), count: Number(row.count) }))
 }
 
-async function queryFlowDailySeries(accountIds: string[], from: string, to: string): Promise<Array<{ date: string; metricKey: string; value: number }>> {
-  if (accountIds.length === 0) return []
+async function queryFlowDailySeries(scope: AccountScope, from: string, to: string): Promise<Array<{ date: string; metricKey: string; value: number }>> {
+  if (!scope.allOwned && scope.accountIds.length === 0) return []
   const rows = await prisma.$queryRaw<Array<{ date: string; metricKey: string; value: number | string }>>(Prisma.sql`
     SELECT to_char("metricDate", 'YYYY-MM-DD') AS date, "metricKey", SUM(value)::float8 AS value
     FROM "MetricDailyAggregate"
-    WHERE "socialAccountId" IN (${Prisma.join(accountIds)})
+    WHERE ${scopeWhere(scope)}
       AND "metricDate" >= ${dateAtUtcMidnight(from)}
       AND "metricDate" <= ${dateAtUtcMidnight(to)}
       AND "metricKey" <> 'ENGAGEMENT_RATE'
@@ -207,8 +242,11 @@ async function queryFlowDailySeries(accountIds: string[], from: string, to: stri
     .filter(row => isValidIsoDate(row.date) && Number.isFinite(row.value))
 }
 
-async function queryFollowerSeries(accountIds: string[], from: string, to: string): Promise<AnalyticsSeriesPoint[]> {
-  if (accountIds.length === 0) return []
+async function queryFollowerSeries(scope: AccountScope, from: string, to: string): Promise<AnalyticsSeriesPoint[]> {
+  if (!scope.allOwned && scope.accountIds.length === 0) return []
+  const snapshotAccountCondition = scope.allOwned
+    ? Prisma.sql`s."socialAccountId" IN (SELECT id FROM "SocialAccount" WHERE "userId" = ${scope.ownerId})`
+    : Prisma.sql`s."socialAccountId" IN (${Prisma.join(scope.accountIds)})`
   const rows = await prisma.$queryRaw<Array<{ date: string; value: number | string }>>(Prisma.sql`
     WITH ranked AS (
       SELECT s."socialAccountId", s."snapshotDate", s.value,
@@ -217,7 +255,7 @@ async function queryFollowerSeries(accountIds: string[], from: string, to: strin
                ORDER BY s."capturedAt" DESC, s.id DESC
              ) AS rn
       FROM "AccountMetricSnapshot" s
-      WHERE s."socialAccountId" IN (${Prisma.join(accountIds)})
+      WHERE ${snapshotAccountCondition}
         AND s."metricKey" = 'FOLLOWERS'
         AND s."snapshotDate" >= ${dateAtUtcMidnight(from)}
         AND s."snapshotDate" <= ${dateAtUtcMidnight(to)}
@@ -247,25 +285,40 @@ interface TopContentRawRow {
   snapshotDate: unknown
 }
 
-async function queryTopContent(accountIds: string[], period: AnalyticsPeriodInfo): Promise<TopContentRawRow[]> {
-  if (accountIds.length === 0) return []
+async function queryTopContent(
+  scope: AccountScope,
+  period: AnalyticsPeriodInfo,
+  limit: number,
+  offset: number,
+): Promise<{ rows: TopContentRawRow[]; hasMore: boolean }> {
+  if (!scope.allOwned && scope.accountIds.length === 0) return { rows: [], hasMore: false }
   const fromDate = dateAtUtcMidnight(period.from)
   const toDate = dateAtUtcMidnight(period.to)
   const toEndExclusive = new Date(toDate.getTime() + DAY_MS)
-  return prisma.$queryRaw<TopContentRawRow[]>(Prisma.sql`
+  const contentAccountCondition = scope.allOwned
+    ? Prisma.sql`c."socialAccountId" IN (SELECT id FROM "SocialAccount" WHERE "userId" = ${scope.ownerId})`
+    : Prisma.sql`c."socialAccountId" IN (${Prisma.join(scope.accountIds)})`
+  const rows = await prisma.$queryRaw<TopContentRawRow[]>(Prisma.sql`
     WITH latest AS (
-      SELECT DISTINCT ON (s."contentId", s."metricKey")
-        s."contentId", s."metricKey", s.value, s."snapshotDate"
+      SELECT DISTINCT ON (s."contentId", s."metricKey", s."providerMetric")
+        s."contentId", s."metricKey", s."providerMetric", s.value, s."snapshotDate"
       FROM "ContentMetricSnapshot" s
       JOIN "AnalyticsContent" c ON c.id = s."contentId"
-      WHERE c."socialAccountId" IN (${Prisma.join(accountIds)})
+      WHERE ${contentAccountCondition}
         AND s."snapshotDate" <= ${toDate}
-      ORDER BY s."contentId", s."metricKey", s."snapshotDate" DESC, s."capturedAt" DESC
+      ORDER BY s."contentId", s."metricKey", s."providerMetric", s."snapshotDate" DESC, s."capturedAt" DESC
+    ),
+    aggregated AS (
+      SELECT "contentId", "metricKey",
+        CASE WHEN "metricKey" = 'ENGAGEMENT_RATE' THEN MAX(value) ELSE SUM(value) END AS value,
+        MAX("snapshotDate") AS "snapshotDate"
+      FROM latest
+      GROUP BY "contentId", "metricKey"
     ),
     active_content AS (
       SELECT c.id
       FROM "AnalyticsContent" c
-      WHERE c."socialAccountId" IN (${Prisma.join(accountIds)})
+      WHERE ${contentAccountCondition}
         AND (
           (c."publishedAt" >= ${fromDate} AND c."publishedAt" < ${toEndExclusive})
           OR EXISTS (
@@ -278,27 +331,35 @@ async function queryTopContent(accountIds: string[], period: AnalyticsPeriodInfo
     ),
     scored AS (
       SELECT c.id,
-        COALESCE(MAX(CASE WHEN l."metricKey" = 'ENGAGEMENTS' THEN l.value END),
-          COALESCE(MAX(CASE WHEN l."metricKey" = 'LIKES' THEN l.value END), 0) +
-          COALESCE(MAX(CASE WHEN l."metricKey" = 'COMMENTS' THEN l.value END), 0) +
-          COALESCE(MAX(CASE WHEN l."metricKey" = 'SHARES' THEN l.value END), 0) +
-          COALESCE(MAX(CASE WHEN l."metricKey" = 'SAVES' THEN l.value END), 0)
+        COALESCE(MAX(CASE WHEN a."metricKey" = 'ENGAGEMENTS' THEN a.value END),
+          COALESCE(MAX(CASE WHEN a."metricKey" = 'LIKES' THEN a.value END), 0) +
+          COALESCE(MAX(CASE WHEN a."metricKey" = 'COMMENTS' THEN a.value END), 0) +
+          COALESCE(MAX(CASE WHEN a."metricKey" = 'SHARES' THEN a.value END), 0) +
+          COALESCE(MAX(CASE WHEN a."metricKey" = 'SAVES' THEN a.value END), 0)
         ) AS score,
         MAX(ac."publishedAt") AS published_at
       FROM active_content c
       JOIN "AnalyticsContent" ac ON ac.id = c.id
-      JOIN latest l ON l."contentId" = c.id
+      JOIN aggregated a ON a."contentId" = c.id
       GROUP BY c.id
       ORDER BY score DESC, published_at DESC NULLS LAST, c.id ASC
-      LIMIT ${TOP_CONTENT_LIMIT}
+      LIMIT ${limit + 1} OFFSET ${offset}
     )
     SELECT c.id, c."socialAccountId", c."providerContentId", c."providerUrl", c."caption",
-           c."mediaType", c."publishedAt", c.source, l."metricKey", l.value, l."snapshotDate"
+           c."mediaType", c."publishedAt", c.source, a."metricKey", a.value, a."snapshotDate"
     FROM scored s
     JOIN "AnalyticsContent" c ON c.id = s.id
-    JOIN latest l ON l."contentId" = c.id
+    JOIN aggregated a ON a."contentId" = c.id
     ORDER BY s.score DESC, c."publishedAt" DESC NULLS LAST, c.id ASC
   `)
+  const ids: string[] = []
+  for (const row of rows) {
+    if (!ids.includes(row.id)) ids.push(row.id)
+  }
+  const hasMore = ids.length > limit
+  if (!hasMore) return { rows, hasMore: false }
+  const allowedIds = new Set(ids.slice(0, limit))
+  return { rows: rows.filter(row => allowedIds.has(row.id)), hasMore: true }
 }
 
 interface LatestRunRow {
@@ -310,18 +371,39 @@ interface LatestRunRow {
   errorMessage: string | null
 }
 
-async function queryLatestRuns(accountIds: string[]): Promise<Map<string, LatestRunRow>> {
+async function queryLatestRuns(scope: AccountScope): Promise<Map<string, LatestRunRow>> {
   const out = new Map<string, LatestRunRow>()
-  if (accountIds.length === 0) return out
+  if (!scope.allOwned && scope.accountIds.length === 0) return out
   const rows = await prisma.$queryRaw<LatestRunRow[]>(Prisma.sql`
     SELECT DISTINCT ON ("socialAccountId")
       "socialAccountId", status, "startedAt", "completedAt", "errorCode", "errorMessage"
     FROM "AnalyticsSyncRun"
-    WHERE "socialAccountId" IN (${Prisma.join(accountIds)})
+    WHERE ${scopeWhere(scope)}
     ORDER BY "socialAccountId", "startedAt" DESC, id DESC
   `)
   for (const row of rows) out.set(row.socialAccountId, row)
   return out
+}
+
+interface SyncStateRow {
+  socialAccountId: string
+  enabled: boolean
+  syncFrequencyMinutes: number
+  lastAttemptAt: Date | string | null
+  lastSuccessAt: Date | string | null
+  lastErrorCode: string | null
+  lastErrorMessage: string | null
+  lastErrorAt: Date | string | null
+}
+
+async function querySyncStates(scope: AccountScope): Promise<SyncStateRow[]> {
+  if (!scope.allOwned && scope.accountIds.length === 0) return []
+  return prisma.$queryRaw<SyncStateRow[]>(Prisma.sql`
+    SELECT "socialAccountId", enabled, "syncFrequencyMinutes", "lastAttemptAt", "lastSuccessAt",
+           "lastErrorCode", "lastErrorMessage", "lastErrorAt"
+    FROM "AnalyticsSyncState"
+    WHERE ${scopeWhere(scope)}
+  `)
 }
 
 function hasAnyProviderMetric(values: AccountMetricValues): boolean {
@@ -342,10 +424,8 @@ function timestampToIso(value: unknown): string | null {
 
 function buildAccountMetricValues(input: {
   accounts: AccountRow[]
-  currentFlow: Array<{ socialAccountId: string; metricKey: string; value: number }>
-  previousFlow: Array<{ socialAccountId: string; metricKey: string; value: number }>
-  reachCurrent: Set<string>
-  reachPrevious: Set<string>
+  currentFlow: Array<{ socialAccountId: string; metricKey: string; value: number; days: number }>
+  previousFlow: Array<{ socialAccountId: string; metricKey: string; value: number; days: number }>
   latestCurrent: Map<string, FollowerSnapshotRow>
   latestPrevious: Map<string, FollowerSnapshotRow>
   baselinePrevious: Map<string, FollowerSnapshotRow>
@@ -354,34 +434,39 @@ function buildAccountMetricValues(input: {
   period: AnalyticsPeriodInfo
 }): AccountMetricValues[] {
   const {
-    accounts, currentFlow, previousFlow, reachCurrent, reachPrevious,
+    accounts, currentFlow, previousFlow,
     latestCurrent, latestPrevious, baselinePrevious, publishingCurrent, publishingPrevious, period,
   } = input
-  const flowCurrentByAccount = new Map<string, Map<string, number>>()
+  const flowCurrentByAccount = new Map<string, Map<string, { value: number; days: number }>>()
   for (const row of currentFlow) {
     if (!flowCurrentByAccount.has(row.socialAccountId)) flowCurrentByAccount.set(row.socialAccountId, new Map())
-    flowCurrentByAccount.get(row.socialAccountId)!.set(row.metricKey, row.value)
+    flowCurrentByAccount.get(row.socialAccountId)!.set(row.metricKey, { value: row.value, days: row.days })
   }
-  const flowPreviousByAccount = new Map<string, Map<string, number>>()
+  const flowPreviousByAccount = new Map<string, Map<string, { value: number; days: number }>>()
   for (const row of previousFlow) {
     if (!flowPreviousByAccount.has(row.socialAccountId)) flowPreviousByAccount.set(row.socialAccountId, new Map())
-    flowPreviousByAccount.get(row.socialAccountId)!.set(row.metricKey, row.value)
+    flowPreviousByAccount.get(row.socialAccountId)!.set(row.metricKey, { value: row.value, days: row.days })
   }
+  const reachCurrent = new Set(currentFlow.filter(row => row.metricKey === 'REACH').map(row => row.socialAccountId))
+  const reachPrevious = new Set(previousFlow.filter(row => row.metricKey === 'REACH').map(row => row.socialAccountId))
 
   return accounts.map(account => {
     const current: Partial<Record<CanonicalMetricKey, number | null>> = {}
     const previous: Partial<Record<CanonicalMetricKey, number | null>> = {}
-    const fillFlow = (target: Partial<Record<CanonicalMetricKey, number | null>>, source: Map<string, number> | undefined) => {
-      if (!source) return
-      for (const [metricKey, value] of source.entries()) {
-        const def = getMetricDefinition(metricKey)
-        if (!def) continue
-        if (def.periodPolicy !== 'SUM') continue
-        target[def.key] = value
-      }
+    const dayCoverage: Partial<Record<CanonicalMetricKey, { current: number | null; previous: number | null }>> = {}
+    const currentRows = flowCurrentByAccount.get(account.id)
+    const previousRows = flowPreviousByAccount.get(account.id)
+    const keys = new Set([...(currentRows?.keys() ?? []), ...(previousRows?.keys() ?? [])])
+    for (const metricKey of keys) {
+      const def = getMetricDefinition(metricKey)
+      if (!def) continue
+      if (def.periodPolicy !== 'SUM') continue
+      const cur = currentRows?.get(metricKey)
+      const prev = previousRows?.get(metricKey)
+      if (cur) current[def.key] = cur.value
+      if (prev) previous[def.key] = prev.value
+      dayCoverage[def.key] = { current: cur?.days ?? null, previous: prev?.days ?? null }
     }
-    fillFlow(current, flowCurrentByAccount.get(account.id))
-    fillFlow(previous, flowPreviousByAccount.get(account.id))
 
     const currentSnapshot = latestCurrent.get(account.id)
     const previousSnapshot = latestPrevious.get(account.id)
@@ -414,6 +499,7 @@ function buildAccountMetricValues(input: {
       brandId: account.brandId,
       current,
       previous,
+      dayCoverage,
       reachCurrent: reachCurrent.has(account.id),
       reachPrevious: reachPrevious.has(account.id),
     }
@@ -486,15 +572,20 @@ function buildComparisonRow(
 }
 
 async function buildPublishingSection(input: {
-  ownerId: string
-  accountIds: string[]
+  scope: AccountScope
   period: AnalyticsPeriodInfo
 }): Promise<AnalyticsPublishingSummary> {
-  const { ownerId, accountIds, period } = input
+  const { scope, period } = input
+  const ownerId = scope.ownerId
+  const accountIds = scope.accountIds
+  const allOwned = scope.allOwned
   const fromDate = dateAtUtcMidnight(period.from)
   const toEnd = new Date(dateAtUtcMidnight(period.to).getTime() + DAY_MS)
-  const scopeFilter = accountIds.length > 0 ? { socialAccountId: { in: accountIds } } : null
-  const accountFilter = scopeFilter ?? { socialAccount: { userId: ownerId } }
+  const scopedTargetFilter = allOwned
+    ? { socialAccount: { userId: ownerId } }
+    : (accountIds.length > 0 ? { socialAccountId: { in: accountIds } } : null)
+  const accountFilter = scopedTargetFilter ?? { socialAccount: { userId: ownerId } }
+  const postHasTarget = scopedTargetFilter ? { some: scopedTargetFilter } : undefined
 
   const [
     totalPosts,
@@ -509,7 +600,7 @@ async function buildPublishingSection(input: {
     prisma.post.count({
       where: {
         userId: ownerId,
-        ...(accountIds.length > 0 ? { targets: { some: { socialAccountId: { in: accountIds } } } } : {}),
+        ...(postHasTarget ? { targets: postHasTarget } : {}),
       },
     }),
     prisma.post.count({
@@ -517,14 +608,14 @@ async function buildPublishingSection(input: {
         userId: ownerId,
         status: { in: ['PUBLISHED', 'PARTIAL'] },
         publishedAt: { gte: fromDate, lt: toEnd },
-        ...(accountIds.length > 0 ? { targets: { some: { socialAccountId: { in: accountIds } } } } : {}),
+        ...(postHasTarget ? { targets: postHasTarget } : {}),
       },
     }),
     prisma.post.count({
       where: {
         userId: ownerId,
         status: 'SCHEDULED',
-        ...(accountIds.length > 0 ? { targets: { some: { socialAccountId: { in: accountIds } } } } : {}),
+        ...(postHasTarget ? { targets: postHasTarget } : {}),
       },
     }),
     prisma.postTarget.count({
@@ -546,7 +637,7 @@ async function buildPublishingSection(input: {
       where: {
         userId: ownerId,
         status: { in: ['PUBLISHED', 'PARTIAL', 'FAILED'] },
-        ...(accountIds.length > 0 ? { targets: { some: { socialAccountId: { in: accountIds } } } } : {}),
+        ...(postHasTarget ? { targets: postHasTarget } : {}),
       },
       orderBy: [{ publishedAt: 'desc' }, { createdAt: 'desc' }],
       take: 5,
@@ -567,13 +658,16 @@ async function buildPublishingSection(input: {
       _count: { _all: true },
     }),
     (() => {
-      if (accountIds.length === 0) return Promise.resolve([])
+      if (!allOwned && accountIds.length === 0) return Promise.resolve([])
+      const accountCondition = allOwned
+        ? Prisma.sql`EXISTS (SELECT 1 FROM "SocialAccount" a WHERE a.id = t."socialAccountId" AND a."userId" = ${ownerId})`
+        : Prisma.sql`t."socialAccountId" IN (${Prisma.join(accountIds)})`
       return prisma.$queryRaw<Array<{ date: string; count: number | bigint }>>(Prisma.sql`
         SELECT to_char(t."publishedAt", 'YYYY-MM-DD') AS date, COUNT(*)::int AS count
         FROM "PostTarget" t
         JOIN "Post" p ON p.id = t."postId"
         WHERE p."userId" = ${ownerId}
-          AND t."socialAccountId" IN (${Prisma.join(accountIds)})
+          AND ${accountCondition}
           AND t.status = 'SUCCESS'
           AND t."publishedAt" >= ${fromDate}
           AND t."publishedAt" < ${toEnd}
@@ -639,6 +733,10 @@ async function buildPublishingSection(input: {
 export interface BuildDashboardInput {
   owner: { id: string; email?: string | null; name?: string | null }
   filters?: DashboardFilters
+  /** Internal/allowlisted callers can restrict the resolved account set. */
+  allowedAccountIds?: string[]
+  /** Keep options strictly inside the selected brand scope (OpenClaw API). */
+  restrictOptionsToScope?: boolean
   now?: Date
   env?: Record<string, string | undefined>
 }
@@ -648,6 +746,8 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
   const now = input.now ?? new Date()
   const filters = input.filters ?? {}
   const period = resolvePeriod(filters, now)
+  const pagination = resolvePagination(filters)
+  const allowedAccountSet = input.allowedAccountIds ? new Set(input.allowedAccountIds) : null
 
   const [brandRows, accountRows] = await Promise.all([
     prisma.brand.findMany({
@@ -711,11 +811,34 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
   let selectedBrand: BrandGroup | null = null
   if (brandFilter) {
     selectedBrand = brandGroups.find(group => group.id === brandFilter || group.key === brandFilter) ?? null
+    if (!selectedBrand && allowedAccountSet) {
+      // Internal brand callers are scoped by the explicit POSTIFY_INTERNAL_BRANDS
+      // allowlist, not by optional DB brand assignments.
+      selectedBrand = {
+        id: brandFilter,
+        key: brandFilter,
+        name: brandFilter,
+        source: 'openclaw',
+        ownerId: input.owner.id,
+        accountIds: [...allowedAccountSet],
+      }
+    }
     if (!selectedBrand) throw new AnalyticsQueryError('Brand not found.', 'brand_not_found', 404)
+    if (allowedAccountSet) {
+      // Never inherit sibling/unallowlisted accounts from a persisted or
+      // OpenClaw group: the allowlist is the strict source of truth.
+      selectedBrand = {
+        ...selectedBrand,
+        accountIds: [...allowedAccountSet],
+      }
+    }
   }
   if (accountFilter) {
     const owned = accounts.find(account => account.id === accountFilter)
     if (!owned) throw new AnalyticsQueryError('Account not found.', 'account_not_found', 404)
+    if (allowedAccountSet && !allowedAccountSet.has(owned.id)) {
+      throw new AnalyticsQueryError('Account is not authorized for the selected brand.', 'account_brand_mismatch', 404)
+    }
     if (selectedBrand && !selectedBrand.accountIds.includes(owned.id)) {
       throw new AnalyticsQueryError('Account does not belong to the selected brand.', 'account_brand_mismatch', 404)
     }
@@ -725,37 +848,41 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
   }
 
   const selectedAccounts = accounts.filter(account => {
-    if (selectedBrand && !selectedBrand.accountIds.includes(account.id)) return false
+    if (allowedAccountSet) {
+      if (!allowedAccountSet.has(account.id)) return false
+    } else if (selectedBrand && !selectedBrand.accountIds.includes(account.id)) {
+      return false
+    }
     if (platformFilter && account.platform.toUpperCase() !== platformFilter) return false
     if (accountFilter && account.id !== accountFilter) return false
     return true
   })
   const selectedIds = selectedAccounts.map(account => account.id)
+  const scope: AccountScope = {
+    ownerId: input.owner.id,
+    accountIds: selectedIds,
+    allOwned: !allowedAccountSet && selectedIds.length === accounts.length && accounts.length > 0,
+  }
   const selectedBrandForAccount = (accountId: string): BrandGroup | null => brandByAccount.get(accountId) ?? null
 
   const [
     currentFlow, previousFlow,
-    reachCurrent, reachPrevious,
     latestCurrent, latestPrevious, baselinePrevious,
     publishingCurrent, publishingPrevious,
   ] = await Promise.all([
-    queryFlowTotals(selectedIds, period.from, period.to),
-    queryFlowTotals(selectedIds, period.previous.from, period.previous.to),
-    queryReachCoverage(selectedIds, period.from, period.to),
-    queryReachCoverage(selectedIds, period.previous.from, period.previous.to),
-    queryLatestFollowerSnapshots(selectedIds, period.to),
-    queryLatestFollowerSnapshots(selectedIds, period.previous.to),
-    queryLatestFollowerSnapshots(selectedIds, period.previous.from, true),
-    queryPublishingCounts(input.owner.id, selectedIds, period.from, period.to),
-    queryPublishingCounts(input.owner.id, selectedIds, period.previous.from, period.previous.to),
+    queryFlowTotals(scope, period.from, period.to),
+    queryFlowTotals(scope, period.previous.from, period.previous.to),
+    queryLatestFollowerSnapshots(scope, period.to),
+    queryLatestFollowerSnapshots(scope, period.previous.to),
+    queryLatestFollowerSnapshots(scope, period.previous.from, true),
+    queryPublishingCounts(scope, period.from, period.to),
+    queryPublishingCounts(scope, period.previous.from, period.previous.to),
   ])
 
   const accountValues = buildAccountMetricValues({
     accounts: selectedAccounts,
     currentFlow,
     previousFlow,
-    reachCurrent,
-    reachPrevious,
     latestCurrent,
     latestPrevious,
     baselinePrevious,
@@ -770,33 +897,27 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
     metricKeys: KPI_METRIC_KEYS,
   })
 
-  const [flowDaily, followerSeries, publishingDaily, topContentRows, states, latestRuns, publishing] = await Promise.all([
-    queryFlowDailySeries(selectedIds, period.from, period.to),
-    queryFollowerSeries(selectedIds, period.from, period.to),
-    queryPublishingDaily(input.owner.id, selectedIds, period.from, period.to),
-    queryTopContent(selectedIds, period),
-    selectedIds.length > 0
-      ? prisma.analyticsSyncState.findMany({
-          where: { socialAccountId: { in: selectedIds } },
-          select: {
-            socialAccountId: true,
-            enabled: true,
-            syncFrequencyMinutes: true,
-            lastAttemptAt: true,
-            lastSuccessAt: true,
-            lastErrorCode: true,
-            lastErrorMessage: true,
-            lastErrorAt: true,
-          },
-        })
-      : Promise.resolve([]),
-    queryLatestRuns(selectedIds),
-    buildPublishingSection({
-      ownerId: input.owner.id,
-      accountIds: selectedIds,
-      period,
-    }),
+  const contentOffset = (pagination.contentPage - 1) * pagination.contentPageSize
+  const [flowDaily, followerSeries, publishingDaily, topContentResult, rawStates, latestRuns, publishing] = await Promise.all([
+    queryFlowDailySeries(scope, period.from, period.to),
+    queryFollowerSeries(scope, period.from, period.to),
+    queryPublishingDaily(scope, period.from, period.to),
+    queryTopContent(scope, period, pagination.contentPageSize, contentOffset),
+    querySyncStates(scope),
+    queryLatestRuns(scope),
+    buildPublishingSection({ scope, period }),
   ])
+  const states = rawStates.map(state => ({
+    socialAccountId: state.socialAccountId,
+    enabled: state.enabled,
+    syncFrequencyMinutes: state.syncFrequencyMinutes,
+    lastAttemptAt: state.lastAttemptAt ? new Date(state.lastAttemptAt) : null,
+    lastSuccessAt: state.lastSuccessAt ? new Date(state.lastSuccessAt) : null,
+    lastErrorCode: state.lastErrorCode,
+    lastErrorMessage: state.lastErrorMessage,
+    lastErrorAt: state.lastErrorAt ? new Date(state.lastErrorAt) : null,
+  }))
+  const topContentRows = topContentResult.rows
 
   const series: Record<string, AnalyticsMetricSeries> = {}
   const dailyByMetric = new Map<string, AnalyticsSeriesPoint[]>()
@@ -835,8 +956,8 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
   }
 
   const capabilityByAccount = new Map<string, ReturnType<typeof evaluateAccountCapability>>()
-  const optionsAccounts: AnalyticsAccountOption[] = accounts.map(account => {
-    const evaluation = evaluateAccountCapability({
+  for (const account of selectedAccounts) {
+    capabilityByAccount.set(account.id, evaluateAccountCapability({
       id: account.id,
       userId: account.userId,
       platform: account.platform,
@@ -852,33 +973,34 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
       scopes: account.scopes,
       isActive: account.isActive,
       brandId: account.brandId,
-    }, env)
-    capabilityByAccount.set(account.id, evaluation)
-    return {
-      id: account.id,
-      name: account.name,
-      platform: account.platform,
-      accountType: account.accountType,
-      handle: account.handle,
-      brandId: brandByAccount.get(account.id)?.id ?? null,
-      isActive: account.isActive,
-      capabilityStatus: evaluation.status,
-      capabilityReason: evaluation.reason,
-    }
-  })
+    }, env))
+  }
 
-  const optionsBrands: AnalyticsBrandOption[] = brandGroups.map(group => ({
+  const optionsAccounts: AnalyticsAccountOption[] = []
+  const optionGroups = input.restrictOptionsToScope
+    ? (selectedBrand ? [selectedBrand] : [])
+    : brandGroups
+  const optionsBrands: AnalyticsBrandOption[] = optionGroups.map(group => ({
     id: group.id,
     key: group.key,
     name: group.name,
     source: group.source,
-    accountCount: group.accountIds.length,
+    accountCount: input.restrictOptionsToScope ? selectedAccounts.length : group.accountIds.length,
   }))
-  const optionsPlatforms = Array.from(new Set(accounts.map(account => account.platform))).sort()
+  const optionsPlatforms = Array.from(new Set(
+    (input.restrictOptionsToScope ? selectedAccounts : accounts).map(account => account.platform),
+  )).sort()
 
   const stateByAccount = new Map(states.map(state => [state.socialAccountId, state]))
   const scopeAccountsAll = (group: BrandGroup | null) => selectedAccounts.filter(account => !group || group.accountIds.includes(account.id))
-  const brandRowsOut: AnalyticsComparisonRow[] = (selectedBrand ? [selectedBrand] : brandGroups)
+  const selectedIdSet = new Set(selectedIds)
+  const visibleBrandGroups = selectedBrand
+    ? [selectedBrand]
+    : brandGroups.filter(group => group.accountIds.some(id => selectedIdSet.has(id)))
+  const effectiveBrandsPage = selectedBrand ? 1 : pagination.brandsPage
+  const brandStart = (effectiveBrandsPage - 1) * pagination.brandsPageSize
+  const brandGroupsPage = visibleBrandGroups.slice(brandStart, brandStart + pagination.brandsPageSize)
+  const brandRowsOut: AnalyticsComparisonRow[] = brandGroupsPage
     .map(group => {
       const groupAccounts = scopeAccountsAll(group)
       const metricsAccounts = groupAccounts
@@ -908,7 +1030,6 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
         { brandId: group.id },
       )
     })
-    .filter(row => (selectedBrand ? true : row.accountCount > 0))
 
   const platformNames = Array.from(new Set(selectedAccounts.map(account => account.platform))).sort()
   const platformRowsOut: AnalyticsComparisonRow[] = platformNames.map(platform => {
@@ -978,7 +1099,6 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
           lastSnapshotDate: entry.lastSnapshotDate,
         } satisfies AnalyticsTopContentRow
       })
-      .slice(0, TOP_CONTENT_LIMIT)
   })()
 
   const staleHours = Number(env.ANALYTICS_STALE_HOURS) > 0 ? Number(env.ANALYTICS_STALE_HOURS) : 26
@@ -1019,7 +1139,9 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
       state: freshnessState,
     }
   })
-  const freshnessAccounts = freshnessAccountsAll.slice(0, MAX_FRESHNESS_ACCOUNTS)
+  const freshnessTotal = freshnessAccountsAll.length
+  const freshnessStart = (pagination.freshnessPage - 1) * pagination.freshnessPageSize
+  const freshnessAccounts = freshnessAccountsAll.slice(freshnessStart, freshnessStart + pagination.freshnessPageSize)
   const blockedReasonsMap = new Map<string, number>()
   for (const item of freshnessAccountsAll) {
     if (!item.capabilityCode || item.capabilityCode === 'available') continue
@@ -1049,7 +1171,7 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
         .sort((a, b) => b.count - a.count),
     },
     accounts: freshnessAccounts,
-    truncated: freshnessAccountsAll.length > freshnessAccounts.length,
+    truncated: freshnessStart + freshnessAccounts.length < freshnessTotal,
   }
 
   const dataOrigin: 'fixture' | 'production' = env.ANALYTICS_FIXTURE_MODE === 'true' ||
@@ -1063,6 +1185,26 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
     generatedAt: now.toISOString(),
     period,
     filters: { brandId: selectedBrand?.id ?? null, platform: platformFilter, accountId: accountFilter },
+    pagination: {
+      brands: {
+        page: effectiveBrandsPage,
+        pageSize: pagination.brandsPageSize,
+        total: visibleBrandGroups.length,
+        hasMore: brandStart + brandGroupsPage.length < visibleBrandGroups.length,
+      },
+      freshness: {
+        page: pagination.freshnessPage,
+        pageSize: pagination.freshnessPageSize,
+        total: freshnessTotal,
+        hasMore: freshnessStart + freshnessAccounts.length < freshnessTotal,
+      },
+      topContent: {
+        page: pagination.contentPage,
+        pageSize: pagination.contentPageSize,
+        total: null,
+        hasMore: topContentResult.hasMore,
+      },
+    },
     options: {
       brands: optionsBrands,
       platforms: optionsPlatforms,
@@ -1092,11 +1234,21 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
 }
 
 export function parseDashboardFilters(searchParams: URLSearchParams): DashboardFilters {
-  return {
-    ...(searchParams.get('from') ? { from: searchParams.get('from') ?? undefined } : {}),
-    ...(searchParams.get('to') ? { to: searchParams.get('to') ?? undefined } : {}),
-    ...(searchParams.get('brandId') ? { brandId: searchParams.get('brandId') ?? undefined } : {}),
-    ...(searchParams.get('platform') ? { platform: searchParams.get('platform') ?? undefined } : {}),
-    ...(searchParams.get('accountId') ? { accountId: searchParams.get('accountId') ?? undefined } : {}),
+  const optional = (name: string) => {
+    const value = searchParams.get(name)
+    return value ? { [name]: value } : {}
   }
+  return {
+    ...optional('from'),
+    ...optional('to'),
+    ...optional('brandId'),
+    ...optional('platform'),
+    ...optional('accountId'),
+    ...optional('brandsPage'),
+    ...optional('brandsPageSize'),
+    ...optional('freshnessPage'),
+    ...optional('freshnessPageSize'),
+    ...optional('contentPage'),
+    ...optional('contentPageSize'),
+  } as DashboardFilters
 }

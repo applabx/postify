@@ -110,9 +110,15 @@ test('internal analytics overview fails closed and returns only the authorized b
     assert.equal(body.scope.accountCount, 1)
     assert.equal(body.kpis.find((metric: { metricKey: string }) => metric.metricKey === 'FOLLOWERS').value, 321)
     assert.equal(body.topContent.length, 0)
+    assert.equal(body.options.accounts.length, 0, 'internal responses do not expose account option lists')
+    assert.equal(body.options.brands.length, 1)
+    assert.equal(body.options.brands[0].key, brandKey)
+    assert.equal(body.options.brands[0].accountCount, 1, 'brand option coverage reflects only allowlisted accounts')
+    assert.deepEqual(body.options.platforms, ['LINKEDIN'])
     const serialized = JSON.stringify(body)
     assert.ok(!serialized.includes('secret-access-token-should-not-leak'))
     assert.ok(!serialized.includes('999'), 'other account data is not included')
+    assert.ok(!serialized.includes('Other Account'), 'sibling account metadata is not exposed')
     assert.equal(res.headers.get('cache-control'), 'no-store')
 
     // Requesting another account outside the brand allowlist fails closed.

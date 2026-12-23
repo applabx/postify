@@ -178,12 +178,28 @@ async function createFixture() {
       source: 'HISTORICAL',
     },
   })
-  for (const [metricKey, value] of Object.entries({ ENGAGEMENTS: 50, LIKES: 30, COMMENTS: 5, SHARES: 15 })) {
+  for (const [metricKey, value] of Object.entries({ ENGAGEMENTS: 50, LIKES: 30, COMMENTS: 5 })) {
     await prisma.contentMetricSnapshot.create({
       data: {
         contentId: historical.id,
         metricKey,
         providerMetric: `fixture:content:${metricKey}`,
+        value,
+        unit: 'count',
+        snapshotDate: day('2026-12-21'),
+        capturedAt: day('2026-12-21'),
+        source: 'PROVIDER',
+      },
+    })
+  }
+  // Two provider metrics map to canonical SHARES (e.g. reposts + quotes); both
+  // must be aggregated rather than DISTINCT ON dropping one of them.
+  for (const [providerMetric, value] of [['fixture:content:repost', 11], ['fixture:content:quote', 4]] as const) {
+    await prisma.contentMetricSnapshot.create({
+      data: {
+        contentId: historical.id,
+        metricKey: 'SHARES',
+        providerMetric,
         value,
         unit: 'count',
         snapshotDate: day('2026-12-21'),
@@ -350,6 +366,11 @@ test('dashboard overview aggregates normalized metrics without fabricating zeros
     assert.equal(Object.prototype.hasOwnProperty.call(data.topContent[0].metrics, 'SAVES'), false)
     assert.equal(data.topContent[1].providerContentId, 'at://did:plc:alpha/app.bsky.feed.post/hist-1')
     assert.equal(data.topContent[1].source, 'HISTORICAL')
+    assert.equal(data.topContent[1].metrics.SHARES, 15, 'multiple providerMetric rows mapping to SHARES are summed')
+    assert.equal(data.options.accounts.length, 0, 'account filter options are loaded lazily')
+    assert.deepEqual(data.pagination.topContent, { page: 1, pageSize: 10, total: null, hasMore: false })
+    assert.equal(data.pagination.brands.total, 2)
+    assert.equal(data.pagination.freshness.total, 4)
 
     // Freshness and blockers.
     assert.equal(data.freshness.summary.accountsTotal, 4)
@@ -513,6 +534,12 @@ test('brand resolution reuses explicit brands, OpenClaw allowlist and default br
   const fallback = groups.find(group => group.source === 'default')
   assert.deepEqual(fallback?.accountIds, ['acc-3'])
   assert.ok(groups.every(group => !group.accountIds.includes('acc-4')), 'other owners are never included')
+
+  // OpenClaw mapping lookup matches account id or provider external id, case-insensitive owner email.
+  const { openClawKeysForAccount } = await import('../lib/analytics/brands')
+  assert.deepEqual(openClawKeysForAccount('OWNER@example.com', { id: 'acc-2', externalId: 'ext-2' }, parsed), ['9cv9'])
+  assert.deepEqual(openClawKeysForAccount('other@example.com', { id: 'acc-2', externalId: 'ext-2' }, parsed), [])
+  assert.deepEqual(openClawKeysForAccount('owner@example.com', { id: 'acc-3', externalId: 'ext-3' }, parsed), [])
 })
 
 test('dashboard labels fixture brands as development fixtures', { skip }, async () => {
@@ -528,6 +555,121 @@ test('dashboard labels fixture brands as development fixtures', { skip }, async 
     assert.equal(data.kpis.find(metric => metric.metricKey === 'FOLLOWERS')?.value, null)
   } finally {
     await prisma.brand.deleteMany({ where: { ownerId: owner.id } })
+    await prisma.user.delete({ where: { id: owner.id } })
+  }
+})
+
+
+test('dashboard paginates brands, freshness and top content deterministically', { skip }, async () => {
+  const { buildDashboardData } = await import('../lib/analytics/dashboard')
+  const { prisma } = await import('../lib/prisma')
+  const suffix = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`
+  const owner = await prisma.user.create({
+    data: { email: `analytics-pagination-${suffix}@test.invalid`, name: 'Pagination Owner', emailVerified: new Date() },
+  })
+  try {
+    const brandA = await prisma.brand.create({ data: { key: `page-a-${suffix}`, name: 'Page A', ownerId: owner.id } })
+    const brandB = await prisma.brand.create({ data: { key: `page-b-${suffix}`, name: 'Page B', ownerId: owner.id } })
+    const accountA = await prisma.socialAccount.create({
+      data: {
+        userId: owner.id, brandId: brandA.id, platform: 'BLUESKY', accountType: 'PERSONAL',
+        externalId: `did:plc:page-a-${suffix}`, name: 'Page A Bluesky', accessToken: '', isActive: true,
+      },
+    })
+    await prisma.socialAccount.create({
+      data: {
+        userId: owner.id, brandId: brandB.id, platform: 'TELEGRAM', accountType: 'CHANNEL',
+        externalId: `-100${suffix.replace(/\D/g, '').slice(-9)}`, name: 'Page B Telegram', accessToken: 'token', isActive: true,
+      },
+    })
+    for (let i = 0; i < 3; i++) {
+      const content = await prisma.analyticsContent.create({
+        data: {
+          socialAccountId: accountA.id,
+          providerContentId: `post-${i}`,
+          caption: `Post ${i}`,
+          mediaType: 'text',
+          publishedAt: new Date('2026-12-10T00:00:00.000Z'),
+          source: 'HISTORICAL',
+        },
+      })
+      await prisma.contentMetricSnapshot.create({
+        data: {
+          contentId: content.id,
+          metricKey: 'ENGAGEMENTS',
+          providerMetric: 'fixture:content:ENGAGEMENTS',
+          value: (i + 1) * 10,
+          unit: 'count',
+          snapshotDate: new Date('2026-12-20T00:00:00.000Z'),
+          capturedAt: new Date('2026-12-20T00:00:00.000Z'),
+          source: 'PROVIDER',
+        },
+      })
+    }
+    const ownerInput = { id: owner.id, email: owner.email, name: owner.name }
+    const first = await buildDashboardData({
+      owner: ownerInput, now: NOW,
+      filters: { brandsPageSize: '1', freshnessPageSize: '1', contentPageSize: '2', contentPage: '1' },
+    })
+    assert.equal(first.brands.length, 1)
+    assert.deepEqual(first.pagination.brands, { page: 1, pageSize: 1, total: 2, hasMore: true })
+    assert.equal(first.freshness.accounts.length, 1)
+    assert.deepEqual(first.pagination.freshness, { page: 1, pageSize: 1, total: 2, hasMore: true })
+    assert.equal(first.topContent.length, 2)
+    assert.equal(first.topContent[0].providerContentId, 'post-2')
+    assert.deepEqual(first.pagination.topContent, { page: 1, pageSize: 2, total: null, hasMore: true })
+    assert.equal(first.options.accounts.length, 0)
+
+    const second = await buildDashboardData({
+      owner: ownerInput, now: NOW,
+      filters: { brandsPageSize: '1', brandsPage: '2', freshnessPageSize: '1', freshnessPage: '2', contentPageSize: '2', contentPage: '2' },
+    })
+    assert.equal(second.brands.length, 1)
+    assert.notEqual(second.brands[0].id, first.brands[0].id)
+    assert.equal(second.pagination.brands.hasMore, false)
+    assert.equal(second.freshness.accounts.length, 1)
+    assert.notEqual(second.freshness.accounts[0].accountId, first.freshness.accounts[0].accountId)
+    assert.equal(second.pagination.freshness.hasMore, false)
+    assert.equal(second.topContent.length, 1)
+    assert.equal(second.topContent[0].providerContentId, 'post-0')
+    assert.equal(second.pagination.topContent.hasMore, false)
+  } finally {
+    await prisma.socialAccount.deleteMany({ where: { userId: owner.id } })
+    await prisma.brand.deleteMany({ where: { ownerId: owner.id } })
+    await prisma.user.delete({ where: { id: owner.id } })
+  }
+})
+
+test('dashboard cache returns warm hits and invalidates on version bump', { skip }, async () => {
+  const { getDashboardDataCached, invalidateAnalyticsCache } = await import('../lib/analytics/cache')
+  const { prisma } = await import('../lib/prisma')
+  const suffix = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`
+  const owner = await prisma.user.create({
+    data: { email: `analytics-cache-${suffix}@test.invalid`, name: 'Cache Owner', emailVerified: new Date() },
+  })
+  try {
+    const env: Record<string, string | undefined> = { ...process.env, ANALYTICS_CACHE_TTL_SECONDS: '60' }
+    delete env.ANALYTICS_CACHE_DISABLED
+    const input = { owner: { id: owner.id, email: owner.email, name: owner.name }, now: NOW, env, filters: {} }
+    const cold = await getDashboardDataCached(input)
+    assert.equal(cold.cacheStatus, 'MISS')
+    assert.equal(cold.data.scope.accountCount, 0)
+    const warm = await getDashboardDataCached(input)
+    assert.equal(warm.cacheStatus, 'HIT')
+    assert.ok(['memory', 'redis'].includes(warm.cacheSource ?? ''))
+    assert.equal(warm.data.generatedAt, cold.data.generatedAt, 'warm hit returns the cached snapshot')
+    const { getSharedRedis } = await import('../lib/redis')
+    const redis = await getSharedRedis()
+    if (redis) {
+      const keys = await redis.keys(`postify:analytics:dashboard:v1:${owner.id}:*`)
+      assert.ok(keys.length >= 1, 'cold computation stores a versioned Redis cache entry')
+      const raw = await redis.get(keys[0])
+      assert.ok(raw && JSON.parse(raw).scope.accountCount === 0)
+    }
+    await invalidateAnalyticsCache(owner.id)
+    const afterInvalidate = await getDashboardDataCached(input)
+    assert.equal(afterInvalidate.cacheStatus, 'MISS')
+  } finally {
     await prisma.user.delete({ where: { id: owner.id } })
   }
 })
