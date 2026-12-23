@@ -95,9 +95,12 @@ test('LinkedIn Page collector maps official stats shapes and preserves provider 
   assert.ok(requests.every(request => request.headers.Authorization === 'Bearer li-access-token-secret'))
   assert.ok(requests.every(request => request.headers['Linkedin-Version'] === linkedInApiVersion('202611')))
   assert.ok(requests[0].url.includes(encodeURIComponent('urn:li:organization:123456')))
-  assert.ok(requests[1].url.includes('timeIntervals.timeGranularityType=DAY'))
-  assert.ok(requests[1].url.includes(`timeIntervals.timeRange.start=${Date.parse('2026-12-20T00:00:00Z')}`))
-  assert.ok(requests[1].url.includes(`timeIntervals.timeRange.end=${Date.parse('2026-12-22T00:00:00Z')}`))
+  const followerQuery = new URL(requests[1].url).searchParams
+  assert.equal(
+    followerQuery.get('timeIntervals'),
+    `(timeRange:(start:${Date.parse('2026-12-20T00:00:00Z')},end:${Date.parse('2026-12-22T00:00:00Z')}),timeGranularityType:DAY)`,
+    'LinkedIn versioned APIs require Rest.li 2.0 tuple syntax for timeIntervals',
+  )
 
   const followers = result.accountSnapshots.find(item => item.metricKey === 'FOLLOWERS')
   assert.equal(followers?.value, 4321)
