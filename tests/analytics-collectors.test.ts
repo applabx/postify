@@ -505,7 +505,7 @@ test('LinkedIn Page collector discovers historical posts and maps per-post lifet
   assert.equal(result.contentMetrics.some(item => item.providerContentId === 'urn:li:activity:999'), false)
   assert.equal(result.contentMetrics.some(item => item.providerContentId === 'urn:li:share:recent'), false, 'missing stats element is not fabricated as zero')
   assert.ok(urls.some(url => url.includes('shares=') && url.includes('urn%3Ali%3Ashare%3Arecent')))
-  assert.ok(urls.some(url => url.includes('ugcPosts%5B0%5D=urn%3Ali%3AugcPost%3Augc1') || url.includes('ugcPosts[0]=urn:li:ugcPost:ugc1')))
+  assert.ok(urls.some(url => url.includes('ugcPosts[0]=urn%3Ali%3AugcPost%3Augc1')))
 })
 
 test('LinkedIn Page backfill resumes historical posts from cursor offset and returns next cursor', async () => {
