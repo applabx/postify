@@ -29,6 +29,47 @@ export type TelegramChatMember = {
   can_post_messages?: boolean
   user?: { id: number; username?: string }
 }
+export type TelegramWebhookInfo = {
+  url?: string
+  has_custom_certificate?: boolean
+  pending_update_count?: number
+  ip_address?: string
+  last_error_date?: number
+  last_error_message?: string
+  last_synchronization_error_date?: number
+  max_connections?: number
+  allowed_updates?: string[]
+}
+export type TelegramUpdateResult = { ok: true }
+export type TelegramMessageEntity = {
+  type?: string
+  offset?: number
+  length?: number
+  url?: string
+}
+export type TelegramBotApiMessage = {
+  message_id?: number
+  date?: number
+  edit_date?: number
+  chat?: { id?: number | string; type?: string; title?: string; username?: string }
+  text?: string
+  caption?: string
+  entities?: TelegramMessageEntity[]
+  caption_entities?: TelegramMessageEntity[]
+  link_preview_options?: { url?: string; is_disabled?: boolean }
+  media_group_id?: string
+  author_signature?: string
+  photo?: Array<{ file_id?: string; width?: number; height?: number }>
+  video?: { file_id?: string }
+  animation?: { file_id?: string }
+  document?: { file_id?: string }
+  audio?: { file_id?: string }
+  voice?: { file_id?: string }
+  video_note?: { file_id?: string }
+  sticker?: { file_id?: string }
+  live_photo?: { photo?: Array<{ file_id?: string }>; video?: { file_id?: string } }
+  paid_media?: { star_count?: number; paid_media?: Array<{ type?: string; photo?: Array<{ file_id?: string }>; video?: { file_id?: string } }> }
+}
 
 const BOT_TOKEN = /^\d{5,20}:[A-Za-z0-9_-]{20,}$/
 const CHAT_ID = /^-?\d{5,20}$/
@@ -267,4 +308,53 @@ export async function postToTelegram(params: {
   const first = Array.isArray(messages) ? messages[0] : undefined
   if (!first?.message_id) throw new TelegramApiError('Telegram accepted the album but returned no message id.', 502)
   return String(first.message_id)
+}
+
+/** Returns the bot identity for a stored token (used for webhook tracking identity). */
+export async function getTelegramBot(botToken: string, timeoutMs = 20_000): Promise<TelegramBot> {
+  const token = (botToken || '').trim()
+  if (!isTelegramBotToken(token)) {
+    throw new TelegramApiError('That does not look like a Telegram bot token.', 400)
+  }
+  const bot = await telegramRequest<TelegramBot>(token, 'getMe', {}, timeoutMs)
+  if (!bot?.is_bot || !bot.id) throw new TelegramApiError('Telegram did not return a bot identity.', 400)
+  return bot
+}
+
+export type TelegramSetWebhookParams = {
+  url: string
+  secretToken: string
+  allowedUpdates: string[]
+  dropPendingUpdates?: boolean
+  timeoutMs?: number
+}
+
+/**
+ * Registers an HTTPS webhook for a bot. `secret_token` is echoed by Telegram
+ * in X-Telegram-Bot-Api-Secret-Token so Postify can authenticate updates.
+ */
+export async function setTelegramWebhook(botToken: string, params: TelegramSetWebhookParams): Promise<true> {
+  const token = (botToken || '').trim()
+  if (!isTelegramBotToken(token)) {
+    throw new TelegramApiError('That does not look like a Telegram bot token.', 400)
+  }
+  if (!/^https:\/\//i.test(params.url)) {
+    throw new TelegramApiError('Telegram webhooks require an HTTPS URL.', 400)
+  }
+  const result = await telegramRequest<boolean>(token, 'setWebhook', {
+    url: params.url,
+    secret_token: params.secretToken,
+    allowed_updates: params.allowedUpdates,
+    drop_pending_updates: Boolean(params.dropPendingUpdates),
+  }, params.timeoutMs ?? 20_000)
+  if (result !== true) throw new TelegramApiError('Telegram did not confirm the webhook update.', 502)
+  return true
+}
+
+export async function getTelegramWebhookInfo(botToken: string, timeoutMs = 20_000): Promise<TelegramWebhookInfo> {
+  const token = (botToken || '').trim()
+  if (!isTelegramBotToken(token)) {
+    throw new TelegramApiError('That does not look like a Telegram bot token.', 400)
+  }
+  return telegramRequest<TelegramWebhookInfo>(token, 'getWebhookInfo', {}, timeoutMs)
 }

@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { encryptSecret } from '@/lib/secrets'
 import { rateLimitAsync } from '@/lib/rate-limit'
 import { inspectTelegramChannel, TelegramApiError } from '@/lib/oauth/telegram'
+import { ensureTelegramWebhookForAccount } from '@/lib/telegram-tracking'
 import { safeError } from '@/lib/safe-error'
 
 /**
@@ -71,11 +72,24 @@ export async function POST(req: NextRequest) {
       select: { id: true, name: true, handle: true, externalId: true },
     })
 
+    // Register the official Bot API webhook so future channel posts made by
+    // the owner, the human team or other authorised tools are captured in
+    // prospective publication history. A webhook setup failure does not block
+    // the connection; coverage stays unreliable/manual until it is verified.
+    let trackingConfigured = false
+    try {
+      const tracking = await ensureTelegramWebhookForAccount(account.id, { botToken })
+      trackingConfigured = tracking.trackingConfigured
+    } catch (error) {
+      console.error('Telegram webhook setup failed:', safeError(error))
+    }
+
     return NextResponse.json({
       success: true,
       account,
       bot: connection.bot.username ? `@${connection.bot.username}` : null,
       privateChannel: !connection.chat.username,
+      trackingConfigured,
     })
   } catch (error) {
     if (error instanceof TelegramApiError) {
