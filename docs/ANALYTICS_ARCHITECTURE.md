@@ -38,9 +38,12 @@ This section supersedes ANALYTICS-01 status notes below where they mention defer
 - Browser E2E (Playwright Chromium, production build, local isolated fixture DB, credentials login): 320/375/390/430/768/1024/1280/1440 px zero horizontal overflow; lazy account options, brand/account drilldowns, 7D preset, all 3 pagers, brand create/assign/restore/delete, no console/page errors; local initial load 1,325 ms; warm `/api/analytics` 22–25 ms, payload 47 KB (fixture), `/api/analytics/account-options` 27 ms.
 - Live provider canaries (LinkedIn Page, Bluesky, Telegram, Tumblr, Pinterest): **not run this session** — no authenticated production owner session or provider credentials were available in this environment; all provider behavior above is implemented + fixture-tested only until an owner session runs live canaries. No publishing occurred; Facebook remains paused; X remains disabled/no paid calls.
 
-## Deployment
+## Deployment (verified 2026-12-23T07:54Z)
 
-- Released through the standard `phase-analytics/analytics-02` branch/PR/auto-merge/Release/Coolify pipeline after syncing with master `78f89d5` (PR #109 merged). Production verification after deploy: see HANDOFF.md latest entry / `/api/health` (commit, fingerprint, migration `20261222180000_analytics_foundation`, db/redis/queue/worker healthy). Authenticated production dashboard and live canaries remain owner-session dependent.
+- Released through PR #110 (`phase-analytics/analytics-02` → master), auto-merged commit **`38e8be7bd9bee2297fc2a208cdf876fb8ec3ceee`** (containing analytics commit `77bbe85` on master `78f89d5`); CI `build`/`build-scan` passed on the pushed SHA, Auto Merge completed success, Release workflow dispatched for the merge SHA.
+- Production `/api/health` verified at 07:54:30Z: status ok, commit `38e8be7bd9bee2297fc2a208cdf876fb8ec3ceee`, build fingerprint `917e746cf373917f5e09b18a9fe3a20af0d25ec2ec3a645f798c3793a1cdfded` (273 files), uptime reset to new container, latest migration **`20261222180000_analytics_foundation`**, db/redis/queue/worker healthy, Cloudinary configured (`cloudinaryConfigured: true`), publish queue 0 waiting/active/failed with existing delayed schedules preserved (2).
+- Unauthenticated production guards verified: `/login` 200; `/analytics`, `/api/analytics`, `/api/analytics/account-options`, `/api/brands` redirect 307 to `/login?callbackUrl=...`; `/api/internal/analytics/overview?brandId=x` returns 401 JSON with `Cache-Control: no-store` (fails closed, no data).
+- Authenticated production `/analytics` acceptance and live provider canaries (LinkedIn Company Pages, Bluesky, Telegram, Tumblr, Pinterest) remain blocked on an owner production session; no publishing occurred. Authenticated dashboard/API behavior is verified locally + via internal-route test harness, not live in production.
 
 
 Date: 2026-12-22
@@ -210,7 +213,7 @@ Executed on 2026-12-22 in isolated worktree with isolated PostgreSQL database `p
 
 ## 9. Deployment status
 
-- **Not deployed**. Production remains on `f61941b4e96ba68c9ffb09192411cb223d592f80` with migration `20261222090000_internal_publish`; production DB was not changed.
+- **Superseded by ANALYTICS-02**: this ANALYTICS-01 baseline was deployed later through ANALYTICS-02 (see Deployment section at top; production commit `38e8be7`, migration `20261222180000_analytics_foundation`). Historically it was not deployed as of 2026-12-22.
 - Reason: explicit instruction not to make production database changes while the concurrent social media account activation session is in progress; PR #103 had just merged/deployed minutes before this work. This branch's migration is additive and `prisma migrate deploy` runs at container start, but the coordinated merge/deploy is intentionally deferred.
 - Branch pushed to origin: `feature/social-analytics` (implementation commit `a8c43dd20710bc97b30bfe626dd77f2e64624659`, plus docs follow-ups; see `origin/feature/social-analytics`) (PR creation link: `https://github.com/applabx/postify/pull/new/feature/social-analytics`). No PR was auto-opened from this environment (no `gh`/API token); no automatic merge workflow is triggered because auto-merge is restricted to `phase-*` branches and the required branch name is `feature/social-analytics`.
 - Production master remained `f61941b4e96ba68c9ffb09192411cb223d592f80` at final check (health healthy, latest migration `20261222090000_internal_publish`).
