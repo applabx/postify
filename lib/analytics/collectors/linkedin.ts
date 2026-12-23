@@ -38,13 +38,6 @@ function timeRangeBounds(startDate: string, endDate: string): { start: number; e
   }
 }
 
-function timeRangeTuple(startDate: string, endDate: string): string {
-  const { start, end } = timeRangeBounds(startDate, endDate)
-  // Rest.li 2.0 tuple syntax (the dotted timeIntervals.* form is Rest.li 1.0
-  // and is rejected with HTTP 400 param validation by current versioned APIs).
-  return `(timeRange:(start:${start},end:${end}),timeGranularityType:DAY)`
-}
-
 function timeRangeDotted(startDate: string, endDate: string): Record<string, string> {
   const { start, end } = timeRangeBounds(startDate, endDate)
   return {
@@ -52,6 +45,15 @@ function timeRangeDotted(startDate: string, endDate: string): Record<string, str
     'timeIntervals.timeRange.start': String(start),
     'timeIntervals.timeRange.end': String(end),
   }
+}
+
+function restliQuery(parts: Array<[string, string]>): string {
+  return parts.map(([key, value]) => `${key}=${value}`).join('&')
+}
+
+function tupleValue(startDate: string, endDate: string): string {
+  const { start, end } = timeRangeBounds(startDate, endDate)
+  return `(timeRange:(start:${start},end:${end}),timeGranularityType:DAY)`
 }
 
 function pushMetric(
@@ -300,10 +302,10 @@ async function fetchLinkedInPage(context: CollectorContext): Promise<CollectorCo
   ): Promise<LinkedInCollection | null> {
     const startDate = context.window.startDate
     const endDate = context.window.endDate
-    async function attempt(params: URLSearchParams): Promise<{ data: unknown | null; badRequest: boolean }> {
+    async function attempt(query: string): Promise<{ data: unknown | null; badRequest: boolean }> {
       httpRequests++
       try {
-        const res = await analyticsFetchJson<unknown>(`${origin}${path}?${params.toString()}`, {
+        const res = await analyticsFetchJson<unknown>(`${origin}${path}?${query}`, {
           provider: 'LinkedIn',
           headers,
           fetchImpl: context.fetchImpl,
@@ -320,12 +322,24 @@ async function fetchLinkedInPage(context: CollectorContext): Promise<CollectorCo
         throw error
       }
     }
-    const tupleParams = new URLSearchParams({ ...identityParams, timeIntervals: timeRangeTuple(startDate, endDate) })
-    let result = await attempt(tupleParams)
+    const identityPairs = Object.entries(identityParams).map(
+      ([key, value]) => [encodeURIComponent(key), encodeURIComponent(value)] as [string, string],
+    )
+    // Rest.li 2.0 requires the tuple punctuation to stay unescaped in the
+    // query string; URLSearchParams percent-encodes parentheses/commas/colons.
+    const tupleQuery = restliQuery([
+      ...identityPairs,
+      ['timeIntervals', tupleValue(startDate, endDate)],
+    ])
+    let result = await attempt(tupleQuery)
     if (result.badRequest) {
       // Compatibility fallback for older query-param validation modes.
-      const dottedParams = new URLSearchParams({ ...identityParams, ...timeRangeDotted(startDate, endDate) })
-      result = await attempt(dottedParams)
+      const dotted = timeRangeDotted(startDate, endDate)
+      const dottedQuery = restliQuery([
+        ...identityPairs,
+        ...Object.entries(dotted) as Array<[string, string]>,
+      ])
+      result = await attempt(dottedQuery)
     }
     if (result.badRequest) {
       warnings.push({
@@ -476,17 +490,17 @@ async function fetchLinkedInPage(context: CollectorContext): Promise<CollectorCo
   let statsReturned = 0
 
   async function fetchPostStatsBatch(batch: string[], kind: 'shares' | 'ugcPosts'): Promise<void> {
-    const query = new URLSearchParams({
-      q: 'organizationalEntity',
-      organizationalEntity: urn!,
-    })
+    const parts: Array<[string, string]> = [
+      ['q', 'organizationalEntity'],
+      ['organizationalEntity', encodeURIComponent(urn!)],
+    ]
     if (kind === 'shares') {
-      query.set('shares', `List(${batch.join(',')})`)
+      parts.push(['shares', `List(${batch.map(id => encodeURIComponent(id)).join(',')})`])
     } else {
-      batch.forEach((id, index) => query.set(`ugcPosts[${index}]`, id))
+      batch.forEach((id, index) => parts.push([`ugcPosts[${index}]`, encodeURIComponent(id)]))
     }
     const data = await getElement(
-      `${origin}/rest/organizationalEntityShareStatistics?${query.toString()}`,
+      `${origin}/rest/organizationalEntityShareStatistics?${restliQuery(parts)}`,
       'post_statistics_forbidden',
       true,
     ) as LinkedInCollection | null
@@ -638,14 +652,14 @@ export const linkedInPersonalCollector: AnalyticsCollector = {
     // Daily member aggregate metrics supported with aggregation=DAILY.
     const dailyMetricTypes = ['IMPRESSION', 'REACTION', 'COMMENT', 'RESHARE', 'POST_SAVE'] as const
     for (const metricType of dailyMetricTypes) {
-      const query = new URLSearchParams({
-        q: 'me',
-        queryType: metricType,
-        aggregation: 'DAILY',
-        dateRange: range,
-      })
+      const dailyQuery = restliQuery([
+        ['q', 'me'],
+        ['queryType', metricType],
+        ['aggregation', 'DAILY'],
+        ['dateRange', range],
+      ])
       const data = await getJson(
-        `${origin}/rest/memberCreatorPostAnalytics?${query.toString()}`,
+        `${origin}/rest/memberCreatorPostAnalytics?${dailyQuery}`,
         'member_analytics_forbidden',
       ) as LinkedInCollection | null
       for (const element of data?.elements ?? []) {
@@ -692,8 +706,8 @@ export const linkedInPersonalCollector: AnalyticsCollector = {
           metadata: { discoveredVia: 'linkedin_member_posts' },
         })
         const entityParam = id.startsWith('urn:li:share:')
-          ? `(share:${id})`
-          : `(ugc:${id})`
+          ? `(share:${encodeURIComponent(id)})`
+          : `(ugc:${encodeURIComponent(id)})`
         const totalMetrics: Array<[string, string]> = [
           ['IMPRESSION', 'memberCreatorPostAnalytics.IMPRESSION'],
           ['REACTION', 'memberCreatorPostAnalytics.REACTION'],
@@ -706,14 +720,14 @@ export const linkedInPersonalCollector: AnalyticsCollector = {
         ]
         const values: Record<string, number> = {}
         for (const [queryType, providerMetric] of totalMetrics) {
-          const query = new URLSearchParams({
-            q: 'entity',
-            entity: entityParam,
-            queryType,
-            aggregation: 'TOTAL',
-          })
+          const entityQuery = restliQuery([
+            ['q', 'entity'],
+            ['entity', entityParam],
+            ['queryType', queryType],
+            ['aggregation', 'TOTAL'],
+          ])
           const statsData = await getJson(
-            `${origin}/rest/memberCreatorPostAnalytics?${query.toString()}`,
+            `${origin}/rest/memberCreatorPostAnalytics?${entityQuery}`,
             'member_post_stats_forbidden',
           ) as LinkedInCollection | null
           for (const stat of statsData?.elements ?? []) {

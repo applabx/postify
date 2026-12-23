@@ -25,6 +25,19 @@ type Body = {
   retryFailed?: unknown
 }
 
+function extractRunWarnings(metadata: unknown): Array<{ code: string; message: string }> {
+  if (!metadata || typeof metadata !== 'object') return []
+  const raw = (metadata as { warnings?: unknown }).warnings
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .map(item => ({
+      code: typeof item.code === 'string' ? item.code.slice(0, 120) : 'warning',
+      message: typeof item.message === 'string' ? item.message.slice(0, 300) : '',
+    }))
+    .slice(0, 20)
+}
+
 // GET /api/analytics/sync — recent sync progress, failures and queue counts
 // for the signed-in owner (read-only; no credentials returned).
 export async function GET() {
@@ -41,6 +54,7 @@ export async function GET() {
           startedAt: true, completedAt: true, windowStart: true, windowEnd: true,
           recordsFetched: true, snapshotsWritten: true, httpRequests: true,
           errorCode: true, errorMessage: true, cursorBefore: true, cursorAfter: true,
+          metadata: true,
           socialAccount: { select: { name: true, platform: true, accountType: true } },
         },
       }),
@@ -129,6 +143,7 @@ export async function GET() {
         errorCode: run.errorCode,
         errorMessage: run.errorMessage,
         hasMoreCursor: Boolean(run.cursorAfter),
+        warnings: extractRunWarnings(run.metadata),
       })),
       failedAccounts,
     }, { headers: NO_STORE })
