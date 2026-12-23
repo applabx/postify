@@ -5,6 +5,7 @@ import { decryptSecret } from './secrets'
 import { http } from './oauth/http'
 import { linkedInApiVersion } from './oauth/linkedin'
 import { loadInternalBrands, type InternalAccountRow, type InternalApiResponse } from './internal-publish'
+import { fetchTelegramChannelHistory, type TelegramHistoryInput } from './telegram-tracking'
 
 /**
  * Read-only provider publication-history retrieval for OpenClaw duplication
@@ -18,7 +19,7 @@ type Env = Record<string, string | undefined>
 
 const HistoryRequestSchema = z.object({
   brandId: z.string().min(1).max(64),
-  platform: z.enum(['linkedin', 'threads']),
+  platform: z.enum(['linkedin', 'threads', 'telegram']),
   postifyAccountId: z.string().min(1).max(128),
   providerAccountId: z.string().min(1).max(256),
   maxPages: z.number().int().min(1).max(200).optional(),
@@ -33,6 +34,8 @@ export type HistoryItem = {
   url: string | null
   mediaIds: string[]
   mediaType: string | null
+  /** Extra link targets extracted from provider entities (e.g. Telegram text_link). */
+  links?: string[]
 }
 
 export type HistoryCoverage = {
@@ -53,6 +56,17 @@ export type HistoryCoverage = {
   permissionsStatus: string
   fetchedAt: string
   notes: string[]
+  // Prospective Telegram webhook tracking metadata.
+  prospectiveTracking?: boolean
+  historyMode?: string
+  trackingStartedAt?: string | null
+  baselineComplete?: boolean
+  baselineConfirmedAt?: string | null
+  trackingReliable?: boolean
+  reliabilityIssues?: string[]
+  webhookHealth?: Record<string, unknown> | null
+  prospectivePostCount?: number
+  seededPostifyPublications?: number
 }
 
 export type ProviderHistoryResult = { items: HistoryItem[]; coverage: Omit<HistoryCoverage, 'fetchedAt' | 'permissionsStatus'> }
@@ -66,6 +80,7 @@ export type InternalHistoryDeps = {
   findAccountById?: (id: string) => Promise<HistoryAccountRow | null>
   fetchLinkedInHistory?: (accessToken: string, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string; startOffset?: number }) => Promise<ProviderHistoryResult>
   fetchThreadsHistory?: (accessToken: string, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string; startOffset?: number }) => Promise<ProviderHistoryResult>
+  fetchTelegramHistory?: (input: TelegramHistoryInput) => Promise<ProviderHistoryResult>
   logError?: (message: string, error: unknown) => void
 }
 
@@ -415,7 +430,16 @@ export async function handleInternalHistory(
     const opts = { ...(maxPages ? { maxPages } : {}), ...(stopAtId ? { stopAtId } : {}), ...(typeof startOffset === 'number' ? { startOffset } : {}) }
     const result = platform === 'linkedin'
       ? await (overrides.fetchLinkedInHistory ?? fetchLinkedInOrganizationHistory)(accessToken, providerAccountId, opts)
-      : await (overrides.fetchThreadsHistory ?? fetchThreadsUserHistory)(accessToken, providerAccountId, opts)
+      : platform === 'threads'
+        ? await (overrides.fetchThreadsHistory ?? fetchThreadsUserHistory)(accessToken, providerAccountId, opts)
+        : await (overrides.fetchTelegramHistory ?? fetchTelegramChannelHistory)({
+            account: { ...account, platform: account.platform },
+            botToken: accessToken,
+            providerAccountId,
+            options: opts,
+            env,
+            now: () => nowMs,
+          })
     return response(200, {
       ok: true,
       brandId,

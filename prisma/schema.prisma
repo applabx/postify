@@ -79,6 +79,7 @@ model SocialAccount {
   analyticsSyncRuns    AnalyticsSyncRun[]
   analyticsSyncState   AnalyticsSyncState?
   inventoryRecord      AccountInventory?
+  telegramChannelTracking TelegramChannelTracking?
 
   @@unique([userId, platform, externalId])
   @@index([userId, platform])
@@ -343,6 +344,100 @@ model InternalPublishExecution {
   @@unique([approvalId, platform, destinationAccountId], map: "InternalPublishExecution_approval_destination_key")
   @@index([brandId, createdAt], map: "InternalPublishExecution_brand_created_idx")
   @@index([postId], map: "InternalPublishExecution_post_idx")
+}
+
+// Prospective Telegram channel publication tracking via official Bot API
+// channel_post / edited_channel_post webhook updates.
+model TelegramBotTracker {
+  id                            String   @id @default(cuid())
+  providerBotId                 String   @unique
+  webhookSecretHash             String   @unique
+  webhookUrl                    String   @db.Text
+  allowedUpdates                String[] @default([])
+  firstUpdateId                 BigInt?
+  lastUpdateId                  BigInt?
+  lastUpdateReceivedAt          DateTime?
+  lastHealthCheckAt             DateTime?
+  healthStatus                  String?
+  healthError                   String?  @db.Text
+  webhookUrlMatches             Boolean?
+  allowedUpdatesComplete        Boolean?
+  pendingUpdateCount            Int?
+  lastErrorDate                 DateTime?
+  lastErrorMessage              String?  @db.Text
+  lastSynchronizationErrorDate  DateTime?
+  maxConnections                Int?
+  createdAt                     DateTime @default(now())
+  updatedAt                     DateTime @updatedAt
+
+  channels  TelegramChannelTracking[]
+  receipts  TelegramUpdateReceipt[]
+}
+
+model TelegramChannelTracking {
+  id                    String    @id @default(cuid())
+  botTrackerId          String
+  botTracker            TelegramBotTracker @relation(fields: [botTrackerId], references: [id], onDelete: Cascade)
+  socialAccountId       String    @unique
+  socialAccount         SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+  providerChatId        String
+  providerUsername      String?
+  trackingStartedAt     DateTime
+  baselineComplete      Boolean   @default(false)
+  baselineConfirmedAt   DateTime?
+  baselineConfirmedBy   String?
+  baselineNote          String?   @db.Text
+  lastUpdateId          BigInt?
+  lastPostAt            DateTime?
+  lastPostReceivedAt    DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  posts TelegramChannelPost[]
+
+  @@unique([botTrackerId, providerChatId])
+  @@index([socialAccountId])
+}
+
+model TelegramChannelPost {
+  id                String   @id @default(cuid())
+  channelTrackingId String
+  channelTracking   TelegramChannelTracking @relation(fields: [channelTrackingId], references: [id], onDelete: Cascade)
+  providerMessageId String
+  latestUpdateId    BigInt
+  postedAt          DateTime?
+  editedAt          DateTime?
+  caption           String?  @db.Text
+  linkUrls          String[] @default([])
+  mediaIds          String[] @default([])
+  mediaType         String?
+  mediaGroupId      String?
+  authorSignature   String?
+  isServiceMessage  Boolean  @default(false)
+  firstReceivedAt   DateTime @default(now())
+  lastReceivedAt    DateTime @default(now())
+  updateCount       Int      @default(1)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([channelTrackingId, providerMessageId])
+  @@index([channelTrackingId, postedAt])
+}
+
+model TelegramUpdateReceipt {
+  id                 String   @id @default(cuid())
+  botTrackerId       String
+  botTracker         TelegramBotTracker @relation(fields: [botTrackerId], references: [id], onDelete: Cascade)
+  updateId           BigInt
+  updateType         String
+  providerChatId     String?
+  providerMessageId  String?
+  channelTrackingId  String?
+  outcome            String
+  receivedAt         DateTime @default(now())
+
+  @@unique([botTrackerId, updateId])
+  @@index([botTrackerId, receivedAt])
 }
 
 // ---------------------------------------------------------------------------
