@@ -1288,6 +1288,7 @@ function AnalyticsContent() {
         key={`sync-${data.filters.brandId ?? 'all'}-${data.filters.platform ?? 'all'}`}
         initialBrandId={data.filters.brandId ?? ''}
         initialPlatform={data.filters.platform ?? ''}
+        brands={data.options.brands}
         onChanged={() => void refreshData()}
       />
 
