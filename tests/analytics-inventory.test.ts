@@ -200,6 +200,7 @@ test('account inventory CRUD enforces ownership, dedupe, linking, OpenClaw locks
     assert.ok(filtered.some(entry => entry.inventoryId === unconnected.id))
     assert.ok(filtered.every(entry => entry.awaitingConnection))
     assert.ok(portfolio.brands.some(brand => brand.id.startsWith('default:')), 'portfolio brand filter includes virtual default brand')
+    assert.equal(portfolio.summary.brandsTotal, 2, 'virtual default brand is excluded from brandsTotal')
     const brandFiltered = await buildPortfolioResponse({ id: owner.id, email: ownerEmail }, { brandId: brandA.id, pageSize: 50 }, { env: {} })
     assert.ok(brandFiltered.entries.every(entry => entry.brandId === brandA.id))
     assert.ok(brandFiltered.options.assignableBrands.some(brand => brand.id === brandB.id))
