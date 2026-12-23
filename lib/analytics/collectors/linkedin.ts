@@ -489,21 +489,54 @@ async function fetchLinkedInPage(context: CollectorContext): Promise<CollectorCo
   const batchSize = envPositiveInt(env, 'ANALYTICS_LINKEDIN_POST_STATS_BATCH', 50, 100)
   let statsReturned = 0
 
-  async function fetchPostStatsBatch(batch: string[], kind: 'shares' | 'ugcPosts'): Promise<void> {
+  function postStatsQuery(batch: string[], kind: 'shares' | 'ugcPosts', encodeIds: boolean): string {
     const parts: Array<[string, string]> = [
       ['q', 'organizationalEntity'],
       ['organizationalEntity', encodeURIComponent(urn!)],
     ]
     if (kind === 'shares') {
-      parts.push(['shares', `List(${batch.map(id => encodeURIComponent(id)).join(',')})`])
+      parts.push(['shares', `List(${batch.map(id => (encodeIds ? encodeURIComponent(id) : id)).join(',')})`])
     } else {
-      batch.forEach((id, index) => parts.push([`ugcPosts[${index}]`, encodeURIComponent(id)]))
+      batch.forEach((id, index) => parts.push([`ugcPosts[${index}]`, encodeIds ? encodeURIComponent(id) : id]))
     }
-    const data = await getElement(
-      `${origin}/rest/organizationalEntityShareStatistics?${restliQuery(parts)}`,
-      'post_statistics_forbidden',
-      true,
-    ) as LinkedInCollection | null
+    return restliQuery(parts)
+  }
+
+  async function fetchPostStatsBatch(batch: string[], kind: 'shares' | 'ugcPosts'): Promise<void> {
+    async function attempt(query: string): Promise<LinkedInCollection | null | 'bad_request'> {
+      httpRequests++
+      try {
+        const res = await analyticsFetchJson<LinkedInCollection>(`${origin}/rest/organizationalEntityShareStatistics?${query}`, {
+          provider: 'LinkedIn',
+          headers,
+          fetchImpl: context.fetchImpl,
+          timeoutMs: 20_000,
+        })
+        return res.data
+      } catch (error) {
+        const status = (error as { status?: number }).status
+        if (status === 403) {
+          warnings.push({ code: 'post_statistics_forbidden', message: 'LinkedIn denied access to post-level share statistics (HTTP 403).' })
+          return null
+        }
+        if (status === 400) return 'bad_request'
+        throw error
+      }
+    }
+    // LinkedIn accepts percent-encoded URNs for share lists, while the
+    // documented ugcPosts[0] array form expects raw URN values. Retry the
+    // alternate encoding on HTTP 400 before degrading to a warning.
+    let data = await attempt(postStatsQuery(batch, kind, true))
+    if (data === 'bad_request') {
+      data = await attempt(postStatsQuery(batch, kind, false))
+    }
+    if (data === 'bad_request') {
+      warnings.push({
+        code: `post_statistics_${kind}_400`,
+        message: `LinkedIn rejected the ${kind} post statistics batch query (HTTP 400 param validation); batch skipped.`,
+      })
+      return
+    }
     const elements = Array.isArray(data?.elements) ? data!.elements! : []
     for (const element of elements) {
       if (!element || typeof element !== 'object') continue
