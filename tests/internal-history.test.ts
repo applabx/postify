@@ -169,6 +169,33 @@ test('LinkedIn provider history paginates with start/count and normalizes fields
   }
 })
 
+test('LinkedIn provider history supports resumable startOffset and reports nextStart when capped', async () => {
+  const original = http.defaults.adapter
+  const starts: string[] = []
+  http.defaults.adapter = (async (config: any) => {
+    const url = new URL(String(config.url))
+    starts.push(String(url.searchParams.get('start')))
+    return {
+      data: {
+        elements: [{ id: `urn:li:share:${url.searchParams.get('start')}`, commentary: 'Post' }],
+        paging: { links: [{ rel: 'next' }] },
+      },
+      status: 200, headers: {}, config,
+    }
+  }) as any
+  try {
+    const { fetchLinkedInOrganizationHistory } = await import('../lib/internal-history')
+    const res = await fetchLinkedInOrganizationHistory('token', '13250249', { pageSize: 1, maxPages: 1, startOffset: 500 })
+    assert.deepEqual(starts, ['500'])
+    assert.equal(res.items[0].providerPublicationId, 'urn:li:share:500')
+    assert.equal(res.coverage.truncated, true)
+    assert.equal(res.coverage.startOffset, 500)
+    assert.equal(res.coverage.nextStart, 501)
+  } finally {
+    http.defaults.adapter = original
+  }
+})
+
 test('Threads provider history follows cursors and normalizes fields', async () => {
   const original = http.defaults.adapter
   const cursors: string[] = []
