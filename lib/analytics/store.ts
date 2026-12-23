@@ -71,12 +71,21 @@ export async function linkPostifyContentForAccount(accountId: string, ownerId: s
   for (const target of targets) {
     const providerContentId = target.externalPostId?.trim()
     if (!providerContentId) continue
-    const existing = await prisma.analyticsContent.findUnique({
+    let existing = await prisma.analyticsContent.findUnique({
       where: {
         socialAccountId_providerContentId: { socialAccountId: accountId, providerContentId },
       },
       select: { id: true, postTargetId: true, source: true },
     })
+    if (!existing && target.externalUrl) {
+      // A provider may assign a different public content id than the id
+      // returned at publish time (e.g. TikTok publish id vs video id). Match by
+      // canonical provider URL to avoid duplicate native/Postify content rows.
+      existing = await prisma.analyticsContent.findFirst({
+        where: { socialAccountId: accountId, providerUrl: target.externalUrl },
+        select: { id: true, postTargetId: true, source: true },
+      })
+    }
     const common = {
       providerUrl: target.externalUrl ?? null,
       caption: target.post.text.slice(0, MAX_CAPTION_LENGTH),
@@ -212,12 +221,21 @@ export async function persistCollectionResult(
       skippedRows++
       continue
     }
-    const existing = await prisma.analyticsContent.findUnique({
+    let existing = await prisma.analyticsContent.findUnique({
       where: {
         socialAccountId_providerContentId: { socialAccountId: accountId, providerContentId: item.providerContentId },
       },
-      select: { id: true, source: true },
+      select: { id: true, source: true, providerContentId: true },
     })
+    if (!existing && item.providerUrl) {
+      // Deduplicate historical content whose provider id differs from the
+      // stored Postify target id (or another provider alias) by canonical URL.
+      existing = await prisma.analyticsContent.findFirst({
+        where: { socialAccountId: accountId, providerUrl: item.providerUrl },
+        select: { id: true, source: true, providerContentId: true },
+        orderBy: [{ source: 'desc' }, { id: 'asc' }],
+      })
+    }
     const publishedAt = item.publishedAt && Number.isFinite(Date.parse(item.publishedAt))
       ? new Date(item.publishedAt)
       : null

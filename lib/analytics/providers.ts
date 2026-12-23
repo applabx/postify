@@ -28,6 +28,8 @@ export interface ProviderCapability {
     historical: string
   }
   requiredScopes: string[]
+  /** Mutually exclusive scope sets for providers with multiple login flows (e.g. Instagram). */
+  requiredScopeSets?: string[][]
   existingAppScopes: string[]
   missingScopes: string[]
   authNotes: string
@@ -80,9 +82,9 @@ export const PROVIDER_CAPABILITIES: Record<ProviderAnalyticsKey, ProviderCapabil
     verifiedCapabilities: ['memberCreatorPostAnalytics metric types and dateRange/aggregation contract (Microsoft Learn, Marketing 2026-11)', 'Permission r_member_postAnalytics'],
     unverifiedAssumptions: ['Historical retention window', 'Whether existing app approval automatically grants r_member_postAnalytics without app review'],
     collector: {
-      status: 'blocked',
+      status: 'implemented',
       id: 'linkedin-personal',
-      note: 'Guarded collector refuses to call the API until the account/App holds r_member_postAnalytics.',
+      note: 'Guarded collector requires r_member_postAnalytics; fixture-tested, no live canary yet. Returns skipped without network calls when the scope is absent.',
     },
     maxBackfillDays: 365,
     docs: [
@@ -123,7 +125,7 @@ export const PROVIDER_CAPABILITIES: Record<ProviderAnalyticsKey, ProviderCapabil
     collector: {
       status: 'implemented',
       id: 'linkedin-page',
-      note: 'Collects account snapshots and daily share/follower/page metrics within the rolling 12-month window. Per-post collection is a later increment.',
+      note: 'Collects account snapshots + daily share/follower/page metrics plus historical post discovery and batched lifetime per-post statistics; org and post snapshots are stored separately to prevent double counting.',
     },
     maxBackfillDays: 365,
     docs: [
@@ -147,15 +149,19 @@ export const PROVIDER_CAPABILITIES: Record<ProviderAnalyticsKey, ProviderCapabil
       historical: 'Insights data is stored for up to 2 years; metrics may be delayed up to 48 hours. Stories metrics only 24 hours unless captured by webhook. viewers kept 200 days. Albums have no insights. Impressions deprecated for media created after 2024-07-02 / v22+ from 2025-04-21.',
     },
     requiredScopes: ['instagram_basic', 'instagram_manage_insights'],
+    requiredScopeSets: [
+      ['instagram_basic', 'instagram_manage_insights'],
+      ['instagram_business_basic', 'instagram_business_manage_insights'],
+    ],
     existingAppScopes: ['pages_manage_posts', 'pages_read_engagement', 'pages_show_list', 'instagram_basic', 'instagram_content_publish', 'public_profile', 'email'],
     missingScopes: ['instagram_manage_insights'],
-    authNotes: 'Current Postify Meta app uses Facebook Login for Business with a Page-linked Instagram professional account. Official docs also require pages_read_engagement plus ads_management/ads_read when the app user has a Business Manager role on the Page, and either standard or advanced access by use case.',
+    authNotes: 'Supports both authorization flows: legacy Facebook Login for Business (graph.facebook.com; instagram_basic + instagram_manage_insights) and independent Instagram API with Instagram Login (graph.instagram.com; instagram_business_basic + instagram_business_manage_insights). Existing Facebook-linked accounts need instagram_manage_insights; independent Instagram Login accounts use the instagram_business_* insights permission set and should not be forced to reconnect through Facebook.',
     additionalApproval: 'Meta App Review + Business Verification for Advanced Access to serve accounts the app does not own/manage; Standard Access is limited to app-role/managed accounts.',
     rateLimits: 'Business Use Case: calls in a rolling 24h = 4,800 × account impressions (per app + app-user pair). Error 80002 on throttle; X-Business-Use-Case-Usage header.',
     costs: 'No per-call API fee documented.',
     retention: 'Media/account insights up to 2 years; viewers 200 days; stories 24 hours; data delayed up to 48 hours. Missing data returns empty, never zero.',
     publishingCompatibility: 'Existing instagram_content_publish publishing is unaffected; adding insights requires requesting instagram_manage_insights and user reconnection.',
-    blockers: ['Missing scope instagram_manage_insights', 'Meta App Review / Advanced Access (and Business Verification) for non-managed accounts', 'App Review may also require ads permissions for Business Manager-linked Pages (docs)'],
+    blockers: ['Missing an insights scope set for the account authorization flow (instagram_manage_insights for Facebook Login or instagram_business_manage_insights for Instagram Login)', 'Meta App Review / Advanced Access (and Business Verification) for non-managed accounts', 'App Review may also require ads permissions for Business Manager-linked Pages (docs)'],
     verifiedCapabilities: [
       'Instagram Account Insights metric table, periods, limitations, permissions and 2-year storage',
       'Instagram Media Insights metric table, 2-year storage, 48h delay, story 24h and album limitation',
@@ -164,9 +170,9 @@ export const PROVIDER_CAPABILITIES: Record<ProviderAnalyticsKey, ProviderCapabil
     ],
     unverifiedAssumptions: ['Exact behavior of metrics marked "in development" by Meta', 'Whether current app has any extra Business Manager role permissions not visible in code'],
     collector: {
-      status: 'blocked',
+      status: 'implemented',
       id: 'instagram',
-      note: 'Blocked on instagram_manage_insights scope + App Review; no network call is attempted without the scope.',
+      note: 'Guarded collector detects Facebook Login vs independent Instagram Login scopes and host, refuses network calls without the matching insights scopes, and never uses legacy Graph permissions for an Instagram Login token. Fixture-tested; live access still requires provider approval.',
     },
     maxBackfillDays: 730,
     docs: [
@@ -246,9 +252,9 @@ export const PROVIDER_CAPABILITIES: Record<ProviderAnalyticsKey, ProviderCapabil
     ],
     unverifiedAssumptions: ['Exact retention/expiry of historical user insights after the earliest-date floor', 'Metrics marked in development may change'],
     collector: {
-      status: 'blocked',
+      status: 'implemented',
       id: 'threads',
-      note: 'Blocked on threads_manage_insights scope + review; no network call without scope.',
+      note: 'Guarded collector requires threads_basic + threads_manage_insights; collects daily profile views, follower snapshot and media insights (lifetime) for recent/historical media. Fixture-tested; no live canary yet.',
     },
     maxBackfillDays: null,
     docs: [
@@ -333,9 +339,9 @@ export const PROVIDER_CAPABILITIES: Record<ProviderAnalyticsKey, ProviderCapabil
     ],
     unverifiedAssumptions: ['Exact YouTube Analytics API query quota default per project', 'Maximum historical query lookback window for channel reports'],
     collector: {
-      status: 'blocked',
+      status: 'implemented',
       id: 'youtube',
-      note: 'Blocked on yt-analytics.readonly + API enablement; no network call without scope.',
+      note: 'Guarded collector requires yt-analytics.readonly + youtube.readonly; collects daily Analytics report metrics, channel subscriber snapshot and recent/historical video statistics snapshots. Fixture-tested; live access still requires scope/API enablement.',
     },
     maxBackfillDays: null,
     docs: [
@@ -375,9 +381,9 @@ export const PROVIDER_CAPABILITIES: Record<ProviderAnalyticsKey, ProviderCapabil
     ],
     unverifiedAssumptions: ['Exact approval process/timeline for user.info.stats + video.list', 'Video Object field list not re-fetched in full (video metrics verified from official docs/search references)'],
     collector: {
-      status: 'blocked',
+      status: 'implemented',
       id: 'tiktok',
-      note: 'Blocked on user.info.stats + video.list scopes; no network call without scopes.',
+      note: 'Guarded collector requires user.info.basic + user.info.stats + video.list; collects follower snapshot and paginated public video metrics as lifetime snapshots (no fabricated time series). Fixture-tested; live access still requires scope approval.',
     },
     maxBackfillDays: null,
     docs: [
@@ -649,7 +655,11 @@ export function evaluateAccountCapability(
   const ownScopes = normalizeScopes(account.scopes)
   const effectiveScopes = effectiveScopesForAccount(providerKey, account)
   const scopeSource = ownScopes.length > 0 ? 'account' : (effectiveScopes.length > 0 ? 'inferred_app_scope' : 'none')
-  const missingScopes = capability.requiredScopes.filter(scope => !effectiveScopes.includes(scope))
+  const scopeSets = capability.requiredScopeSets?.length ? capability.requiredScopeSets : [capability.requiredScopes]
+  const evaluatedScopeSets = scopeSets
+    .map(set => ({ set, missing: set.filter(scope => !effectiveScopes.includes(scope)) }))
+    .sort((a, b) => a.missing.length - b.missing.length)
+  const missingScopes = evaluatedScopeSets[0]?.missing ?? capability.requiredScopes.filter(scope => !effectiveScopes.includes(scope))
 
   if (providerKey !== 'BLUESKY' && !account.accessToken?.trim()) {
     return blocked(providerKey, capability, 'missing_credentials', 'missing_credentials', 'Account has no stored credential/token.', missingScopes, scopeSource)
@@ -722,6 +732,7 @@ export interface ProviderSummary {
   collectorStatus: ProviderCapability['collector']['status']
   missingScopes: string[]
   requiredScopes: string[]
+  requiredScopeSets?: string[][]
   blockers: string[]
   costs: string
   retention: string
@@ -740,6 +751,7 @@ export function providerSummaryMatrix(): ProviderSummary[] {
       collectorStatus: cap.collector.status,
       missingScopes: cap.missingScopes,
       requiredScopes: cap.requiredScopes,
+      ...(cap.requiredScopeSets ? { requiredScopeSets: cap.requiredScopeSets } : {}),
       blockers: cap.blockers,
       costs: cap.costs,
       retention: cap.retention,

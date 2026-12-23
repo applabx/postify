@@ -7,7 +7,8 @@ import { rateLimitAsync } from '@/lib/rate-limit'
 import { safeError } from '@/lib/safe-error'
 import { parseInternalBrands, resolveBrandGroups } from '@/lib/analytics/brands'
 import { isValidIsoDate } from '@/lib/analytics/dates'
-import { enqueueAccountSync } from '@/lib/analytics/queue'
+import { enqueueAccountSync, getAnalyticsQueue } from '@/lib/analytics/queue'
+import { invalidateAnalyticsCache } from '@/lib/analytics/cache'
 import { evaluateAccountCapability } from '@/lib/analytics/providers'
 
 export const runtime = 'nodejs'
@@ -21,6 +22,177 @@ type Body = {
   mode?: unknown
   windowStart?: unknown
   windowEnd?: unknown
+  retryFailed?: unknown
+}
+
+// GET /api/analytics/sync — recent sync progress, failures and queue counts
+// for the signed-in owner (read-only; no credentials returned).
+export async function GET() {
+  const session = await getServerSession(authOptions)
+  if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE })
+  try {
+    const [runs, states, accounts] = await Promise.all([
+      prisma.analyticsSyncRun.findMany({
+        where: { socialAccount: { userId: session.user.id } },
+        orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
+        take: 50,
+        select: {
+          id: true, socialAccountId: true, kind: true, status: true,
+          startedAt: true, completedAt: true, windowStart: true, windowEnd: true,
+          recordsFetched: true, snapshotsWritten: true, httpRequests: true,
+          errorCode: true, errorMessage: true, cursorBefore: true, cursorAfter: true,
+          socialAccount: { select: { name: true, platform: true, accountType: true } },
+        },
+      }),
+      prisma.analyticsSyncState.findMany({
+        where: { socialAccount: { userId: session.user.id } },
+        select: {
+          socialAccountId: true, enabled: true, syncFrequencyMinutes: true,
+          lastAttemptAt: true, lastSuccessAt: true, lastErrorCode: true,
+          lastErrorMessage: true, lastErrorAt: true, backfillStatus: true,
+          backfillWindowStart: true, backfillWindowEnd: true, backfillCompletedAt: true,
+        },
+      }),
+      prisma.socialAccount.findMany({
+        where: { userId: session.user.id },
+        select: { id: true, name: true, platform: true, accountType: true, isActive: true },
+      }),
+    ])
+    let queue: { waiting: number; active: number; completed: number; failed: number; delayed: number; paused: number } | null = null
+    try {
+      const counts = await getAnalyticsQueue().getJobCounts() as unknown as Record<string, number>
+      queue = {
+        waiting: Number(counts.waiting ?? 0),
+        active: Number(counts.active ?? 0),
+        completed: Number(counts.completed ?? 0),
+        failed: Number(counts.failed ?? 0),
+        delayed: Number(counts.delayed ?? 0),
+        paused: Number(counts.paused ?? 0),
+      }
+    } catch {
+      queue = null
+    }
+    const stateByAccount = new Map(states.map(state => [state.socialAccountId, state]))
+    const latestRunByAccount = new Map<string, typeof runs[number]>()
+    for (const run of runs) {
+      if (!latestRunByAccount.has(run.socialAccountId)) latestRunByAccount.set(run.socialAccountId, run)
+    }
+    const failedAccounts = accounts
+      .filter(account => {
+        const latest = latestRunByAccount.get(account.id)
+        const state = stateByAccount.get(account.id)
+        return latest?.status === 'FAILED' || Boolean(state?.lastErrorAt && (!state.lastSuccessAt || state.lastErrorAt > state.lastSuccessAt))
+      })
+      .map(account => {
+        const latest = latestRunByAccount.get(account.id)
+        const state = stateByAccount.get(account.id)
+        return {
+          accountId: account.id,
+          accountName: account.name,
+          platform: String(account.platform),
+          accountType: String(account.accountType),
+          isActive: account.isActive,
+          lastRunStatus: latest?.status ?? null,
+          lastErrorCode: latest?.errorCode ?? state?.lastErrorCode ?? null,
+          lastErrorMessage: latest?.errorMessage ?? state?.lastErrorMessage ?? null,
+          lastAttemptAt: (latest?.startedAt ?? state?.lastAttemptAt)?.toISOString() ?? null,
+          lastSuccessAt: state?.lastSuccessAt?.toISOString() ?? null,
+        }
+      })
+    return NextResponse.json({
+      generatedAt: new Date().toISOString(),
+      queue,
+      states: states.map(state => ({
+        ...state,
+        lastAttemptAt: state.lastAttemptAt?.toISOString() ?? null,
+        lastSuccessAt: state.lastSuccessAt?.toISOString() ?? null,
+        lastErrorAt: state.lastErrorAt?.toISOString() ?? null,
+        backfillWindowStart: state.backfillWindowStart?.toISOString() ?? null,
+        backfillWindowEnd: state.backfillWindowEnd?.toISOString() ?? null,
+        backfillCompletedAt: state.backfillCompletedAt?.toISOString() ?? null,
+      })),
+      recentRuns: runs.map(run => ({
+        id: run.id,
+        accountId: run.socialAccountId,
+        accountName: run.socialAccount.name,
+        platform: String(run.socialAccount.platform),
+        accountType: String(run.socialAccount.accountType),
+        kind: run.kind,
+        status: run.status,
+        startedAt: run.startedAt.toISOString(),
+        completedAt: run.completedAt?.toISOString() ?? null,
+        windowStart: run.windowStart?.toISOString() ?? null,
+        windowEnd: run.windowEnd?.toISOString() ?? null,
+        recordsFetched: run.recordsFetched,
+        snapshotsWritten: run.snapshotsWritten,
+        httpRequests: run.httpRequests,
+        errorCode: run.errorCode,
+        errorMessage: run.errorMessage,
+        hasMoreCursor: Boolean(run.cursorAfter),
+      })),
+      failedAccounts,
+    }, { headers: NO_STORE })
+  } catch (error) {
+    console.error(`analytics sync status error: ${safeError(error)}`)
+    return NextResponse.json({ error: 'Could not load sync status.' }, { status: 500, headers: NO_STORE })
+  }
+}
+
+// PATCH /api/analytics/sync — configure per-account sync cadence/enabled flag.
+export async function PATCH(req: NextRequest) {
+  const session = await getServerSession(authOptions)
+  if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE })
+  if (isReviewer(session)) return NextResponse.json({ error: 'Reviewer workspace is read-only.' }, { status: 403, headers: NO_STORE })
+  try {
+    let body: Record<string, unknown>
+    try {
+      body = await req.json() as Record<string, unknown>
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400, headers: NO_STORE })
+    }
+    const accountId = typeof body.accountId === 'string' ? body.accountId.trim() : ''
+    if (!accountId) return NextResponse.json({ error: 'accountId is required.' }, { status: 400, headers: NO_STORE })
+    const account = await prisma.socialAccount.findFirst({
+      where: { id: accountId, userId: session.user.id },
+      select: { id: true, name: true },
+    })
+    if (!account) return NextResponse.json({ error: 'Account not found.' }, { status: 404, headers: NO_STORE })
+    const data: { syncFrequencyMinutes?: number; enabled?: boolean } = {}
+    if (body.syncFrequencyMinutes !== undefined) {
+      const freq = Number(body.syncFrequencyMinutes)
+      if (!Number.isFinite(freq) || freq < 15 || freq > 10080) {
+        return NextResponse.json({ error: 'syncFrequencyMinutes must be between 15 and 10080.' }, { status: 400, headers: NO_STORE })
+      }
+      data.syncFrequencyMinutes = Math.floor(freq)
+    }
+    if (body.enabled !== undefined) {
+      if (typeof body.enabled !== 'boolean') {
+        return NextResponse.json({ error: 'enabled must be a boolean.' }, { status: 400, headers: NO_STORE })
+      }
+      data.enabled = body.enabled
+    }
+    if (Object.keys(data).length === 0) {
+      return NextResponse.json({ error: 'No supported fields to update.' }, { status: 400, headers: NO_STORE })
+    }
+    const state = await prisma.analyticsSyncState.upsert({
+      where: { socialAccountId: account.id },
+      create: { socialAccountId: account.id, ...data },
+      update: data,
+      select: { socialAccountId: true, enabled: true, syncFrequencyMinutes: true, lastAttemptAt: true, lastSuccessAt: true },
+    })
+    await invalidateAnalyticsCache(session.user.id).catch(() => {})
+    return NextResponse.json({
+      accountId: account.id,
+      accountName: account.name,
+      enabled: state.enabled,
+      syncFrequencyMinutes: state.syncFrequencyMinutes,
+      lastAttemptAt: state.lastAttemptAt?.toISOString() ?? null,
+      lastSuccessAt: state.lastSuccessAt?.toISOString() ?? null,
+    }, { headers: NO_STORE })
+  } catch (error) {
+    console.error(`analytics sync config error: ${safeError(error)}`)
+    return NextResponse.json({ error: 'Could not update sync configuration.' }, { status: 500, headers: NO_STORE })
+  }
 }
 
 /**
@@ -122,6 +294,28 @@ export async function POST(req: NextRequest) {
         const group = groups.find(item => item.id === brandIdFilter || item.key === brandIdFilter)
         if (!group) return NextResponse.json({ error: 'Brand not found.' }, { status: 404, headers: NO_STORE })
         accounts = accounts.filter(account => group.accountIds.includes(account.id))
+      }
+      if (body.retryFailed === true) {
+        const [states, runs] = await Promise.all([
+          prisma.analyticsSyncState.findMany({
+            where: { socialAccountId: { in: accounts.map(account => account.id) } },
+            select: { socialAccountId: true, lastErrorAt: true, lastSuccessAt: true },
+          }),
+          prisma.$queryRaw<Array<{ socialAccountId: string; status: string }>>`
+            SELECT DISTINCT ON (r."socialAccountId") r."socialAccountId", r.status::text AS status
+            FROM "AnalyticsSyncRun" r
+            JOIN "SocialAccount" a ON a.id = r."socialAccountId"
+            WHERE a."userId" = ${userId}
+            ORDER BY r."socialAccountId", r."startedAt" DESC, r.id DESC
+          `,
+        ])
+        const stateByAccount = new Map(states.map(state => [state.socialAccountId, state]))
+        const runByAccount = new Map(runs.map(run => [run.socialAccountId, run.status]))
+        accounts = accounts.filter(account => {
+          const state = stateByAccount.get(account.id)
+          return runByAccount.get(account.id) === 'FAILED' ||
+            Boolean(state?.lastErrorAt && (!state.lastSuccessAt || state.lastErrorAt > state.lastSuccessAt))
+        })
       }
     }
 

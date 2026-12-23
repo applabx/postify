@@ -3,6 +3,7 @@ import { linkedInApiVersion } from '../../oauth/linkedin'
 import { DAY_MS, dateAtUtcMidnight, isoDate, isoDateFromProviderTimestamp, todayUtc } from '../dates'
 import { analyticsFetchJson } from '../http'
 import { mapProviderMetric } from '../metrics'
+import { effectiveScopesForAccount } from '../providers'
 import type {
   CollectorCollectionResult,
   NormalizedAccountSnapshot,
@@ -489,12 +490,44 @@ export const linkedInPageCollector: AnalyticsCollector = {
   },
 }
 
+function linkedInDateRange(startDate: string, endDate: string, inclusiveEnd = false): string {
+  const start = dateAtUtcMidnight(startDate)
+  const end = dateAtUtcMidnight(endDate)
+  if (inclusiveEnd) end.setUTCDate(end.getUTCDate() + 1)
+  const part = (date: Date) => `(day:${date.getUTCDate()},month:${date.getUTCMonth() + 1},year:${date.getUTCFullYear()})`
+  return `(start:${part(start)},end:${part(end)})`
+}
+
+function linkedInDateRangeDate(value: unknown): string | null {
+  if (!value || typeof value !== 'object') return null
+  const range = value as { start?: Record<string, unknown> }
+  const start = range.start
+  if (!start) return null
+  const year = Number(start.year)
+  const month = Number(start.month)
+  const day = Number(start.day)
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return null
+  const date = new Date(Date.UTC(year, month - 1, day))
+  return Number.isFinite(date.getTime()) ? isoDate(date) : null
+}
+
+function linkedInPersonalMetricType(value: unknown): string | null {
+  if (typeof value === 'string') return value
+  if (value && typeof value === 'object') {
+    const values = Object.values(value as Record<string, unknown>)
+    const stringValue = values.find(item => typeof item === 'string')
+    return typeof stringValue === 'string' ? stringValue : null
+  }
+  return null
+}
+
 export const linkedInPersonalCollector: AnalyticsCollector = {
   id: 'linkedin-personal',
   providerKey: 'LINKEDIN_PERSONAL',
-  async collect(context) {
-    const scopes = context.account.scopes ?? []
-    if (!scopes.includes('r_member_postAnalytics')) {
+  async collect(context): Promise<CollectorCollectionResult | { skipped: true; reasonCode: string; reasonMessage: string; httpRequests: number }> {
+    const env = envOf(context)
+    const effectiveScopes = effectiveScopesForAccount('LINKEDIN_PERSONAL', context.account)
+    if (!effectiveScopes.includes('r_member_postAnalytics')) {
       return {
         skipped: true,
         reasonCode: 'missing_scope:r_member_postAnalytics',
@@ -502,11 +535,174 @@ export const linkedInPersonalCollector: AnalyticsCollector = {
         httpRequests: 0,
       }
     }
+    const token = decryptSecret(context.account.accessToken)
+    const origin = linkedinOrigin(env)
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      'Linkedin-Version': linkedInApiVersion(env.LINKEDIN_API_VERSION),
+      'X-Restli-Protocol-Version': '2.0.0',
+      Accept: 'application/json',
+    }
+    const now = context.now ?? new Date()
+    const snapshotDate = todayUtc(now)
+    const dailyMetrics: NormalizedDailyMetric[] = []
+    const content: NormalizedContentRecord[] = []
+    const contentMetrics: NormalizedContentMetric[] = []
+    const warnings: Array<{ code: string; message: string }> = []
+    const warningCodes = new Set<string>()
+    let httpRequests = 0
+    const addWarning = (code: string, message: string) => {
+      if (warningCodes.has(code)) return
+      warningCodes.add(code)
+      warnings.push({ code, message })
+    }
+    async function getJson(url: string, warningCode: string): Promise<unknown | null> {
+      httpRequests++
+      try {
+        const res = await analyticsFetchJson<unknown>(url, {
+          provider: 'LinkedIn',
+          headers,
+          fetchImpl: context.fetchImpl,
+          timeoutMs: 20_000,
+        })
+        return res.data
+      } catch (error) {
+        const status = (error as { status?: number }).status
+        if (status === 403) {
+          addWarning(warningCode, 'LinkedIn denied access to a member analytics endpoint (HTTP 403).')
+          return null
+        }
+        if (status === 400) {
+          addWarning(`${warningCode}_400`, 'LinkedIn rejected a member analytics query (HTTP 400); its metric may be unavailable for this API version/app.')
+          return null
+        }
+        throw error
+      }
+    }
+
+    const range = linkedInDateRange(context.window.startDate, context.window.endDate, true)
+    // Daily member aggregate metrics supported with aggregation=DAILY.
+    const dailyMetricTypes = ['IMPRESSION', 'REACTION', 'COMMENT', 'RESHARE', 'POST_SAVE'] as const
+    for (const metricType of dailyMetricTypes) {
+      const query = new URLSearchParams({
+        q: 'me',
+        queryType: metricType,
+        aggregation: 'DAILY',
+        dateRange: range,
+      })
+      const data = await getJson(
+        `${origin}/rest/memberCreatorPostAnalytics?${query.toString()}`,
+        'member_analytics_forbidden',
+      ) as LinkedInCollection | null
+      for (const element of data?.elements ?? []) {
+        if (!element || typeof element !== 'object') continue
+        const record = element as Record<string, unknown>
+        const count = typeof record.count === 'number' && Number.isFinite(record.count) ? record.count : null
+        const metricDate = linkedInDateRangeDate(record.dateRange) ?? snapshotDate
+        const returnedType = linkedInPersonalMetricType(record.metricType) ?? metricType
+        if (count === null) continue
+        const mapped = mapProviderMetric('LINKEDIN_PERSONAL', `memberCreatorPostAnalytics.${returnedType}`, count)
+        if (mapped) dailyMetrics.push({ ...mapped, metricDate })
+      }
+    }
+
+    // Optional post-level historical retrieval when a member id is available.
+    const memberId = context.account.externalId?.trim()
+      ? context.account.externalId.trim().replace(/^urn:li:person:/, '')
+      : null
+    const numericId = memberId
+    if (memberId) {
+      const postsUrl = `${origin}/rest/posts?${new URLSearchParams({
+        q: 'author',
+        author: `urn:li:person:${memberId}`,
+        count: '20',
+        sortBy: 'LAST_MODIFIED',
+      }).toString()}`
+      const postsData = await getJson(postsUrl, 'member_posts_forbidden') as LinkedInCollection | null
+      const items = (postsData?.elements ?? []).filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+      const maxPosts = envPositiveInt(env, 'ANALYTICS_LINKEDIN_PERSONAL_MAX_POSTS', 10, 50)
+      for (const item of items.slice(0, maxPosts)) {
+        const id = typeof item.id === 'string' ? item.id : ''
+        if (!id || !/^urn:li:(share|ugcPost):/.test(id)) continue
+        const caption = typeof item.commentary === 'string' ? item.commentary : null
+        const publishedAt = typeof item.publishedAt === 'number'
+          ? new Date(item.publishedAt > 1e11 ? item.publishedAt : item.publishedAt * 1000).toISOString()
+          : (typeof item.publishedAt === 'string' && Number.isFinite(Date.parse(item.publishedAt)) ? new Date(item.publishedAt).toISOString() : null)
+        content.push({
+          providerContentId: id,
+          providerUrl: /^urn:li:(share|ugcPost):\d+$/.test(id) ? `https://www.linkedin.com/feed/update/${id}` : null,
+          caption,
+          mediaType: item.content ? 'media' : 'text',
+          publishedAt,
+          source: 'HISTORICAL',
+          metadata: { discoveredVia: 'linkedin_member_posts' },
+        })
+        const entityParam = id.startsWith('urn:li:share:')
+          ? `(share:${id})`
+          : `(ugc:${id})`
+        const totalMetrics: Array<[string, string]> = [
+          ['IMPRESSION', 'memberCreatorPostAnalytics.IMPRESSION'],
+          ['REACTION', 'memberCreatorPostAnalytics.REACTION'],
+          ['COMMENT', 'memberCreatorPostAnalytics.COMMENT'],
+          ['RESHARE', 'memberCreatorPostAnalytics.RESHARE'],
+          ['POST_SAVE', 'memberCreatorPostAnalytics.POST_SAVE'],
+          ['LINK_CLICKS', 'memberCreatorPostAnalytics.LINK_CLICKS'],
+          ['FOLLOWER_GAINED_FROM_CONTENT', 'memberCreatorPostAnalytics.FOLLOWER_GAINED_FROM_CONTENT'],
+          ['PROFILE_VIEW_FROM_CONTENT', 'memberCreatorPostAnalytics.PROFILE_VIEW_FROM_CONTENT'],
+        ]
+        const values: Record<string, number> = {}
+        for (const [queryType, providerMetric] of totalMetrics) {
+          const query = new URLSearchParams({
+            q: 'entity',
+            entity: entityParam,
+            queryType,
+            aggregation: 'TOTAL',
+          })
+          const statsData = await getJson(
+            `${origin}/rest/memberCreatorPostAnalytics?${query.toString()}`,
+            'member_post_stats_forbidden',
+          ) as LinkedInCollection | null
+          for (const stat of statsData?.elements ?? []) {
+            if (!stat || typeof stat !== 'object') continue
+            const count = (stat as Record<string, unknown>).count
+            if (typeof count !== 'number' || !Number.isFinite(count)) continue
+            values[queryType] = count
+            const mapped = mapProviderMetric('LINKEDIN_PERSONAL', providerMetric, count)
+            if (mapped) {
+              contentMetrics.push({
+                ...mapped,
+                providerContentId: id,
+                snapshotDate,
+                metadata: { ...(mapped.metadata ?? {}), metricScope: 'lifetime' },
+              })
+            }
+            break
+          }
+        }
+        if (['REACTION', 'COMMENT', 'RESHARE'].every(key => typeof values[key] === 'number' && Number.isFinite(values[key]))) {
+          const engagement = values.REACTION + values.COMMENT + values.RESHARE
+          const mapped = mapProviderMetric('LINKEDIN_PERSONAL', 'memberCreatorPostAnalytics.derivedEngagement', engagement)
+          if (mapped) {
+            contentMetrics.push({
+              ...mapped,
+              providerContentId: id,
+              snapshotDate,
+              source: 'DERIVED',
+              metadata: { ...(mapped.metadata ?? {}), metricScope: 'lifetime', components: { reaction: values.REACTION, comment: values.COMMENT, reshare: values.RESHARE } },
+            })
+          }
+        }
+      }
+    }
+
     return {
-      skipped: true,
-      reasonCode: 'collector_not_verified_live',
-      reasonMessage: 'r_member_postAnalytics is present but the personal analytics collector is not enabled without a live canary.',
-      httpRequests: 0,
+      accountSnapshots: [],
+      dailyMetrics,
+      content,
+      contentMetrics,
+      httpRequests,
+      warnings,
+      metadata: { memberId: numericId, collectedAt: snapshotDate, window: context.window, dailyMetricTypes },
     }
   },
 }

@@ -30,6 +30,7 @@ export interface SyncAccountOptions {
   collector?: AnalyticsCollector
   tumblrClientFactory?: CollectorContext['tumblrClientFactory']
   linkedInHistoryFetcher?: CollectorContext['linkedInHistoryFetcher']
+  threadsHistoryFetcher?: CollectorContext['threadsHistoryFetcher']
 }
 
 export interface SyncAccountResult {
@@ -44,6 +45,9 @@ export interface SyncAccountResult {
   contentWritten?: number
   warningCount?: number
   httpRequests?: number
+  cursorAfter?: string | null
+  backfillStatus?: string
+  backfillComplete?: boolean
 }
 
 function envInt(env: Record<string, string | undefined>, key: string, fallback: number): number {
@@ -213,8 +217,33 @@ export async function runSyncForAccount(
     where: { socialAccountId: account.id },
     create: { socialAccountId: account.id, lastAttemptAt: now },
     update: { lastAttemptAt: now },
-    select: { enabled: true, lastSuccessAt: true, cursor: true, historyStartAt: true },
+    select: {
+      enabled: true, lastSuccessAt: true, cursor: true, historyStartAt: true,
+      backfillStatus: true, backfillStartedAt: true, backfillWindowStart: true,
+      backfillWindowEnd: true, backfillCancelRequestedAt: true,
+    },
   })
+  if (kind === 'BACKFILL' && state.backfillCancelRequestedAt) {
+    const runId = await recordSkippedRun({
+      accountId: account.id,
+      kind,
+      code: 'backfill_cancelled',
+      reason: 'Historical backfill was cancelled; resume it from the cursor to continue.',
+      providerKey,
+    })
+    await prisma.analyticsSyncState.update({
+      where: { socialAccountId: account.id },
+      data: { backfillStatus: 'CANCELLED', lastAttemptAt: now },
+    }).catch(() => {})
+    return {
+      status: 'skipped',
+      runId,
+      accountId: account.id,
+      providerKey,
+      code: 'backfill_cancelled',
+      reason: 'Historical backfill was cancelled; resume it from the cursor to continue.',
+    }
+  }
   if (!state.enabled && !options.force && mode !== 'MANUAL') {
     const runId = await recordSkippedRun({
       accountId: account.id,
@@ -259,17 +288,26 @@ export async function runSyncForAccount(
     select: { id: true },
   })
 
+  if (kind === 'BACKFILL') {
+    await prisma.analyticsSyncState.update({
+      where: { socialAccountId: account.id },
+      data: {
+        backfillStatus: 'RUNNING',
+        backfillStartedAt: state.backfillStartedAt ?? now,
+        backfillWindowStart: dateAtUtcMidnight(window.startDate),
+        backfillWindowEnd: dateAtUtcMidnight(window.endDate),
+      },
+    }).catch(() => {})
+  }
   let linkified = 0
   try {
     linkified = await linkPostifyContentForAccount(account.id, account.userId, now)
-    const recentContent = providerKey === 'LINKEDIN_PAGE' || providerKey === 'PINTEREST'
-      ? await prisma.analyticsContent.findMany({
-          where: { socialAccountId: account.id },
-          orderBy: [{ publishedAt: 'desc' }, { id: 'desc' }],
-          take: 100,
-          select: { providerContentId: true },
-        })
-      : []
+    const recentContent = await prisma.analyticsContent.findMany({
+      where: { socialAccountId: account.id },
+      orderBy: [{ publishedAt: 'desc' }, { id: 'desc' }],
+      take: 100,
+      select: { providerContentId: true },
+    })
     let pinterestOwnerGroup: CollectorContext['pinterestOwnerGroup']
     if (providerKey === 'PINTEREST') {
       const siblings = await prisma.socialAccount.findMany({
@@ -295,6 +333,7 @@ export async function runSyncForAccount(
       recentContent,
       pinterestOwnerGroup,
       linkedInHistoryFetcher: options.linkedInHistoryFetcher,
+      threadsHistoryFetcher: options.threadsHistoryFetcher,
     })
 
     if ('skipped' in result) {
@@ -320,6 +359,7 @@ export async function runSyncForAccount(
           lastErrorCode: result.reasonCode.slice(0, 120),
           lastErrorMessage: result.reasonMessage.slice(0, 500),
           lastErrorAt: new Date(),
+          ...(kind === 'BACKFILL' ? { backfillStatus: 'SKIPPED' } : {}),
         },
       })
       return {
@@ -366,6 +406,20 @@ export async function runSyncForAccount(
       },
     })
 
+    const latestBackfillState = kind === 'BACKFILL'
+      ? await prisma.analyticsSyncState.findUnique({
+          where: { socialAccountId: account.id },
+          select: { backfillCancelRequestedAt: true, backfillStartedAt: true },
+        }).catch(() => null)
+      : null
+    const backfillCancelled = Boolean(kind === 'BACKFILL' && latestBackfillState?.backfillCancelRequestedAt)
+    const nextBackfillStatus = kind === 'BACKFILL'
+      ? backfillCancelled
+        ? 'CANCELLED'
+        : clearingBackfillCursor
+          ? (status === 'partial' ? 'PARTIAL' : 'COMPLETED')
+          : 'PARTIAL'
+      : undefined
     await prisma.analyticsSyncState.update({
       where: { socialAccountId: account.id },
       data: {
@@ -376,7 +430,18 @@ export async function runSyncForAccount(
         lastErrorAt: null,
         ...(state.historyStartAt ? {} : { historyStartAt: dateAtUtcMidnight(window.startDate) }),
         ...(nextStateCursor !== undefined ? { cursor: nextStateCursor } : {}),
-        ...(clearingBackfillCursor ? { backfillCompletedAt: completedAt } : {}),
+        ...(kind === 'BACKFILL' ? {
+          backfillStatus: nextBackfillStatus,
+          backfillStartedAt: latestBackfillState?.backfillStartedAt ?? state.backfillStartedAt ?? now,
+          backfillWindowStart: dateAtUtcMidnight(window.startDate),
+          backfillWindowEnd: dateAtUtcMidnight(window.endDate),
+          ...(backfillCancelled
+            ? {}
+            : {
+                backfillCancelRequestedAt: null,
+                ...(clearingBackfillCursor ? { backfillCompletedAt: completedAt } : { backfillCompletedAt: null }),
+              }),
+        } : {}),
       },
     })
     await invalidateAnalyticsCache(account.userId).catch(() => {})
@@ -391,6 +456,11 @@ export async function runSyncForAccount(
       contentWritten: persisted.contentWritten,
       warningCount: warnings.length,
       httpRequests: result.httpRequests,
+      ...(kind === 'BACKFILL' ? {
+        cursorAfter,
+        backfillStatus: nextBackfillStatus,
+        backfillComplete: !backfillCancelled && clearingBackfillCursor,
+      } : {}),
     }
   } catch (error) {
     const completedAt = new Date()
@@ -413,6 +483,7 @@ export async function runSyncForAccount(
         lastErrorCode: code,
         lastErrorMessage: message,
         lastErrorAt: completedAt,
+        ...(kind === 'BACKFILL' ? { backfillStatus: 'FAILED' } : {}),
       },
     }).catch(() => {})
     console.error(`[Analytics] Sync failed for account ${account.id} (${providerKey}): ${code}: ${message}`)

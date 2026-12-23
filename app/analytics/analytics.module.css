@@ -712,3 +712,141 @@
   .brandForm .input { max-width: none; }
   .pager { align-items: flex-start; }
 }
+
+.coverageGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(138px, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.coverageTile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: #f8f8fb;
+  color: var(--text2);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.coverageTile:hover { border-color: rgba(124, 110, 255, 0.4); }
+.coverageTileActive { border-color: var(--accent); background: rgba(124, 110, 255, 0.08); }
+.coverageTileLabel { font-size: 10px; color: var(--text3); line-height: 1.35; }
+.coverageTileValue { font-size: 18px; font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; }
+
+.coverageNotes {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 4px;
+}
+
+.inventoryForm {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  margin-top: 10px;
+  background: #fafafc;
+}
+
+.inventoryFormHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.inventoryFormGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 9px;
+  margin-bottom: 10px;
+}
+
+.inventoryFormGrid .select,
+.inventoryFormGrid .input { max-width: none; width: 100%; }
+
+.rowActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.rowActions .button { min-height: 30px; padding: 5px 8px; font-size: 11px; }
+
+.failedList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.failedRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(217, 64, 64, 0.05);
+  border: 1px solid rgba(217, 64, 64, 0.15);
+  font-size: 11.5px;
+}
+
+.providerActionGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 9px;
+}
+
+.providerActionCard {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  min-width: 0;
+  background: #fcfcfe;
+}
+
+.providerActionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.providerActionMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text3);
+  overflow-wrap: anywhere;
+}
+
+.providerActionNext {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(0, 0, 0, 0.06);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text2);
+}
+
+@media (max-width: 520px) {
+  .coverageGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .providerActionGrid { grid-template-columns: 1fr; }
+  .inventoryFormGrid { grid-template-columns: 1fr; }
+  .failedRow { align-items: flex-start; flex-direction: column; }
+}

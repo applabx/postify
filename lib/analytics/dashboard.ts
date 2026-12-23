@@ -9,6 +9,7 @@ import {
   type MetricSummary,
 } from './aggregate'
 import { parseInternalBrands, resolveBrandGroups, type BrandGroup } from './brands'
+import { EXPECTED_METRIC_KEYS, staleThresholdHours } from './portfolio'
 import type {
   AnalyticsAccountOption,
   AnalyticsBrandOption,
@@ -23,7 +24,7 @@ import type {
 } from './contracts'
 import { DAY_MS, addDaysIso, dateAtUtcMidnight, daysInclusive, isValidIsoDate, isoDate, todayUtc } from './dates'
 import { METRIC_DEFINITIONS, getMetricDefinition, type CanonicalMetricKey } from './metrics'
-import { evaluateAccountCapability, providerSummaryMatrix } from './providers'
+import { evaluateAccountCapability, providerKeyForAccount, providerSummaryMatrix } from './providers'
 
 const MAX_RANGE_DAYS = 730
 
@@ -1101,19 +1102,19 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
       })
   })()
 
-  const staleHours = Number(env.ANALYTICS_STALE_HOURS) > 0 ? Number(env.ANALYTICS_STALE_HOURS) : 26
   const freshnessAccountsAll: AnalyticsFreshnessAccount[] = selectedAccounts.map(account => {
     const evaluation = capabilityByAccount.get(account.id)!
     const state = stateByAccount.get(account.id)
     const run = latestRuns.get(account.id)
     const lastSuccessAt = state?.lastSuccessAt ?? null
     const lastAttemptAt = state?.lastAttemptAt ?? null
+    const staleAfterHours = staleThresholdHours(evaluation.providerKey, state?.syncFrequencyMinutes, env)
     let freshnessState: AnalyticsFreshnessAccount['state']
     if (!evaluation.available) freshnessState = 'blocked'
     else if (state && !state.enabled) freshnessState = 'disabled'
     else if (!lastSuccessAt) freshnessState = 'never_synced'
     else if (state?.lastErrorAt && lastSuccessAt && state.lastErrorAt > lastSuccessAt) freshnessState = 'error'
-    else if (now.getTime() - lastSuccessAt.getTime() > staleHours * 3600_000) freshnessState = 'stale'
+    else if (now.getTime() - lastSuccessAt.getTime() > staleAfterHours * 3600_000) freshnessState = 'stale'
     else freshnessState = 'ok'
     return {
       accountId: account.id,
@@ -1136,6 +1137,7 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
       latestRunAt: timestampToIso(run?.startedAt),
       latestRunErrorMessage: run?.errorMessage ?? null,
       syncEnabled: state?.enabled ?? true,
+      staleAfterHours,
       state: freshnessState,
     }
   })
@@ -1172,6 +1174,126 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
     },
     accounts: freshnessAccounts,
     truncated: freshnessStart + freshnessAccounts.length < freshnessTotal,
+  }
+
+  // Lightweight account coverage summary built from the accounts, states and
+  // runs already loaded for this dashboard request (no full-portfolio metric
+  // scan). The full portfolio endpoint/panel provides detailed lazy drilldown.
+  const inventoryRows = await prisma.accountInventory.findMany({
+    where: allowedAccountSet
+      ? { ownerId: input.owner.id, postifyAccountId: { in: selectedIds } }
+      : { ownerId: input.owner.id },
+    select: {
+      id: true, brandId: true, platform: true, accountType: true,
+      postifyAccountId: true, isArchived: true,
+    },
+  })
+  const linkedInventoryByAccount = new Map<string, (typeof inventoryRows)[number]>()
+  for (const record of inventoryRows) {
+    if (record.postifyAccountId && !record.isArchived) linkedInventoryByAccount.set(record.postifyAccountId, record)
+  }
+  const permissionStatuses = new Set([
+    'missing_scope', 'missing_credentials', 'missing_configuration',
+    'missing_identifier', 'token_expired', 'approval_required', 'collector_planned',
+  ])
+  let registeredAccountsTotal = 0
+  let inventoryRecordsTotal = 0
+  let connectedAccountsTotal = 0
+  let publishingConnected = 0
+  let analyticsActive = 0
+  let requiresPermissions = 0
+  let staleAnalytics = 0
+  let partialMetricCoverage = 0
+  let unsupportedAccounts = 0
+  let policyPausedAccounts = 0
+  let connectedAccountsWithoutInventory = 0
+  for (const account of selectedAccounts) {
+    const evaluation = capabilityByAccount.get(account.id)
+    const state = stateByAccount.get(account.id)
+    const run = latestRuns.get(account.id)
+    const values = valuesByAccount.get(account.id)
+    const inventory = linkedInventoryByAccount.get(account.id)
+    const providerKey = evaluation?.providerKey ?? null
+    const capability = evaluation?.capability ?? null
+    const policyPaused = providerKey === 'FACEBOOK_PAGE' || providerKey === 'TWITTER'
+    const unsupported = !providerKey || !capability
+    const hasData = Boolean(state?.lastSuccessAt) || (values ? hasAnyProviderMetric(values) : false)
+    const metricKeys = values
+      ? Object.entries(values.current)
+          .filter(([key, value]) => key !== 'PUBLISHING_ACTIVITY' && typeof value === 'number' && Number.isFinite(value))
+          .map(([key]) => key)
+      : []
+    if (values?.reachCurrent && !metricKeys.includes('REACH')) metricKeys.push('REACH')
+    const expected = providerKey ? (EXPECTED_METRIC_KEYS[providerKey] ?? []) : []
+    const missingMetricKeys = expected.filter(key => !metricKeys.includes(key))
+    const requiresPermission = Boolean(
+      evaluation && !evaluation.available && !policyPaused && !unsupported &&
+      permissionStatuses.has(evaluation.status),
+    )
+    const active = Boolean(evaluation?.available && (state?.lastSuccessAt || hasData))
+    const staleAfterHours = staleThresholdHours(providerKey, state?.syncFrequencyMinutes, env)
+    const lastSuccess = state?.lastSuccessAt ?? null
+    const stale = Boolean(
+      evaluation?.available && lastSuccess &&
+      now.getTime() - lastSuccess.getTime() > staleAfterHours * 3600_000,
+    )
+    const partial = Boolean(
+      evaluation?.available && hasData &&
+      (run?.status === 'PARTIAL' || missingMetricKeys.length > 0),
+    )
+    registeredAccountsTotal++
+    connectedAccountsTotal++
+    if (inventory) inventoryRecordsTotal++
+    else connectedAccountsWithoutInventory++
+    if (account.isActive) publishingConnected++
+    if (active) analyticsActive++
+    if (requiresPermission) requiresPermissions++
+    if (stale) staleAnalytics++
+    if (partial) partialMetricCoverage++
+    if (unsupported) unsupportedAccounts++
+    if (policyPaused) policyPausedAccounts++
+  }
+  if (!allowedAccountSet) {
+    for (const record of inventoryRows) {
+      if (record.isArchived || record.postifyAccountId) continue
+      const recordPlatform = String(record.platform).toUpperCase()
+      if (platformFilter && recordPlatform !== platformFilter) continue
+      if (selectedBrand && record.brandId !== selectedBrand.id) continue
+      const providerKey = providerKeyForAccount({ platform: recordPlatform, accountType: String(record.accountType) })
+      registeredAccountsTotal++
+      inventoryRecordsTotal++
+      if (!providerKey) unsupportedAccounts++
+      if (providerKey === 'FACEBOOK_PAGE' || providerKey === 'TWITTER') policyPausedAccounts++
+    }
+  }
+  const coverageNotes = [
+    'Connected accounts are included automatically. Unconnected accounts appear only after being added to the account inventory.',
+  ]
+  if (connectedAccountsWithoutInventory > 0) {
+    coverageNotes.push(`${connectedAccountsWithoutInventory} connected account${connectedAccountsWithoutInventory === 1 ? ' is' : 's are'} not yet linked to an inventory record.`)
+  } else if (connectedAccountsTotal > 0) {
+    coverageNotes.push('Every connected account is registered in the inventory.')
+  }
+  const accountCoverage = {
+    brandsTotal: allowedAccountSet
+      ? (selectedBrand ? 1 : 0)
+      : selectedBrand
+        ? 1
+        : brandGroups.filter(group => group.source !== 'default').length,
+    inventoryRecordsTotal,
+    registeredAccountsTotal,
+    connectedAccountsTotal,
+    publishingConnected,
+    analyticsActive,
+    requiresPermissions,
+    awaitingConnection: registeredAccountsTotal - connectedAccountsTotal,
+    staleAnalytics,
+    partialMetricCoverage,
+    unsupportedAccounts,
+    policyPausedAccounts,
+    connectedAccountsWithoutInventory,
+    inventoryIncomplete: connectedAccountsWithoutInventory > 0,
+    notes: coverageNotes,
   }
 
   const dataOrigin: 'fixture' | 'production' = env.ANALYTICS_FIXTURE_MODE === 'true' ||
@@ -1224,6 +1346,7 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
     platforms: platformRowsOut,
     topContent,
     freshness,
+    accountCoverage,
     capabilities: providerSummaryMatrix(),
     publishing,
     summary: publishing.summary,

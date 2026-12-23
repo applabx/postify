@@ -171,15 +171,6 @@ test('LinkedIn collectors skip safely without calling provider when scope guard 
     assert.equal(personal.reasonCode, 'missing_scope:r_member_postAnalytics')
     assert.equal(personal.httpRequests, 0)
   }
-  const personalWithScope = await linkedInPersonalCollector.collect({
-    account: account({ accountType: 'PERSONAL', pageId: null, externalId: 'member-1', scopes: ['r_member_postAnalytics'] }),
-    window: { startDate: '2026-12-01', endDate: '2026-12-22' },
-    mode: 'INCREMENTAL',
-    fetchImpl,
-    env: {},
-  })
-  assert.ok('skipped' in personalWithScope)
-  if ('skipped' in personalWithScope) assert.equal(personalWithScope.reasonCode, 'collector_not_verified_live')
   const noUrn = await linkedInPageCollector.collect({
     account: account({ pageId: null, externalId: 'bad-id' }),
     window: { startDate: '2026-12-01', endDate: '2026-12-22' },

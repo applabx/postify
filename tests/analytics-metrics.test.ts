@@ -63,6 +63,12 @@ test('provider metric mapping preserves provider names and distinguishes missing
   assert.equal(mapProviderMetric('TIKTOK', 'user.likes_count', 500), null, 'cumulative TikTok likes are not mapped to daily LIKES')
   assert.equal(mapProviderMetric('LINKEDIN_PAGE', 'postShareStatistics.impressionCount', 7)?.metricKey, 'IMPRESSIONS')
   assert.equal(mapProviderMetric('LINKEDIN_PAGE', 'derived:postShareStatistics.engagement', 0.02)?.metricKey, 'ENGAGEMENT_RATE')
+  assert.equal(mapProviderMetric('LINKEDIN_PERSONAL', 'memberCreatorPostAnalytics.FOLLOWER_GAINED_FROM_CONTENT', 2)?.metricKey, 'FOLLOWER_GAINS')
+  assert.equal(mapProviderMetric('INSTAGRAM', 'profile.followers_count', 100)?.metricKey, 'FOLLOWERS')
+  assert.equal(mapProviderMetric('INSTAGRAM', 'media.reposts', 3)?.metricKey, 'SHARES')
+  assert.equal(mapProviderMetric('YOUTUBE', 'channels.statistics.subscriberCount', 10)?.metricKey, 'FOLLOWERS')
+  assert.equal(mapProviderMetric('YOUTUBE', 'reports.engagedViews', 10), null, 'engaged views are not silently conflated with views')
+  assert.equal(mapProviderMetric('TIKTOK', 'video.view_count', 10)?.metricKey, 'VIDEO_VIEWS')
 })
 
 test('sumKnown never treats missing inputs as zero', () => {
