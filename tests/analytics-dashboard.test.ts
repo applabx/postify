@@ -672,7 +672,7 @@ test('dashboard cache returns warm hits and invalidates on version bump', { skip
     const { getSharedRedis } = await import('../lib/redis')
     const redis = await getSharedRedis()
     if (redis) {
-      const keys = await redis.keys(`postify:analytics:dashboard:v1:${owner.id}:*`)
+      const keys = await redis.keys(`postify:analytics:dashboard:v2:${owner.id}:*`)
       assert.ok(keys.length >= 1, 'cold computation stores a versioned Redis cache entry')
       const raw = await redis.get(keys[0])
       assert.ok(raw && JSON.parse(raw).scope.accountCount === 0)

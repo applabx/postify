@@ -133,11 +133,13 @@ export function AccountPortfolioPanel({
   initialBrandId,
   initialPlatform,
   onChanged,
+  onViewAccount,
 }: {
   initialCoverage: AnalyticsAccountCoverageSummary
   initialBrandId: string
   initialPlatform: string
   onChanged: () => void
+  onViewAccount?: (accountId: string) => void
 }) {
   const [data, setData] = useState<AnalyticsPortfolioResponse | null>(null)
   const [loading, setLoading] = useState(true)
@@ -150,6 +152,8 @@ export function AccountPortfolioPanel({
   const [showForm, setShowForm] = useState(false)
   const [form, setForm] = useState<InventoryFormState>(() => emptyInventoryForm())
   const [busy, setBusy] = useState(false)
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set())
+  const [bulkBrandId, setBulkBrandId] = useState('')
 
   const fetchPortfolio = useCallback(async () => {
     try {
@@ -268,11 +272,87 @@ export function AccountPortfolioPanel({
     }
   }
 
+  const bulkRegisterConnected = async () => {
+    setBusy(true)
+    setMessage(null)
+    setError(null)
+    try {
+      const res = await fetch('/api/account-inventory/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setError(json.error || 'Could not bulk register connected accounts.')
+        return
+      }
+      const result = json.result ?? {}
+      const errors = Array.isArray(result.errors) ? result.errors.length : 0
+      setMessage(`Inventory registration: ${result.registered ?? 0} added, ${result.linkedExisting ?? 0} linked existing, ${result.skippedAlreadyRegistered ?? 0} already registered, ${result.skippedArchived ?? 0} skipped archived${errors ? `, ${errors} errors` : ''}. Metrics and publishing destinations are unchanged.`)
+      setSelectedKeys(new Set())
+      await refreshAll()
+    } catch {
+      setError('Could not bulk register connected accounts.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const bulkAssignSelected = async () => {
+    if (selectedKeys.size === 0) return
+    setBusy(true)
+    setMessage(null)
+    setError(null)
+    try {
+      const selectedEntries = entries.filter(entry => selectedKeys.has(entry.id))
+      const accountIds = selectedEntries.filter(entry => entry.postifyAccountId).map(entry => entry.postifyAccountId as string)
+      const inventoryIds = selectedEntries.filter(entry => entry.inventoryId && !entry.postifyAccountId).map(entry => entry.inventoryId as string)
+      const res = await fetch('/api/brands/assign', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountIds, inventoryIds, brandId: bulkBrandId || null }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setError(json.error || 'Could not bulk assign selected accounts.')
+        return
+      }
+      const updated = (Array.isArray(json.updatedAccounts) ? json.updatedAccounts.length : 0) + (Array.isArray(json.updatedInventory) ? json.updatedInventory.length : 0)
+      const skipped = Array.isArray(json.skipped) ? json.skipped : []
+      const skippedText = skipped.length > 0 ? ` Skipped ${skipped.length}: ${skipped.slice(0, 2).map((item: { reason?: string; code?: string }) => item.reason ?? item.code).join('; ')}` : ''
+      setMessage(`Assigned ${updated} record${updated === 1 ? '' : 's'} to ${json.brand?.name ?? 'Unclassified'}. Analytics caches invalidated; publishing destinations and OpenClaw locks preserved.${skippedText}`)
+      setSelectedKeys(new Set())
+      await refreshAll()
+    } catch {
+      setError('Could not bulk assign selected accounts.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const summary = data?.summary ?? initialCoverage
   const entries = data?.entries ?? []
   const options = data?.options
-  const connectedEntries = entries.filter(entry => entry.connected)
+  const connectedEntries = (data?.entries ?? []).filter(entry => entry.connected)
   const pager = data?.pagination
+  const allVisibleSelected = entries.length > 0 && entries.every(entry => selectedKeys.has(entry.id))
+  const toggleVisibleSelection = () => {
+    setSelectedKeys(prev => {
+      const next = new Set(prev)
+      if (allVisibleSelected) entries.forEach(entry => next.delete(entry.id))
+      else entries.forEach(entry => next.add(entry.id))
+      return next
+    })
+  }
+  const toggleEntrySelection = (id: string) => {
+    setSelectedKeys(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
 
   return (
     <div className={styles.card}>
@@ -293,7 +373,7 @@ export function AccountPortfolioPanel({
           <select
             className={styles.select}
             value={brandFilter}
-            onChange={event => { setBrandFilter(event.target.value); setPage(1) }}
+            onChange={event => { setBrandFilter(event.target.value); setPage(1); setSelectedKeys(new Set()) }}
             aria-label="Portfolio brand filter"
           >
             <option value="">All brands</option>
@@ -307,7 +387,7 @@ export function AccountPortfolioPanel({
           <select
             className={styles.select}
             value={platformFilter}
-            onChange={event => { setPlatformFilter(event.target.value); setPage(1) }}
+            onChange={event => { setPlatformFilter(event.target.value); setPage(1); setSelectedKeys(new Set()) }}
             aria-label="Portfolio platform filter"
           >
             <option value="">All platforms</option>
@@ -321,7 +401,7 @@ export function AccountPortfolioPanel({
           <select
             className={styles.select}
             value={status}
-            onChange={event => { setStatus(event.target.value as PortfolioCoverageFilter); setPage(1) }}
+            onChange={event => { setStatus(event.target.value as PortfolioCoverageFilter); setPage(1); setSelectedKeys(new Set()) }}
             aria-label="Portfolio status filter"
           >
             {(options?.statuses ?? [{ key: 'all' as const, label: 'All accounts', count: 0 }]).map(item => (
@@ -341,10 +421,32 @@ export function AccountPortfolioPanel({
         >
           Add inventory account
         </button>
+        <button
+          className={styles.button}
+          type="button"
+          onClick={() => void bulkRegisterConnected()}
+          disabled={busy || summary.connectedAccountsWithoutInventory === 0}
+          title="Create linked inventory records for existing connected accounts without creating duplicate SocialAccount rows"
+        >
+          {busy ? 'Working…' : `Bulk register connected (${summary.connectedAccountsWithoutInventory})`}
+        </button>
         <button className={styles.button} type="button" onClick={() => void fetchPortfolio()} disabled={loading}>
           {loading ? 'Loading…' : 'Refresh portfolio'}
         </button>
       </div>
+      {selectedKeys.size > 0 && (
+        <div className={styles.bulkBar}>
+          <strong>{selectedKeys.size} selected</strong>
+          <select className={styles.select} value={bulkBrandId} onChange={event => setBulkBrandId(event.target.value)} aria-label="Bulk account brand target">
+            <option value="">Unclassified</option>
+            {(options?.assignableBrands ?? []).map(brand => (
+              <option key={brand.id} value={brand.id}>{brand.name}</option>
+            ))}
+          </select>
+          <button className={`${styles.button} ${styles.buttonPrimary}`} type="button" disabled={busy} onClick={() => void bulkAssignSelected()}>Assign selected</button>
+          <button className={styles.button} type="button" disabled={busy} onClick={() => setSelectedKeys(new Set())}>Clear</button>
+        </div>
+      )}
       {error && <div className={styles.managerAlert} role="alert">{error}</div>}
       {message && <div className={styles.managerNotice} role="status">{message}</div>}
       {showForm && (
@@ -357,7 +459,7 @@ export function AccountPortfolioPanel({
             <label className={styles.filterGroup}>
               <span className={styles.filterLabel}>Brand</span>
               <select className={styles.select} value={form.brandId} onChange={event => setForm(prev => ({ ...prev, brandId: event.target.value }))} aria-label="Inventory brand">
-                <option value="">Unassigned</option>
+                <option value="">Unclassified</option>
                 {(options?.assignableBrands ?? []).map(brand => (
                   <option key={brand.id} value={brand.id}>{brand.name}</option>
                 ))}
@@ -422,6 +524,7 @@ export function AccountPortfolioPanel({
           <table className={styles.table}>
             <thead>
               <tr>
+                <th><input type="checkbox" checked={allVisibleSelected} onChange={toggleVisibleSelection} aria-label="Select all portfolio accounts" /></th>
                 <th>Account</th>
                 <th>Brand / platform</th>
                 <th>Publishing</th>
@@ -434,6 +537,7 @@ export function AccountPortfolioPanel({
             <tbody>
               {entries.map(entry => (
                 <tr key={entry.id}>
+                  <td><input type="checkbox" checked={selectedKeys.has(entry.id)} onChange={() => toggleEntrySelection(entry.id)} aria-label={`Select ${entry.displayName}`} /></td>
                   <td style={{ maxWidth: 240 }}>
                     <strong>{entry.displayName}</strong>
                     {entry.handle && <span className={styles.subtle}>@{entry.handle.replace(/^@/, '')}</span>}
@@ -444,7 +548,7 @@ export function AccountPortfolioPanel({
                     <span className={styles.subtle}>{entry.inventoryRecorded ? 'Inventory registered' : 'Connected (not in inventory)'}</span>
                   </td>
                   <td>
-                    {entry.brandName ?? 'Unassigned'}
+                    {entry.brandName ?? 'Unclassified'}
                     <span className={styles.subtle}>{platformName(entry.platform)} · {entry.accountType.toLowerCase()}</span>
                   </td>
                   <td>
@@ -468,6 +572,9 @@ export function AccountPortfolioPanel({
                   </td>
                   <td>
                     <div className={styles.rowActions}>
+                      {entry.postifyAccountId && onViewAccount && (
+                        <button className={styles.button} type="button" onClick={() => onViewAccount(entry.postifyAccountId as string)}>Analytics</button>
+                      )}
                       {entry.inventoryId ? (
                         <>
                           <button className={styles.button} type="button" onClick={() => beginEdit(entry)} disabled={busy}>Edit</button>
@@ -490,8 +597,8 @@ export function AccountPortfolioPanel({
         <div className={styles.pager}>
           <span className={styles.cardHint}>Page {pager.page} of {Math.max(1, Math.ceil(pager.total / pager.pageSize))} · {pager.total} accounts</span>
           <div className={styles.pagerActions}>
-            <button className={styles.button} type="button" disabled={pager.page <= 1} onClick={() => setPage(pager.page - 1)}>Previous</button>
-            <button className={styles.button} type="button" disabled={!pager.hasMore} onClick={() => setPage(pager.page + 1)}>Next</button>
+            <button className={styles.button} type="button" disabled={pager.page <= 1} onClick={() => { setPage(pager.page - 1); setSelectedKeys(new Set()) }}>Previous</button>
+            <button className={styles.button} type="button" disabled={!pager.hasMore} onClick={() => { setPage(pager.page + 1); setSelectedKeys(new Set()) }}>Next</button>
           </div>
         </div>
       )}
@@ -501,6 +608,27 @@ export function AccountPortfolioPanel({
 
 interface SyncStatusResponse {
   queue: { waiting: number; active: number; completed: number; failed: number; delayed: number; paused: number } | null
+  queueDiagnostics?: {
+    rawFailedJobs: number
+    inspectedFailedJobs: number
+    resolvedHistoricalFailures: number
+    activeUnresolvedFailures: number
+    oldestFailedAt: string | null
+    newestFailedAt: string | null
+    failures: Array<{
+      jobId: string | null
+      accountId: string | null
+      accountName: string | null
+      failedAt: string | null
+      errorSummary: string | null
+      resolvedByLaterSuccess: boolean
+      resolvedAt: string | null
+    }>
+    schedule: {
+      repeatable: Array<{ name: string | null; key: string | null; pattern: string | null; next: string | null; tz: string | null }>
+      delayed: Array<{ name: string | null; processAt: string | null; accountId: string | null }>
+    }
+  } | null
   failedAccounts: Array<{
     accountId: string; accountName: string; platform: string; accountType: string;
     lastRunStatus: string | null; lastErrorCode: string | null; lastErrorMessage: string | null;
@@ -702,22 +830,53 @@ export function SyncBackfillPanel({
         </div>
       )}
       {open && syncStatus && (
+        <>
         <div className={styles.freshnessChips}>
           <span className={styles.chip}>Queue waiting: {syncStatus.queue?.waiting ?? '—'}</span>
           <span className={styles.chip}>Active: {syncStatus.queue?.active ?? '—'}</span>
-          <span className={`${styles.chip} ${syncStatus.queue?.failed ? styles.chipBad : ''}`}>Failed jobs: {syncStatus.queue?.failed ?? '—'}</span>
+          <span className={`${styles.chip} ${(syncStatus.queueDiagnostics?.activeUnresolvedFailures ?? syncStatus.failedAccounts.length) > 0 ? styles.chipBad : ''}`}>
+            Active unresolved failures: {syncStatus.queueDiagnostics?.activeUnresolvedFailures ?? syncStatus.failedAccounts.length}
+          </span>
+          <span className={`${styles.chip} ${(syncStatus.queueDiagnostics?.resolvedHistoricalFailures ?? 0) > 0 ? styles.chipWarn : ''}`}>
+            Historical resolved failures: {syncStatus.queueDiagnostics?.resolvedHistoricalFailures ?? 0}
+          </span>
+          <span className={styles.chip} title="Raw Bull failed-job count includes preserved diagnostic history">Raw failed jobs: {syncStatus.queue?.failed ?? '—'}</span>
           <span className={styles.chip}>Delayed: {syncStatus.queue?.delayed ?? '—'}</span>
           <span className={styles.chip}>Backfill in progress: {summary?.inProgress ?? 0}</span>
           <span className={styles.chip}>Completed: {summary?.completed ?? 0}</span>
           <span className={styles.chip}>Completed with warnings: {summary?.partial ?? 0}</span>
-          <span className={`${styles.chip} ${(summary?.failed ?? 0) > 0 ? styles.chipBad : ''}`}>Failed: {summary?.failed ?? 0}</span>
+          <span className={`${styles.chip} ${(summary?.failed ?? 0) > 0 ? styles.chipBad : ''}`}>Backfill failed: {summary?.failed ?? 0}</span>
           <span className={styles.chip}>Never started: {summary?.neverStarted ?? 0}</span>
+          {syncStatus.queueDiagnostics?.schedule?.repeatable?.[0]?.next && (
+            <span className={styles.chip}>Next scheduled sync: {formatTime(syncStatus.queueDiagnostics.schedule.repeatable[0].next)}</span>
+          )}
           {syncStatus.failedAccounts.length > 0 && (
             <button className={styles.button} type="button" onClick={() => void retryFailed()} disabled={busy}>
               Retry eligible failed ({syncStatus.failedAccounts.length})
             </button>
           )}
         </div>
+        {syncStatus.queueDiagnostics && (syncStatus.queueDiagnostics.rawFailedJobs > 0 || syncStatus.queueDiagnostics.schedule?.repeatable?.length) && (
+          <details className={styles.details}>
+            <summary>Queue failure diagnostics &amp; scheduler ({syncStatus.queueDiagnostics.rawFailedJobs} raw failed job{syncStatus.queueDiagnostics.rawFailedJobs === 1 ? '' : 's'} preserved)</summary>
+            <div className={styles.providerActionMeta} style={{ marginTop: 8 }}>
+              <span>Inspected {syncStatus.queueDiagnostics.inspectedFailedJobs} failed job receipts: {syncStatus.queueDiagnostics.resolvedHistoricalFailures} resolved by later successful syncs, {syncStatus.queueDiagnostics.activeUnresolvedFailures} active unresolved. Records are preserved for diagnostics (never blindly deleted).</span>
+              {syncStatus.queueDiagnostics.oldestFailedAt && <span>Failure window: {formatTime(syncStatus.queueDiagnostics.oldestFailedAt)} → {formatTime(syncStatus.queueDiagnostics.newestFailedAt)}</span>}
+              {syncStatus.queueDiagnostics.schedule?.repeatable?.map((job, index) => (
+                <span key={`${job.key ?? index}`}>Schedule: {job.name ?? 'job'} · {job.pattern ?? '—'} · next {job.next ? formatTime(job.next) : '—'}</span>
+              ))}
+              {syncStatus.queueDiagnostics.schedule?.delayed?.slice(0, 4).map((job, index) => (
+                <span key={`delayed-${index}`}>Delayed: {job.name ?? 'job'} · {job.processAt ? formatTime(job.processAt) : '—'}</span>
+              ))}
+              {syncStatus.queueDiagnostics.failures.slice(0, 6).map(failure => (
+                <span key={failure.jobId ?? `${failure.accountId}-${failure.failedAt}`}>
+                  {failure.accountName ?? failure.accountId ?? 'unknown account'} · {failure.failedAt ? formatTime(failure.failedAt) : '—'} · {failure.errorSummary ?? 'failed'} · {failure.resolvedByLaterSuccess ? `resolved ${failure.resolvedAt ? formatTime(failure.resolvedAt) : ''}` : 'UNRESOLVED'}
+                </span>
+              ))}
+            </div>
+          </details>
+        )}
+        </>
       )}
       {open && (
         <>

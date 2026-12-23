@@ -65,6 +65,7 @@ export interface AnalyticsComparisonRow {
   subtitle: string | null
   platform?: string
   brandId?: string
+  accountId?: string
   accountCount: number
   metrics: Record<string, AnalyticsComparisonMetric>
   freshness: {
@@ -203,6 +204,38 @@ export interface AnalyticsPagination {
   brands: AnalyticsPaginationInfo
   freshness: AnalyticsPaginationInfo
   topContent: AnalyticsPaginationInfo
+  accounts: AnalyticsPaginationInfo
+}
+
+export interface AnalyticsAccountChangeDetail {
+  accountId: string
+  accountName: string
+  platform: string
+  brandId: string | null
+  brandName: string | null
+  current: number | null
+  previous: number | null
+  delta: number | null
+  deltaPct: number | null
+  currentDays: number | null
+  previousDays: number | null
+}
+
+export interface AnalyticsChangeDiagnostic {
+  metricKey: CanonicalMetricKey
+  label: string
+  current: number | null
+  previous: number | null
+  delta: number | null
+  deltaPct: number | null
+  comparable: boolean
+  comparisonReason: string | null
+  accountsWithDataCurrent: number
+  accountsWithDataPrevious: number
+  accountsTotal: number
+  topDecliners: AnalyticsAccountChangeDetail[]
+  topGrowers: AnalyticsAccountChangeDetail[]
+  notes: string[]
 }
 
 export interface AnalyticsDashboardResponse {
@@ -221,6 +254,8 @@ export interface AnalyticsDashboardResponse {
   series: Record<string, AnalyticsMetricSeries>
   brands: AnalyticsComparisonRow[]
   platforms: AnalyticsComparisonRow[]
+  accounts: AnalyticsComparisonRow[]
+  changeDiagnostics: AnalyticsChangeDiagnostic[]
   topContent: AnalyticsTopContentRow[]
   freshness: AnalyticsFreshness
   accountCoverage: AnalyticsAccountCoverageSummary

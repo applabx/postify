@@ -14,6 +14,7 @@ import type {
   AnalyticsAccountOption,
   AnalyticsBrandOption,
   AnalyticsComparisonRow,
+  AnalyticsChangeDiagnostic,
   AnalyticsDashboardResponse,
   AnalyticsFreshnessAccount,
   AnalyticsMetricSeries,
@@ -51,6 +52,9 @@ export interface DashboardFilters {
   freshnessPageSize?: string
   contentPage?: string
   contentPageSize?: string
+  includeAccounts?: string
+  accountsPage?: string
+  accountsPageSize?: string
 }
 
 export interface DashboardPaginationInput {
@@ -60,6 +64,8 @@ export interface DashboardPaginationInput {
   freshnessPageSize: number
   contentPage: number
   contentPageSize: number
+  accountsPage: number
+  accountsPageSize: number
 }
 
 function positiveInt(value: string | undefined, fallback: number, max: number): number {
@@ -76,6 +82,8 @@ function resolvePagination(filters: DashboardFilters): DashboardPaginationInput 
     freshnessPageSize: positiveInt(filters.freshnessPageSize, 20, 100),
     contentPage: positiveInt(filters.contentPage, 1, 1_000_000),
     contentPageSize: positiveInt(filters.contentPageSize, 10, 50),
+    accountsPage: positiveInt(filters.accountsPage, 1, 1_000_000),
+    accountsPageSize: positiveInt(filters.accountsPageSize, 50, 100),
   }
 }
 
@@ -553,7 +561,7 @@ function buildComparisonRow(
     lastSuccessAt: string | null
     blockedAccounts: number
   },
-  extra: { platform?: string; brandId?: string } = {},
+  extra: { platform?: string; brandId?: string; accountId?: string } = {},
 ): AnalyticsComparisonRow {
   const summaries = summarizeMetrics(accounts, {
     periodDays: period.days,
@@ -566,6 +574,7 @@ function buildComparisonRow(
     subtitle,
     ...(extra.platform ? { platform: extra.platform } : {}),
     ...(extra.brandId ? { brandId: extra.brandId } : {}),
+    ...(extra.accountId ? { accountId: extra.accountId } : {}),
     accountCount: accounts.length,
     metrics: toSummaryMetrics(summaries),
     freshness,
@@ -731,6 +740,97 @@ async function buildPublishingSection(input: {
   }
 }
 
+function buildChangeDiagnostics(input: {
+  accountValues: AccountMetricValues[]
+  accounts: AccountRow[]
+  kpis: ReturnType<typeof summarizeMetrics>
+  brandByAccount: Map<string, BrandGroup>
+}): AnalyticsChangeDiagnostic[] {
+  const { accountValues, accounts, kpis, brandByAccount } = input
+  const accountById = new Map(accounts.map(account => [account.id, account]))
+  const out: AnalyticsChangeDiagnostic[] = []
+  for (const metricKey of ['IMPRESSIONS', 'ENGAGEMENTS', 'PUBLISHING_ACTIVITY'] as const) {
+    const summary = kpis.find(item => item.metricKey === metricKey)
+    if (!summary) continue
+    const rows = accountValues.map(values => {
+      const account = accountById.get(values.accountId)
+      const current = values.current[metricKey]
+      const previous = values.previous[metricKey]
+      const cur = typeof current === 'number' && Number.isFinite(current) ? current : null
+      const prev = typeof previous === 'number' && Number.isFinite(previous) ? previous : null
+      const delta = cur !== null && prev !== null ? cur - prev : null
+      const deltaPct = delta !== null && prev !== null && prev !== 0 ? delta / Math.abs(prev) : null
+      const brand = brandByAccount.get(values.accountId) ?? null
+      const coverage = values.dayCoverage?.[metricKey]
+      return {
+        accountId: values.accountId,
+        accountName: account?.name ?? values.accountId,
+        platform: values.platform,
+        brandId: brand?.id ?? null,
+        brandName: brand?.name ?? null,
+        current: cur,
+        previous: prev,
+        delta,
+        deltaPct,
+        currentDays: coverage?.current ?? null,
+        previousDays: coverage?.previous ?? null,
+      }
+    })
+    const withDelta = rows.filter(row => row.delta !== null)
+    const topDecliners = withDelta
+      .filter(row => (row.delta as number) < 0)
+      .sort((a, b) => (a.delta as number) - (b.delta as number))
+      .slice(0, 5)
+    const topGrowers = withDelta
+      .filter(row => (row.delta as number) > 0)
+      .sort((a, b) => (b.delta as number) - (a.delta as number))
+      .slice(0, 5)
+    const notes: string[] = []
+    notes.push(
+      `${summary.label}: ${summary.value === null ? 'no current total' : summary.value.toLocaleString('en-US')} current vs ${summary.previous === null ? 'no previous total' : summary.previous.toLocaleString('en-US')} previous across ${summary.coverage.accountsWithData}/${summary.coverage.accountsTotal} accounts with current data and ${summary.previousCoverage.accountsWithData}/${summary.previousCoverage.accountsTotal} with previous data.`,
+    )
+    if (summary.delta !== null) {
+      const sign = summary.delta > 0 ? '+' : ''
+      const pct = summary.deltaPct === null ? '' : ` (${sign}${(summary.deltaPct * 100).toFixed(1)}%)`
+      notes.push(`Period change: ${sign}${summary.delta.toLocaleString('en-US')}${pct}; comparable=${summary.comparable ? 'yes' : 'no'}${summary.comparisonReason ? ` (${summary.comparisonReason})` : ''}.`)
+    } else if (summary.comparisonReason) {
+      notes.push(`Period delta unavailable/withheld: ${summary.comparisonReason}.`)
+    }
+    if (metricKey !== 'PUBLISHING_ACTIVITY') {
+      const coverageMismatch = rows.filter(row => (
+        row.currentDays !== null && row.previousDays !== null && row.currentDays !== row.previousDays
+      ))
+      if (coverageMismatch.length > 0) {
+        notes.push(`${coverageMismatch.length} account${coverageMismatch.length === 1 ? '' : 's'} have different reporting-day coverage between periods; comparisons with mismatched day coverage are withheld at scope level.`)
+      }
+    }
+    if (topDecliners.length > 0) {
+      const top = topDecliners[0]
+      notes.push(`Largest account-level decrease: ${top.accountName} (${top.platform}) ${top.previous?.toLocaleString('en-US')} → ${top.current?.toLocaleString('en-US')} (${(top.delta as number).toLocaleString('en-US')}). Descriptive association only, not causal.`)
+    }
+    if (metricKey === 'PUBLISHING_ACTIVITY') {
+      notes.push('Postify publishing history is complete for selected connected accounts; 0 is a real count when no successful destination publish occurred.')
+    }
+    out.push({
+      metricKey,
+      label: summary.label,
+      current: summary.value,
+      previous: summary.previous,
+      delta: summary.delta,
+      deltaPct: summary.deltaPct,
+      comparable: summary.comparable,
+      comparisonReason: summary.comparisonReason,
+      accountsWithDataCurrent: summary.coverage.accountsWithData,
+      accountsWithDataPrevious: summary.previousCoverage.accountsWithData,
+      accountsTotal: summary.coverage.accountsTotal,
+      topDecliners,
+      topGrowers,
+      notes,
+    })
+  }
+  return out
+}
+
 export interface BuildDashboardInput {
   owner: { id: string; email?: string | null; name?: string | null }
   filters?: DashboardFilters
@@ -866,10 +966,13 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
   }
   const selectedBrandForAccount = (accountId: string): BrandGroup | null => brandByAccount.get(accountId) ?? null
 
+  const contentOffset = (pagination.contentPage - 1) * pagination.contentPageSize
   const [
     currentFlow, previousFlow,
     latestCurrent, latestPrevious, baselinePrevious,
     publishingCurrent, publishingPrevious,
+    flowDaily, followerSeries, publishingDaily, topContentResult, rawStates, latestRuns, publishing,
+    inventoryRows,
   ] = await Promise.all([
     queryFlowTotals(scope, period.from, period.to),
     queryFlowTotals(scope, period.previous.from, period.previous.to),
@@ -878,15 +981,29 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
     queryLatestFollowerSnapshots(scope, period.previous.from, true),
     queryPublishingCounts(scope, period.from, period.to),
     queryPublishingCounts(scope, period.previous.from, period.previous.to),
+    queryFlowDailySeries(scope, period.from, period.to),
+    queryFollowerSeries(scope, period.from, period.to),
+    queryPublishingDaily(scope, period.from, period.to),
+    queryTopContent(scope, period, pagination.contentPageSize, contentOffset),
+    querySyncStates(scope),
+    queryLatestRuns(scope),
+    buildPublishingSection({ scope, period }),
+    prisma.accountInventory.findMany({
+      where: allowedAccountSet
+        ? { ownerId: input.owner.id, postifyAccountId: { in: selectedIds } }
+        : { ownerId: input.owner.id },
+      select: {
+        id: true, brandId: true, platform: true, accountType: true,
+        postifyAccountId: true, isArchived: true,
+      },
+    }),
   ])
 
   const accountValues = buildAccountMetricValues({
     accounts: selectedAccounts,
     currentFlow,
     previousFlow,
-    latestCurrent,
-    latestPrevious,
-    baselinePrevious,
+    latestCurrent, latestPrevious, baselinePrevious,
     publishingCurrent,
     publishingPrevious,
     period,
@@ -897,17 +1014,9 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
     previousPeriodDays: period.previous.days,
     metricKeys: KPI_METRIC_KEYS,
   })
-
-  const contentOffset = (pagination.contentPage - 1) * pagination.contentPageSize
-  const [flowDaily, followerSeries, publishingDaily, topContentResult, rawStates, latestRuns, publishing] = await Promise.all([
-    queryFlowDailySeries(scope, period.from, period.to),
-    queryFollowerSeries(scope, period.from, period.to),
-    queryPublishingDaily(scope, period.from, period.to),
-    queryTopContent(scope, period, pagination.contentPageSize, contentOffset),
-    querySyncStates(scope),
-    queryLatestRuns(scope),
-    buildPublishingSection({ scope, period }),
-  ])
+  const changeDiagnostics = buildChangeDiagnostics({
+    accountValues, accounts: selectedAccounts, kpis, brandByAccount,
+  })
   const states = rawStates.map(state => ({
     socialAccountId: state.socialAccountId,
     enabled: state.enabled,
@@ -1060,6 +1169,33 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
     )
   })
 
+  const includeAccounts = filters.includeAccounts === '1' || filters.includeAccounts === 'true' || filters.accountsPage !== undefined
+  const accountsTotal = selectedAccounts.length
+  const accountsStart = (pagination.accountsPage - 1) * pagination.accountsPageSize
+  const accountsPageAccounts = includeAccounts
+    ? selectedAccounts.slice(accountsStart, accountsStart + pagination.accountsPageSize)
+    : []
+  const accountRowsOut: AnalyticsComparisonRow[] = accountsPageAccounts.map(account => {
+    const values = valuesByAccount.get(account.id)
+    const evaluation = capabilityByAccount.get(account.id)
+    const state = stateByAccount.get(account.id)
+    const group = selectedBrandForAccount(account.id)
+    return buildComparisonRow(
+      account.id,
+      account.name,
+      `${group?.name ?? 'Unclassified'} · ${account.platform}${account.handle ? ` · @${account.handle.replace(/^@/, '')}` : ''}`,
+      values ? [values] : [],
+      period,
+      {
+        accountsWithData: values && hasAnyProviderMetric(values) ? 1 : 0,
+        accountsTotal: 1,
+        lastSuccessAt: state?.lastSuccessAt ? state.lastSuccessAt.toISOString() : null,
+        blockedAccounts: evaluation && !evaluation.available ? 1 : 0,
+      },
+      { accountId: account.id, platform: account.platform, ...(group?.id ? { brandId: group.id } : {}) },
+    )
+  })
+
   const topContent = (() => {
     const byContent = new Map<string, {
       base: TopContentRawRow
@@ -1176,18 +1312,8 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
     truncated: freshnessStart + freshnessAccounts.length < freshnessTotal,
   }
 
-  // Lightweight account coverage summary built from the accounts, states and
-  // runs already loaded for this dashboard request (no full-portfolio metric
-  // scan). The full portfolio endpoint/panel provides detailed lazy drilldown.
-  const inventoryRows = await prisma.accountInventory.findMany({
-    where: allowedAccountSet
-      ? { ownerId: input.owner.id, postifyAccountId: { in: selectedIds } }
-      : { ownerId: input.owner.id },
-    select: {
-      id: true, brandId: true, platform: true, accountType: true,
-      postifyAccountId: true, isArchived: true,
-    },
-  })
+  // Lightweight account coverage summary built from the accounts, states,
+  // runs and inventory rows already loaded for this dashboard request.
   const linkedInventoryByAccount = new Map<string, (typeof inventoryRows)[number]>()
   for (const record of inventoryRows) {
     if (record.postifyAccountId && !record.isArchived) linkedInventoryByAccount.set(record.postifyAccountId, record)
@@ -1326,6 +1452,12 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
         total: null,
         hasMore: topContentResult.hasMore,
       },
+      accounts: {
+        page: pagination.accountsPage,
+        pageSize: pagination.accountsPageSize,
+        total: includeAccounts ? accountsTotal : 0,
+        hasMore: includeAccounts && accountsStart + accountRowsOut.length < accountsTotal,
+      },
     },
     options: {
       brands: optionsBrands,
@@ -1344,6 +1476,8 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
     series,
     brands: brandRowsOut,
     platforms: platformRowsOut,
+    accounts: accountRowsOut,
+    changeDiagnostics,
     topContent,
     freshness,
     accountCoverage,
@@ -1373,5 +1507,8 @@ export function parseDashboardFilters(searchParams: URLSearchParams): DashboardF
     ...optional('freshnessPageSize'),
     ...optional('contentPage'),
     ...optional('contentPageSize'),
+    ...optional('includeAccounts'),
+    ...optional('accountsPage'),
+    ...optional('accountsPageSize'),
   } as DashboardFilters
 }
