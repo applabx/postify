@@ -19,14 +19,19 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   const userId = session.user.id
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { id: true, email: true, name: true },
-  })
-  const owner = user ?? {
+  // JWT session already includes identity; avoid an extra database round-trip
+  // on the hot dashboard path (fallback to DB only if identity is missing).
+  let owner = {
     id: userId,
     email: session.user.email ?? null,
     name: session.user.name ?? null,
+  }
+  if (!owner.email) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true, name: true },
+    })
+    if (user) owner = user
   }
   try {
     const filters = parseDashboardFilters(req.nextUrl.searchParams)

@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { safeError } from '@/lib/safe-error'
 import {
   assignAccountBrandForOwner,
+  assignAccountsBrandForOwner,
   BrandManagementError,
 } from '@/lib/analytics/brand-management'
 
@@ -34,14 +35,24 @@ export async function PATCH(req: NextRequest) {
     } catch {
       return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400, headers: NO_STORE })
     }
-    const accountId = typeof body.accountId === 'string' ? body.accountId.trim() : ''
-    if (!accountId) {
-      return NextResponse.json({ error: 'accountId is required.' }, { status: 400, headers: NO_STORE })
-    }
     const brandIdRaw = body.brandId
     const brandId = brandIdRaw === null || brandIdRaw === '' ? null : (typeof brandIdRaw === 'string' ? brandIdRaw.trim() : undefined)
     if (brandId === undefined) {
       return NextResponse.json({ error: 'brandId must be a brand id or null.' }, { status: 400, headers: NO_STORE })
+    }
+    if (body.accountIds !== undefined || body.inventoryIds !== undefined) {
+      const result = await assignAccountsBrandForOwner({
+        ownerId: owner.id,
+        ownerEmail: owner.email,
+        accountIds: body.accountIds,
+        inventoryIds: body.inventoryIds,
+        brandId: brandId || null,
+      })
+      return NextResponse.json(result, { headers: NO_STORE })
+    }
+    const accountId = typeof body.accountId === 'string' ? body.accountId.trim() : ''
+    if (!accountId) {
+      return NextResponse.json({ error: 'accountId or accountIds is required.' }, { status: 400, headers: NO_STORE })
     }
     const result = await assignAccountBrandForOwner({
       ownerId: owner.id,

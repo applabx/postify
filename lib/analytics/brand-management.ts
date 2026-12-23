@@ -6,6 +6,7 @@ import {
   openClawKeysForAccount,
   openClawMappingByAccount,
   parseInternalBrands,
+  resolveBrandGroups,
 } from './brands'
 
 type InternalBrands = ReturnType<typeof parseInternalBrands>
@@ -75,17 +76,60 @@ export async function listBrandsForOwner(ownerId: string, ownerEmail: string | n
       .map(([key]) => key),
   )
   const openclawByAccount = openClawMappingByAccount(ownerEmail, accounts, internalBrands)
-  return {
+  const groups = resolveBrandGroups({
+    ownerId,
+    ownerEmail,
     brands: brands.map(brand => ({
-      id: brand.id,
-      key: brand.key,
-      name: brand.name,
-      isActive: brand.isActive,
-      accountCount: brand._count.accounts,
-      openclawBrand: ownerOpenClawKeys.has(brand.key),
+      id: brand.id, key: brand.key, name: brand.name, ownerId, isActive: brand.isActive,
     })),
+    accounts: accounts.map(account => ({
+      id: account.id, userId: ownerId, platform: account.platform, accountType: account.accountType,
+      externalId: account.externalId, name: account.name, handle: account.handle, brandId: account.brandId,
+    })),
+    internalBrands,
+  })
+  const groupById = new Map(groups.map(group => [group.id, group]))
+  const groupByAccount = new Map<string, (typeof groups)[number]>()
+  for (const group of groups) {
+    for (const accountId of group.accountIds) groupByAccount.set(accountId, group)
+  }
+  const persistedBrands = brands.map(brand => ({
+    id: brand.id,
+    key: brand.key,
+    name: brand.name,
+    isActive: brand.isActive,
+    accountCount: brand._count.accounts,
+    openclawBrand: ownerOpenClawKeys.has(brand.key),
+  }))
+  const explicitIds = new Set(persistedBrands.map(brand => brand.id))
+  const additionalBrands = groups
+    .filter(group => !explicitIds.has(group.id))
+    .map(group => ({
+      id: group.id,
+      key: group.key,
+      name: group.name,
+      isActive: true,
+      accountCount: group.accountIds.length,
+      openclawBrand: group.source === 'openclaw' && ownerOpenClawKeys.has(group.key),
+      source: group.source,
+      persisted: false,
+    }))
+  const effectiveBrands = [
+    ...persistedBrands.map(brand => ({
+      ...brand,
+      source: groupById.get(brand.id)?.source ?? (ownerOpenClawKeys.has(brand.key) ? 'openclaw' : 'explicit'),
+      persisted: true,
+    })),
+    ...additionalBrands,
+  ]
+  const defaultGroup = groups.find(group => group.source === 'default') ?? null
+  return {
+    brands: persistedBrands,
+    effectiveBrands,
+    unclassifiedCount: defaultGroup?.accountIds.length ?? 0,
     accounts: accounts.map(account => {
       const openclawKeys = openclawByAccount.get(account.id) ?? []
+      const effectiveGroup = groupByAccount.get(account.id) ?? null
       return {
         id: account.id,
         platform: account.platform,
@@ -94,6 +138,10 @@ export async function listBrandsForOwner(ownerId: string, ownerEmail: string | n
         handle: account.handle,
         externalId: account.externalId,
         brandId: account.brandId,
+        effectiveBrandId: effectiveGroup?.id ?? null,
+        effectiveBrandKey: effectiveGroup?.key ?? null,
+        effectiveBrandName: effectiveGroup?.name ?? null,
+        effectiveBrandSource: effectiveGroup?.source ?? null,
         isActive: account.isActive,
         openclawBrandKeys: openclawKeys,
         assignmentLocked: openclawKeys.length > 0,
@@ -262,15 +310,138 @@ export async function assignAccountBrandForOwner(input: BrandMutationInput & {
     )
   }
 
-  await prisma.socialAccount.update({
-    where: { id: account.id },
-    data: { brandId: targetBrand ? targetBrand.id : null },
-  })
+  const targetBrandId = targetBrand?.id ?? null
+  await prisma.$transaction([
+    prisma.socialAccount.update({
+      where: { id: account.id },
+      data: { brandId: targetBrandId },
+    }),
+    prisma.accountInventory.updateMany({
+      where: { ownerId: input.ownerId, postifyAccountId: account.id },
+      data: { brandId: targetBrandId },
+    }),
+  ])
   await invalidateAnalyticsCache(input.ownerId).catch(() => {})
   return {
     accountId: account.id,
-    brandId: targetBrand?.id ?? null,
+    brandId: targetBrandId,
     brand: targetBrand,
     openclawBrandKeys: lockedKeys,
   }
+}
+
+export interface BulkAssignResult {
+  updatedAccounts: Array<{ accountId: string; brandId: string | null; brandName: string | null }>
+  updatedInventory: Array<{ inventoryId: string; brandId: string | null; brandName: string | null }>
+  skipped: Array<{ id: string; kind: 'account' | 'inventory'; code: string; reason: string }>
+  brand: { id: string; key: string; name: string } | null
+}
+
+/**
+ * Bulk analytics-only brand assignment for connected accounts and/or
+ * inventory records. OpenClaw-mapped accounts remain locked to their
+ * configured brand keys; invalid/foreign ids are skipped without leaking
+ * other owners' records. Cache invalidation happens once after all updates.
+ */
+export async function assignAccountsBrandForOwner(input: BrandMutationInput & {
+  accountIds?: unknown
+  inventoryIds?: unknown
+  brandId: string | null
+}): Promise<BulkAssignResult> {
+  const normalizeIds = (value: unknown): string[] => {
+    if (value === undefined) return []
+    if (!Array.isArray(value)) throw new BrandManagementError('accountIds/inventoryIds must be arrays.', 'invalid_ids', 400)
+    if (value.length > 1000) throw new BrandManagementError('At most 1000 records can be updated per bulk request.', 'bulk_limit_exceeded', 400)
+    return [...new Set(value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).map(item => item.trim()))]
+  }
+  const accountIds = normalizeIds(input.accountIds)
+  const inventoryIds = normalizeIds(input.inventoryIds)
+  if (accountIds.length === 0 && inventoryIds.length === 0) {
+    throw new BrandManagementError('Select at least one account or inventory record to assign.', 'no_targets', 400)
+  }
+  let targetBrand: { id: string; key: string; name: string } | null = null
+  if (input.brandId && !input.brandId.startsWith('default:')) {
+    targetBrand = await prisma.brand.findFirst({
+      where: { id: input.brandId, ownerId: input.ownerId },
+      select: { id: true, key: true, name: true },
+    })
+    if (!targetBrand) throw new BrandManagementError('Brand not found.', 'brand_not_found', 404)
+  }
+  const internalBrands = input.internalBrands ?? parseInternalBrands()
+  const skipped: BulkAssignResult['skipped'] = []
+  const updatedAccounts: BulkAssignResult['updatedAccounts'] = []
+  const updatedInventory: BulkAssignResult['updatedInventory'] = []
+  let changed = false
+  const targetBrandId = targetBrand?.id ?? null
+  const targetName = targetBrand?.name ?? null
+
+  // Resolve unconnected inventory ids first; linked inventory records are
+  // handled through their connected SocialAccount so OpenClaw locks apply.
+  const inventoryToLink: string[] = []
+  if (inventoryIds.length > 0) {
+    const inventoryRows = await prisma.accountInventory.findMany({
+      where: { ownerId: input.ownerId, id: { in: inventoryIds } },
+      select: { id: true, postifyAccountId: true, brandId: true },
+    })
+    const found = new Map(inventoryRows.map(row => [row.id, row]))
+    for (const id of inventoryIds) {
+      const row = found.get(id)
+      if (!row) {
+        skipped.push({ id, kind: 'inventory', code: 'inventory_not_found', reason: 'Inventory record not found.' })
+        continue
+      }
+      if (row.postifyAccountId) {
+        inventoryToLink.push(row.postifyAccountId)
+        continue
+      }
+      if (row.brandId === targetBrandId) {
+        updatedInventory.push({ inventoryId: row.id, brandId: targetBrandId, brandName: targetName })
+        continue
+      }
+      await prisma.accountInventory.update({ where: { id: row.id }, data: { brandId: targetBrandId } })
+      updatedInventory.push({ inventoryId: row.id, brandId: targetBrandId, brandName: targetName })
+      changed = true
+    }
+  }
+
+  const targetAccountIds = [...new Set([...accountIds, ...inventoryToLink])]
+  if (targetAccountIds.length > 0) {
+    const accounts = await prisma.socialAccount.findMany({
+      where: { userId: input.ownerId, id: { in: targetAccountIds } },
+      select: { id: true, externalId: true, brandId: true },
+    })
+    const byId = new Map(accounts.map(account => [account.id, account]))
+    for (const accountId of targetAccountIds) {
+      const account = byId.get(accountId)
+      if (!account) {
+        skipped.push({ id: accountId, kind: 'account', code: 'account_not_found', reason: 'Account not found.' })
+        continue
+      }
+      const lockedKeys = openClawKeysForAccount(input.ownerEmail, account, internalBrands)
+      if (lockedKeys.length > 0 && targetBrand && !lockedKeys.includes(targetBrand.key)) {
+        skipped.push({
+          id: accountId,
+          kind: 'account',
+          code: 'openclaw_mapping_locked',
+          reason: `Account is mapped to OpenClaw brand key(s) ${lockedKeys.join(', ')}; moving it to a different brand is blocked to preserve authorization mappings.`,
+        })
+        continue
+      }
+      if (account.brandId === targetBrandId) {
+        updatedAccounts.push({ accountId, brandId: targetBrandId, brandName: targetName })
+        continue
+      }
+      await prisma.$transaction([
+        prisma.socialAccount.update({ where: { id: accountId }, data: { brandId: targetBrandId } }),
+        prisma.accountInventory.updateMany({
+          where: { ownerId: input.ownerId, postifyAccountId: accountId },
+          data: { brandId: targetBrandId },
+        }),
+      ])
+      updatedAccounts.push({ accountId, brandId: targetBrandId, brandName: targetName })
+      changed = true
+    }
+  }
+  if (changed) await invalidateAnalyticsCache(input.ownerId).catch(() => {})
+  return { updatedAccounts, updatedInventory, skipped, brand: targetBrand }
 }

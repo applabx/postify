@@ -231,10 +231,20 @@ export async function createInventoryRecordForOwner(input: InventoryOwnerInput &
   const profileUrl = normalizeProfileUrl(input.profileUrl)
   const handle = normalizeHandle(input.handle)
   const notes = textOrNull(input.notes, 4000)
+  let resolvedPostifyAccountId = input.postifyAccountId
+  if ((resolvedPostifyAccountId === undefined || resolvedPostifyAccountId === null || resolvedPostifyAccountId === '') && providerAccountId) {
+    // Authoritative provider identity match: link an existing owned connected
+    // SocialAccount rather than creating a parallel, duplicate destination.
+    const matched = await prisma.socialAccount.findFirst({
+      where: { userId: input.ownerId, platform: platform as never, externalId: providerAccountId },
+      select: { id: true },
+    })
+    if (matched) resolvedPostifyAccountId = matched.id
+  }
   const linked = await resolveLinkAccount({
     ownerId: input.ownerId,
     platform,
-    postifyAccountId: input.postifyAccountId,
+    postifyAccountId: resolvedPostifyAccountId,
   })
   const accountType = normalizeAccountType(input.accountType, linked?.accountType)
   const brandIdInput = typeof input.brandId === 'string' && input.brandId.trim() ? input.brandId.trim() : null
@@ -377,4 +387,141 @@ export async function updateInventoryRecordForOwner(input: InventoryOwnerInput &
     }
     throw error
   }
+}
+
+
+export interface BulkRegisterResult {
+  candidates: number
+  registered: number
+  linkedExisting: number
+  skippedAlreadyRegistered: number
+  skippedArchived: number
+  skippedMissing: number
+  errors: Array<{ accountId: string; message: string }>
+}
+
+/**
+ * Registers owned connected SocialAccounts in AccountInventory without
+ * creating duplicate SocialAccount rows. Existing unlinked inventory records
+ * for the same authoritative provider identity are linked instead of
+ * duplicated; archived rows are preserved and reported, never silently
+ * resurrected. Reuses the connected account's persisted explicit Brand when
+ * present; effective OpenClaw mapping remains derived from configuration.
+ */
+export async function bulkRegisterConnectedAccountsForOwner(input: {
+  ownerId: string
+  accountIds?: unknown
+}): Promise<BulkRegisterResult> {
+  if (input.accountIds !== undefined && !Array.isArray(input.accountIds)) {
+    throw new InventoryError('accountIds must be an array.', 'invalid_account_ids', 400)
+  }
+  const requestedIds = Array.isArray(input.accountIds)
+    ? [...new Set(input.accountIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).map(id => id.trim()))]
+    : null
+  if (requestedIds && requestedIds.length > 1000) {
+    throw new InventoryError('At most 1000 accounts can be registered per bulk request.', 'bulk_limit_exceeded', 400)
+  }
+  const accounts = await prisma.socialAccount.findMany({
+    where: {
+      userId: input.ownerId,
+      ...(requestedIds ? { id: { in: requestedIds } } : {}),
+    },
+    select: {
+      id: true, platform: true, accountType: true, externalId: true,
+      name: true, handle: true, brandId: true, isActive: true,
+    },
+    orderBy: [{ platform: 'asc' }, { name: 'asc' }, { id: 'asc' }],
+  })
+  const existing = await prisma.accountInventory.findMany({
+    where: { ownerId: input.ownerId },
+    select: {
+      id: true, platform: true, dedupeKey: true, providerAccountId: true,
+      profileUrl: true, handle: true, postifyAccountId: true, isArchived: true, brandId: true,
+    },
+  })
+  const byPostify = new Map(existing.filter(row => row.postifyAccountId).map(row => [row.postifyAccountId as string, row]))
+  const byProvider = new Map(existing.map(row => [`${String(row.platform).toUpperCase()}:${row.dedupeKey}`, row]))
+  const byProviderId = new Map<string, typeof existing[number]>()
+  for (const row of existing) {
+    if (row.providerAccountId) byProviderId.set(`${String(row.platform).toUpperCase()}:${row.providerAccountId.trim().toLowerCase()}`, row)
+  }
+  const result: BulkRegisterResult = {
+    candidates: accounts.length,
+    registered: 0,
+    linkedExisting: 0,
+    skippedAlreadyRegistered: 0,
+    skippedArchived: 0,
+    skippedMissing: requestedIds ? requestedIds.length : 0,
+    errors: [],
+  }
+  for (const account of accounts) {
+    const platform = String(account.platform).toUpperCase()
+    const accountType = String(account.accountType).toUpperCase()
+    const providerAccountId = account.externalId?.trim() || null
+    const linked = byPostify.get(account.id)
+    if (linked) {
+      if (linked.isArchived) result.skippedArchived++
+      else result.skippedAlreadyRegistered++
+      result.skippedMissing = Math.max(0, result.skippedMissing - 1)
+      continue
+    }
+    const dedupeKey = inventoryDedupeKey({
+      platform, providerAccountId, handle: account.handle, displayName: account.name,
+    })
+    const existingUnlinked = byProvider.get(`${platform}:${dedupeKey}`) ??
+      (providerAccountId ? byProviderId.get(`${platform}:${providerAccountId.toLowerCase()}`) : undefined)
+    if (existingUnlinked) {
+      result.skippedMissing = Math.max(0, result.skippedMissing - 1)
+      if (existingUnlinked.isArchived) {
+        result.skippedArchived++
+        continue
+      }
+      if (existingUnlinked.postifyAccountId && existingUnlinked.postifyAccountId !== account.id) {
+        result.skippedAlreadyRegistered++
+        continue
+      }
+      try {
+        await prisma.accountInventory.update({
+          where: { id: existingUnlinked.id },
+          data: {
+            postifyAccountId: account.id,
+            providerAccountId: existingUnlinked.providerAccountId ?? providerAccountId,
+            brandId: existingUnlinked.brandId ?? account.brandId ?? null,
+          },
+        })
+        result.linkedExisting++
+      } catch {
+        result.errors.push({ accountId: account.id, message: 'Could not link existing inventory record.' })
+      }
+      continue
+    }
+    try {
+      await prisma.accountInventory.create({
+        data: {
+          ownerId: input.ownerId,
+          brandId: account.brandId ?? null,
+          platform: platform as never,
+          accountType: accountType as never,
+          displayName: account.name.slice(0, 160),
+          handle: normalizeHandle(account.handle),
+          profileUrl: null,
+          providerAccountId,
+          postifyAccountId: account.id,
+          dedupeKey,
+          notes: 'Registered from existing connected account.',
+          isArchived: false,
+        },
+      })
+      result.registered++
+      result.skippedMissing = Math.max(0, result.skippedMissing - 1)
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        result.skippedAlreadyRegistered++
+      } else {
+        result.errors.push({ accountId: account.id, message: 'Could not register inventory record.' })
+      }
+      result.skippedMissing = Math.max(0, result.skippedMissing - 1)
+    }
+  }
+  return result
 }

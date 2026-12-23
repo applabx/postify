@@ -148,7 +148,7 @@ export function resolveBrandGroups(input: {
     groups.push({
       id: `default:${ownerId}`,
       key: 'default',
-      name: 'Default brand',
+      name: 'Unclassified',
       source: 'default',
       ownerId,
       accountIds: unassigned.map(account => account.id),

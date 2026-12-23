@@ -4,7 +4,7 @@ import { buildDashboardData, type BuildDashboardInput } from './dashboard'
 import type { AnalyticsDashboardResponse } from './contracts'
 import { todayUtc } from './dates'
 
-const CACHE_PREFIX = 'postify:analytics:dashboard:v1'
+const CACHE_PREFIX = 'postify:analytics:dashboard:v2'
 const VERSION_PREFIX = 'postify:analytics:dashboard:version'
 const LOCK_PREFIX = 'postify:analytics:dashboard:lock'
 
@@ -37,6 +37,9 @@ function normalizeCacheInput(input: BuildDashboardInput): Record<string, unknown
     freshnessPageSize: filters.freshnessPageSize ?? '',
     contentPage: filters.contentPage ?? '',
     contentPageSize: filters.contentPageSize ?? '',
+    includeAccounts: filters.includeAccounts ?? '',
+    accountsPage: filters.accountsPage ?? '',
+    accountsPageSize: filters.accountsPageSize ?? '',
     allowedAccountIds: input.allowedAccountIds ? [...input.allowedAccountIds].sort() : null,
     restrictOptionsToScope: input.restrictOptionsToScope === true,
   }
@@ -46,6 +49,10 @@ function cacheTtlSeconds(env: Record<string, string | undefined> = process.env):
   const parsed = Number(env.ANALYTICS_CACHE_TTL_SECONDS)
   if (Number.isFinite(parsed) && parsed >= 5 && parsed <= 3600) return Math.floor(parsed)
   return 60
+}
+
+export async function readAnalyticsCacheVersion(ownerId: string): Promise<string> {
+  return readVersion(ownerId)
 }
 
 async function readVersion(ownerId: string): Promise<string> {

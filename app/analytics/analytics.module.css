@@ -850,3 +850,128 @@
   .inventoryFormGrid { grid-template-columns: 1fr; }
   .failedRow { align-items: flex-start; flex-direction: column; }
 }
+
+/* ANALYTICS-05 — compact executive workspace, brand mapping, content analytics */
+.page { max-width: 1440px; }
+.header { margin-bottom: 10px; }
+.toolbar { padding: 10px 12px; margin-bottom: 10px; gap: 8px; }
+.card { padding: 12px 13px; margin-bottom: 10px; }
+.kpiGrid { gap: 8px; margin-bottom: 10px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+.kpiCard { padding: 10px 11px; }
+.kpiValue { font-size: 22px; }
+.sectionGrid { gap: 10px; margin-bottom: 10px; }
+
+.workspaceTabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 4px;
+  background: #f4f4f8;
+  border-radius: 10px;
+  margin-bottom: 10px;
+  width: fit-content;
+  max-width: 100%;
+}
+.workspaceTab {
+  border: 0;
+  background: transparent;
+  padding: 7px 12px;
+  border-radius: 7px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text2);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.workspaceTab:hover { color: var(--accent); }
+.workspaceTabActive { background: #fff; color: var(--accent); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+
+.cardHeadActions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.twoColGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 10px; margin-bottom: 10px; }
+.twoColGrid .card { margin-bottom: 0; }
+
+.coverageStrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-bottom: 10px;
+}
+.coverageStripItems { display: flex; flex-wrap: wrap; gap: 5px; }
+.coverageStripActions { display: flex; gap: 6px; flex-wrap: wrap; }
+.coverageStripActions .button { min-height: 30px; padding: 5px 9px; font-size: 11px; }
+
+.diagnosticsGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; }
+.diagnosticCard { padding: 9px 10px; border-radius: 9px; border: 1px solid var(--border); background: #fcfcfe; min-width: 0; }
+.diagnosticHead { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
+.diagnosticNumbers { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 11.5px; color: var(--text2); }
+.diagnosticMeta { margin-top: 4px; font-size: 10.5px; color: var(--text3); }
+.diagnosticList { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; }
+
+.brandHero { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.brandHeroTitle { margin: 2px 0 2px; font-size: 20px; font-weight: 650; color: var(--text); }
+.brandCardsGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 9px; }
+.brandCard { border: 1px solid var(--border); border-radius: 10px; padding: 11px; background: #fcfcfe; min-width: 0; }
+.brandCardHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.brandCardMetrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 7px; margin-top: 9px; }
+.brandCardMetrics > div { background: #f8f8fb; border-radius: 8px; padding: 7px 8px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.brandCardMetrics strong { font-size: 16px; font-variant-numeric: tabular-nums; color: var(--text); }
+.unclassifiedCard { border-style: dashed; background: #fcfcfd; }
+.brandSummaryGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 7px; }
+
+.brandMappingNote { padding: 8px 10px; border-radius: 8px; background: rgba(124, 110, 255, 0.06); border: 1px solid rgba(124, 110, 255, 0.16); color: var(--text2); font-size: 11.5px; line-height: 1.45; margin-bottom: 9px; }
+.mappingSectionHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.mappingSectionHead > div:first-child { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; }
+.bulkBar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; margin-bottom: 8px; border-radius: 8px; background: rgba(124, 110, 255, 0.07); border: 1px solid rgba(124, 110, 255, 0.18); font-size: 12px; }
+
+.contentToolbar { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.contentActions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.contentSummaryGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-top: 10px; }
+.contentCaveat { padding: 8px 10px; border-radius: 8px; background: rgba(196, 125, 0, 0.07); border: 1px solid rgba(196, 125, 0, 0.18); color: #775000; font-size: 11.5px; line-height: 1.45; margin-top: 8px; }
+.contentTabsRow { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.contentAnalysisGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; }
+.contentAnalysisGrid .card { margin-bottom: 0; }
+.contentAnalysisWide { grid-column: 1 / -1; }
+.contentStatRow { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
+.frequencyBars { display: flex; align-items: flex-end; gap: 3px; height: 84px; padding-top: 6px; }
+.frequencyBarCol { flex: 1; height: 100%; display: flex; align-items: flex-end; min-width: 2px; }
+.frequencyBar { width: 100%; background: var(--accent); border-radius: 2px 2px 0 0; opacity: 0.82; }
+.distributionList { display: flex; flex-direction: column; gap: 6px; }
+.distributionRow { display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
+.distributionLabel { min-width: 48px; color: var(--text2); font-variant-numeric: tabular-nums; }
+.rowActionLink { border: 0; background: transparent; padding: 0; margin-left: 6px; color: var(--accent); font-family: inherit; font-size: 10.5px; font-weight: 600; cursor: pointer; }
+
+.detailOverlay { position: fixed; inset: 0; z-index: 80; background: rgba(18, 18, 32, 0.46); display: flex; justify-content: center; align-items: flex-start; padding: 24px 14px; overflow-y: auto; }
+.detailPanel { width: min(920px, 100%); max-height: calc(100vh - 48px); overflow-y: auto; background: #fff; border-radius: 12px; padding: 14px; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.25); }
+.detailHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.detailBody { display: flex; flex-direction: column; gap: 10px; }
+.detailMetaGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.detailMetaGrid > div { display: flex; flex-direction: column; gap: 2px; font-size: 12px; min-width: 0; }
+.detailCaption { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; color: var(--text); background: #f8f8fb; border-radius: 8px; padding: 10px; max-height: 240px; overflow-y: auto; }
+.detailNotes { margin: 0; padding-left: 18px; font-size: 11px; color: var(--text3); line-height: 1.5; }
+
+@media (max-width: 900px) {
+  .twoColGrid { grid-template-columns: 1fr; }
+}
+@media (max-width: 700px) {
+  .workspaceTabs { width: 100%; overflow-x: auto; flex-wrap: nowrap; }
+  .workspaceTab { flex: 0 0 auto; }
+  .coverageStrip { align-items: flex-start; flex-direction: column; }
+  .brandCardMetrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .contentSummaryGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .diagnosticNumbers { gap: 6px; }
+  .cardHeadActions { justify-content: flex-start; }
+  .detailOverlay { padding: 10px 8px; }
+}
+@media (max-width: 520px) {
+  .contentAnalysisGrid { grid-template-columns: 1fr; }
+  .brandCardsGrid { grid-template-columns: 1fr; }
+  .brandHero { flex-direction: column; }
+}

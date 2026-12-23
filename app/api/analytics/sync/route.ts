@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { isReviewer } from '@/lib/authz'
 import { rateLimitAsync } from '@/lib/rate-limit'
 import { safeError } from '@/lib/safe-error'
+import { sanitizeAnalyticsError } from '@/lib/analytics/store'
 import { parseInternalBrands, resolveBrandGroups } from '@/lib/analytics/brands'
 import { isValidIsoDate } from '@/lib/analytics/dates'
 import { enqueueAccountSync, getAnalyticsQueue } from '@/lib/analytics/queue'
@@ -73,8 +74,35 @@ export async function GET() {
       }),
     ])
     let queue: { waiting: number; active: number; completed: number; failed: number; delayed: number; paused: number } | null = null
+    let queueDiagnostics: {
+      rawFailedJobs: number
+      inspectedFailedJobs: number
+      resolvedHistoricalFailures: number
+      activeUnresolvedFailures: number
+      oldestFailedAt: string | null
+      newestFailedAt: string | null
+      failures: Array<{
+        jobId: string | null
+        accountId: string | null
+        accountName: string | null
+        failedAt: string | null
+        errorSummary: string | null
+        resolvedByLaterSuccess: boolean
+        resolvedAt: string | null
+      }>
+      schedule: {
+        repeatable: Array<{ name: string | null; key: string | null; pattern: string | null; next: string | null; tz: string | null }>
+        delayed: Array<{ name: string | null; processAt: string | null; accountId: string | null }>
+      }
+    } | null = null
     try {
-      const counts = await getAnalyticsQueue().getJobCounts() as unknown as Record<string, number>
+      const analyticsQueue = getAnalyticsQueue()
+      const counts = await analyticsQueue.getJobCounts() as unknown as Record<string, number>
+      const [failedJobs, repeatableJobs, delayedJobs] = await Promise.all([
+        analyticsQueue.getFailed(0, 199).catch(() => [] as Awaited<ReturnType<typeof analyticsQueue.getFailed>>),
+        analyticsQueue.getRepeatableJobs().catch(() => [] as Awaited<ReturnType<typeof analyticsQueue.getRepeatableJobs>>),
+        analyticsQueue.getDelayed(0, 24).catch(() => [] as Awaited<ReturnType<typeof analyticsQueue.getDelayed>>),
+      ])
       queue = {
         waiting: Number(counts.waiting ?? 0),
         active: Number(counts.active ?? 0),
@@ -83,8 +111,60 @@ export async function GET() {
         delayed: Number(counts.delayed ?? 0),
         paused: Number(counts.paused ?? 0),
       }
+      const stateByAcct = new Map(states.map(state => [state.socialAccountId, state]))
+      const acctById = new Map(accounts.map(account => [account.id, account]))
+      const failureRows = failedJobs.map(job => {
+        const data = (job.data ?? {}) as { accountId?: unknown }
+        const accountId = typeof data.accountId === 'string' ? data.accountId : null
+        const state = accountId ? stateByAcct.get(accountId) : undefined
+        const failedAtMs = typeof job.finishedOn === 'number' ? job.finishedOn : null
+        const lastSuccessMs = state?.lastSuccessAt ? state.lastSuccessAt.getTime() : null
+        const resolvedByLaterSuccess = Boolean(failedAtMs !== null && lastSuccessMs !== null && lastSuccessMs >= failedAtMs)
+        return {
+          jobId: job.id === undefined ? null : String(job.id),
+          accountId,
+          accountName: accountId ? (acctById.get(accountId)?.name ?? null) : null,
+          failedAt: failedAtMs !== null ? new Date(failedAtMs).toISOString() : null,
+          errorSummary: job.failedReason ? sanitizeAnalyticsError(job.failedReason, 180) : null,
+          resolvedByLaterSuccess,
+          resolvedAt: resolvedByLaterSuccess && lastSuccessMs !== null ? new Date(lastSuccessMs).toISOString() : null,
+        }
+      })
+      const failedTimes = failureRows.map(row => row.failedAt).filter((value): value is string => Boolean(value)).sort()
+      queueDiagnostics = {
+        rawFailedJobs: Number(counts.failed ?? 0),
+        inspectedFailedJobs: failureRows.length,
+        resolvedHistoricalFailures: failureRows.filter(row => row.resolvedByLaterSuccess).length,
+        activeUnresolvedFailures: failureRows.filter(row => !row.resolvedByLaterSuccess).length,
+        oldestFailedAt: failedTimes[0] ?? null,
+        newestFailedAt: failedTimes[failedTimes.length - 1] ?? null,
+        failures: failureRows.slice(0, 12),
+        schedule: {
+          repeatable: repeatableJobs.map(job => {
+            const raw = job as unknown as { name?: string | null; key?: string | null; pattern?: string | null; every?: string | number | null; next?: number | string | null; tz?: string | null }
+            return {
+              name: raw.name ?? null,
+              key: raw.key ?? null,
+              pattern: raw.pattern ?? (raw.every !== undefined && raw.every !== null ? String(raw.every) : null),
+              next: raw.next ? new Date(raw.next).toISOString() : null,
+              tz: raw.tz ?? null,
+            }
+          }),
+          delayed: delayedJobs.map(job => {
+            const data = (job.data ?? {}) as { accountId?: unknown }
+            return {
+              name: job.name ?? null,
+              processAt: typeof job.timestamp === 'number' && typeof job.opts?.delay === 'number'
+                ? new Date(job.timestamp + job.opts.delay).toISOString()
+                : null,
+              accountId: typeof data.accountId === 'string' ? data.accountId : null,
+            }
+          }),
+        },
+      }
     } catch {
       queue = null
+      queueDiagnostics = null
     }
     const stateByAccount = new Map(states.map(state => [state.socialAccountId, state]))
     const latestRunByAccount = new Map<string, typeof runs[number]>()
@@ -116,6 +196,7 @@ export async function GET() {
     return NextResponse.json({
       generatedAt: new Date().toISOString(),
       queue,
+      queueDiagnostics,
       states: states.map(state => ({
         ...state,
         lastAttemptAt: state.lastAttemptAt?.toISOString() ?? null,
