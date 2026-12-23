@@ -707,6 +707,7 @@ export function SyncBackfillPanel({
           <span className={styles.chip}>Delayed: {syncStatus.queue?.delayed ?? '—'}</span>
           <span className={styles.chip}>Backfill in progress: {summary?.inProgress ?? 0}</span>
           <span className={styles.chip}>Completed: {summary?.completed ?? 0}</span>
+          <span className={styles.chip}>Completed with warnings: {summary?.partial ?? 0}</span>
           <span className={`${styles.chip} ${(summary?.failed ?? 0) > 0 ? styles.chipBad : ''}`}>Failed: {summary?.failed ?? 0}</span>
           <span className={styles.chip}>Never started: {summary?.neverStarted ?? 0}</span>
           {syncStatus.failedAccounts.length > 0 && (

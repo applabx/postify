@@ -1,6 +1,7 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import type Bull from 'bull'
+import { Prisma } from '@prisma/client'
 import { encryptSecret } from '../lib/secrets'
 
 const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL
@@ -159,6 +160,41 @@ test('backfill progress, resumable cursor chunks, cancellation and safe restart 
     assert.match(item.retentionNote, /12 months/i)
     assert.equal(item.backfillStatus, 'QUEUED')
     assert.equal(item.canCancel, true)
+    assert.equal(progress.summary.inProgress, 1)
+    assert.equal(progress.summary.partial, 0)
+
+    // A terminal PARTIAL backfill (provider warnings, no cursor) is complete,
+    // not in progress or cancellable, and resume skips it instead of re-running.
+    await prisma.analyticsSyncState.update({
+      where: { socialAccountId: account.id },
+      data: { cursor: Prisma.DbNull, backfillStatus: 'PARTIAL', backfillCompletedAt: new Date('2026-12-22T12:11:30Z') },
+    })
+    const terminalProgress = await getBackfillProgress({ id: owner.id, email: owner.email }, { accountId: account.id }, new Date('2026-12-22T12:11:45Z'))
+    assert.equal(terminalProgress.summary.inProgress, 0)
+    assert.equal(terminalProgress.summary.partial, 1)
+    assert.equal(terminalProgress.items[0].canCancel, false)
+    assert.equal(terminalProgress.items[0].canResume, false)
+    const jobsBeforeResume = jobs.length
+    const resumeTerminal = await runBackfillAction({
+      owner: { id: owner.id, email: owner.email }, action: 'resume', accountId: account.id,
+      env, now: new Date('2026-12-22T12:11:50Z'), queue: fakeQueue,
+    })
+    assert.equal(resumeTerminal.queued.length, 0)
+    assert.equal(resumeTerminal.skipped[0].code, 'backfill_completed_with_warnings')
+    assert.equal(jobs.length, jobsBeforeResume, 'resume of terminal partial does not queue a job')
+
+    // A completed backfill is also skipped by resume (only incomplete accounts resume).
+    await prisma.analyticsSyncState.update({
+      where: { socialAccountId: account.id },
+      data: { cursor: Prisma.DbNull, backfillStatus: 'COMPLETED', backfillCompletedAt: new Date('2026-12-22T12:11:55Z') },
+    })
+    const resumeCompleted = await runBackfillAction({
+      owner: { id: owner.id, email: owner.email }, action: 'resume', accountId: account.id,
+      env, now: new Date('2026-12-22T12:11:58Z'), queue: fakeQueue,
+    })
+    assert.equal(resumeCompleted.queued.length, 0)
+    assert.equal(resumeCompleted.skipped[0].code, 'backfill_not_incomplete')
+    assert.equal(jobs.length, jobsBeforeResume, 'resume of completed backfill does not queue a job')
 
     // Blocked providers are skipped by start without queueing or network calls.
     const blockedAccount = await prisma.socialAccount.create({

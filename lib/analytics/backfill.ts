@@ -154,8 +154,12 @@ export async function getBackfillProgress(
     const metric = metricByAccount.get(account.id)
     const backfillStatus = state?.backfillStatus ?? 'IDLE'
     const eligible = evaluation.available && account.isActive
-    const canCancel = ['QUEUED', 'RUNNING', 'PARTIAL', 'CANCELLING'].includes(backfillStatus) && !state?.backfillCancelRequestedAt
     const cursorPresent = state?.cursor !== null && state?.cursor !== undefined
+    // A PARTIAL state with no cursor and a completed timestamp means the
+    // backfill finished but provider warnings remain (for example legacy UGC
+    // posts without share statistics). It is terminal, not active/resumable.
+    const terminalPartial = backfillStatus === 'PARTIAL' && !cursorPresent && Boolean(state?.backfillCompletedAt)
+    const canCancel = !terminalPartial && ['QUEUED', 'RUNNING', 'PARTIAL', 'CANCELLING'].includes(backfillStatus) && !state?.backfillCancelRequestedAt
     return {
       accountId: account.id,
       accountName: account.name,
@@ -199,11 +203,15 @@ export async function getBackfillProgress(
     ? Math.min(100, Math.floor(params.pageSize as number))
     : 25
   const start = (page - 1) * pageSize
+  const isActiveBackfill = (item: AnalyticsBackfillAccountProgress) =>
+    ['QUEUED', 'RUNNING', 'CANCELLING'].includes(item.backfillStatus) ||
+    (item.backfillStatus === 'PARTIAL' && (item.cursorPresent || !item.backfillCompletedAt))
   const summary = {
     accounts: items.length,
     eligible: items.filter(item => item.eligible).length,
-    inProgress: items.filter(item => ['QUEUED', 'RUNNING', 'PARTIAL', 'CANCELLING'].includes(item.backfillStatus)).length,
+    inProgress: items.filter(isActiveBackfill).length,
     completed: items.filter(item => item.backfillStatus === 'COMPLETED').length,
+    partial: items.filter(item => item.backfillStatus === 'PARTIAL' && !isActiveBackfill(item)).length,
     failed: items.filter(item => item.backfillStatus === 'FAILED').length,
     cancelled: items.filter(item => item.backfillStatus === 'CANCELLED').length,
     neverStarted: items.filter(item => item.backfillStatus === 'IDLE').length,
@@ -300,6 +308,27 @@ export async function runBackfillAction(input: BackfillActionInput): Promise<{
       continue
     }
     const state = await prisma.analyticsSyncState.findUnique({ where: { socialAccountId: account.id } })
+    if (input.action === 'resume') {
+      const status = state?.backfillStatus ?? 'IDLE'
+      if (['IDLE', 'COMPLETED', 'QUEUED', 'RUNNING', 'CANCELLING'].includes(status)) {
+        skipped.push({
+          accountId: account.id,
+          accountName: account.name,
+          code: 'backfill_not_incomplete',
+          reason: 'Historical backfill is not incomplete or resumable.',
+        })
+        continue
+      }
+      if (status === 'PARTIAL' && !state?.cursor && state?.backfillCompletedAt) {
+        skipped.push({
+          accountId: account.id,
+          accountName: account.name,
+          code: 'backfill_completed_with_warnings',
+          reason: 'Historical backfill finished with provider warnings; no resumable cursor remains.',
+        })
+        continue
+      }
+    }
     const savedStart = state?.backfillWindowStart ? isoDate(state.backfillWindowStart) : null
     const savedEnd = state?.backfillWindowEnd ? isoDate(state.backfillWindowEnd) : null
     const useSavedWindow = input.action === 'resume' && !from && !to && savedStart && savedEnd

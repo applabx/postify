@@ -376,6 +376,7 @@ export interface AnalyticsBackfillProgressResponse {
     eligible: number
     inProgress: number
     completed: number
+    partial: number
     failed: number
     cancelled: number
     neverStarted: number
