@@ -418,14 +418,12 @@ export async function loadPortfolioForOwner(
   // Brand counts should reflect registered/effective brands, including brands
   // that only exist as groups (OpenClaw) and excluding the virtual default.
   summary.brandsTotal = brandGroups.filter(group => group.source !== 'default').length
-  const brandOptions = brandGroups
-    .filter(group => group.source !== 'default')
-    .map(group => ({
-      id: group.id,
-      key: group.key,
-      name: group.name,
-      accountCount: entries.filter(entry => !entry.isArchived && entry.brandId === group.id).length,
-    }))
+  const brandOptions = brandGroups.map(group => ({
+    id: group.id,
+    key: group.key,
+    name: group.name,
+    accountCount: entries.filter(entry => !entry.isArchived && entry.brandId === group.id).length,
+  }))
   const platformSet = new Set(entries.filter(entry => !entry.isArchived).map(entry => entry.platform))
   return {
     generatedAt: now.toISOString(),
