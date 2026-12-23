@@ -173,9 +173,10 @@ export async function fetchLinkedInOrganizationHistory(
     let lastError: unknown
     for (; variantIndex < variants.length; variantIndex++) {
       try {
-        res = await http.get('https://api.linkedin.com/rest/posts', {
+        const entries = Object.entries(variants[variantIndex](start)).map(([k, v]) => [k, String(v)] as [string, string])
+        const query = new URLSearchParams(entries).toString()
+        res = await http.get(`https://api.linkedin.com/rest/posts?${query}`, {
           headers,
-          params: variants[variantIndex](start),
           timeout: 20_000,
           maxRedirects: 0,
         })

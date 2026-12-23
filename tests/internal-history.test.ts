@@ -130,11 +130,12 @@ test('LinkedIn provider history paginates with start/count and normalizes fields
   const starts: string[] = []
   http.defaults.adapter = (async (config: any) => {
     assert.equal(config.method, 'get')
-    assert.equal(config.url, 'https://api.linkedin.com/rest/posts')
-    assert.equal(config.params.q, 'author')
-    assert.equal(config.params.author, 'urn:li:organization:13250249')
-    starts.push(String(config.params.start))
-    if (String(config.params.start) === '0') {
+    assert.ok(String(config.url).startsWith('https://api.linkedin.com/rest/posts?'))
+    const query = new URL(String(config.url)).searchParams
+    assert.equal(query.get('q'), 'author')
+    assert.equal(query.get('author'), 'urn:li:organization:13250249')
+    starts.push(String(query.get('start')))
+    if (String(query.get('start')) === '0') {
       return {
         data: {
           elements: [{
