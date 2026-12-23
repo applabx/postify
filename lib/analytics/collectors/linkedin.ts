@@ -31,14 +31,27 @@ function linkedinOrigin(env: Record<string, string | undefined>): string {
   return (env.ANALYTICS_LINKEDIN_ORIGIN || 'https://api.linkedin.com').replace(/\/+$/, '')
 }
 
-function timeRangeParams(startDate: string, endDate: string): URLSearchParams {
-  const start = dateAtUtcMidnight(startDate).getTime()
-  const end = dateAtUtcMidnight(endDate).getTime() + DAY_MS
-  return new URLSearchParams({
+function timeRangeBounds(startDate: string, endDate: string): { start: number; end: number } {
+  return {
+    start: dateAtUtcMidnight(startDate).getTime(),
+    end: dateAtUtcMidnight(endDate).getTime() + DAY_MS,
+  }
+}
+
+function timeRangeTuple(startDate: string, endDate: string): string {
+  const { start, end } = timeRangeBounds(startDate, endDate)
+  // Rest.li 2.0 tuple syntax (the dotted timeIntervals.* form is Rest.li 1.0
+  // and is rejected with HTTP 400 param validation by current versioned APIs).
+  return `(timeRange:(start:${start},end:${end}),timeGranularityType:DAY)`
+}
+
+function timeRangeDotted(startDate: string, endDate: string): Record<string, string> {
+  const { start, end } = timeRangeBounds(startDate, endDate)
+  return {
     'timeIntervals.timeGranularityType': 'DAY',
     'timeIntervals.timeRange.start': String(start),
     'timeIntervals.timeRange.end': String(end),
-  })
+  }
 }
 
 function pushMetric(
@@ -243,6 +256,7 @@ async function fetchLinkedInPage(context: CollectorContext): Promise<CollectorCo
     Authorization: `Bearer ${token}`,
     'Linkedin-Version': linkedInApiVersion(env.LINKEDIN_API_VERSION),
     'X-Restli-Protocol-Version': '2.0.0',
+    'Content-Type': 'application/json',
   }
   const now = context.now ?? new Date()
   const snapshotDate = todayUtc(now)
@@ -253,7 +267,7 @@ async function fetchLinkedInPage(context: CollectorContext): Promise<CollectorCo
   const warnings: Array<{ code: string; message: string }> = []
   let httpRequests = 0
 
-  async function getElement(url: string, warningCode: string): Promise<unknown | null> {
+  async function getElement(url: string, warningCode: string, allow400 = false): Promise<unknown | null> {
     httpRequests++
     try {
       const res = await analyticsFetchJson<unknown>(url, {
@@ -265,19 +279,68 @@ async function fetchLinkedInPage(context: CollectorContext): Promise<CollectorCo
       return res.data
     } catch (error) {
       const status = (error as { status?: number }).status
-      // A missing reporting permission on one endpoint should still allow other
-      // permitted endpoints to sync, but 401/429/5xx must propagate.
+      // A missing reporting permission or rejected optional endpoint should
+      // still allow other permitted endpoints to sync, but 401/429/5xx must propagate.
       if (status === 403) {
         warnings.push({ code: warningCode, message: 'LinkedIn denied access to one reporting endpoint (HTTP 403).' })
+        return null
+      }
+      if (status === 400 && allow400) {
+        warnings.push({ code: `${warningCode}_400`, message: 'LinkedIn rejected one reporting endpoint query (HTTP 400 param validation); endpoint skipped.' })
         return null
       }
       throw error
     }
   }
 
+  async function getTimeBoundCollection(
+    path: string,
+    identityParams: Record<string, string>,
+    warningCode: string,
+  ): Promise<LinkedInCollection | null> {
+    const startDate = context.window.startDate
+    const endDate = context.window.endDate
+    async function attempt(params: URLSearchParams): Promise<{ data: unknown | null; badRequest: boolean }> {
+      httpRequests++
+      try {
+        const res = await analyticsFetchJson<unknown>(`${origin}${path}?${params.toString()}`, {
+          provider: 'LinkedIn',
+          headers,
+          fetchImpl: context.fetchImpl,
+          timeoutMs: 20_000,
+        })
+        return { data: res.data, badRequest: false }
+      } catch (error) {
+        const status = (error as { status?: number }).status
+        if (status === 403) {
+          warnings.push({ code: warningCode, message: 'LinkedIn denied access to one reporting endpoint (HTTP 403).' })
+          return { data: null, badRequest: false }
+        }
+        if (status === 400) return { data: null, badRequest: true }
+        throw error
+      }
+    }
+    const tupleParams = new URLSearchParams({ ...identityParams, timeIntervals: timeRangeTuple(startDate, endDate) })
+    let result = await attempt(tupleParams)
+    if (result.badRequest) {
+      // Compatibility fallback for older query-param validation modes.
+      const dottedParams = new URLSearchParams({ ...identityParams, ...timeRangeDotted(startDate, endDate) })
+      result = await attempt(dottedParams)
+    }
+    if (result.badRequest) {
+      warnings.push({
+        code: `${warningCode}_400`,
+        message: 'LinkedIn rejected the time-bound statistics query (HTTP 400 param validation); endpoint skipped.',
+      })
+      return null
+    }
+    return (result.data as LinkedInCollection | null) ?? null
+  }
+
   const network = await getElement(
     `${origin}/v2/networkSizes/${encodeURIComponent(urn)}?edgeType=CompanyFollowedByMember`,
     'network_size_forbidden',
+    true,
   )
   const networkSize = network && typeof network === 'object' ? (network as { firstDegreeSize?: unknown }).firstDegreeSize : undefined
   const followerMetric = mapProviderMetric('LINKEDIN_PAGE', 'networkSizes.firstDegreeSize', networkSize)
@@ -285,42 +348,29 @@ async function fetchLinkedInPage(context: CollectorContext): Promise<CollectorCo
     accountSnapshots.push({ ...followerMetric, snapshotDate, capturedAt: now.toISOString() })
   }
 
-  const range = timeRangeParams(context.window.startDate, context.window.endDate)
-  const followerQuery = new URLSearchParams({
-    q: 'organizationalEntity',
-    organizationalEntity: urn,
-  })
-  for (const [key, value] of range) followerQuery.set(key, value)
-  const followerData = await getElement(
-    `${origin}/rest/organizationalEntityFollowerStatistics?${followerQuery.toString()}`,
+  const followerData = await getTimeBoundCollection(
+    '/rest/organizationalEntityFollowerStatistics',
+    { q: 'organizationalEntity', organizationalEntity: urn },
     'follower_statistics_forbidden',
-  ) as LinkedInCollection | null
+  )
   for (const element of followerData?.elements ?? []) {
     if (element && typeof element === 'object') mapFollowerStatistics(element as Record<string, unknown>, dailyMetrics)
   }
 
-  const shareQuery = new URLSearchParams({
-    q: 'organizationalEntity',
-    organizationalEntity: urn,
-  })
-  for (const [key, value] of range) shareQuery.set(key, value)
-  const shareData = await getElement(
-    `${origin}/rest/organizationalEntityShareStatistics?${shareQuery.toString()}`,
+  const shareData = await getTimeBoundCollection(
+    '/rest/organizationalEntityShareStatistics',
+    { q: 'organizationalEntity', organizationalEntity: urn },
     'share_statistics_forbidden',
-  ) as LinkedInCollection | null
+  )
   for (const element of shareData?.elements ?? []) {
     if (element && typeof element === 'object') mapShareStatistics(element as Record<string, unknown>, dailyMetrics)
   }
 
-  const pageQuery = new URLSearchParams({
-    q: 'organization',
-    organization: urn,
-  })
-  for (const [key, value] of range) pageQuery.set(key, value)
-  const pageData = await getElement(
-    `${origin}/rest/organizationPageStatistics?${pageQuery.toString()}`,
+  const pageData = await getTimeBoundCollection(
+    '/rest/organizationPageStatistics',
+    { q: 'organization', organization: urn },
     'page_statistics_forbidden',
-  ) as LinkedInCollection | null
+  )
   for (const element of pageData?.elements ?? []) {
     if (element && typeof element === 'object') mapPageStatistics(element as Record<string, unknown>, dailyMetrics)
   }
@@ -380,6 +430,8 @@ async function fetchLinkedInPage(context: CollectorContext): Promise<CollectorCo
         ?? (error as { response?: { status?: number } }).response?.status
       if (status === 403) {
         warnings.push({ code: 'posts_history_forbidden', message: 'LinkedIn denied access to the organization posts finder (HTTP 403).' })
+      } else if (status === 400 || status === 404 || status === 422) {
+        warnings.push({ code: 'posts_history_unavailable', message: `LinkedIn organization posts finder was unavailable (HTTP ${status}); history skipped.` })
       } else {
         throw error
       }
@@ -436,6 +488,7 @@ async function fetchLinkedInPage(context: CollectorContext): Promise<CollectorCo
     const data = await getElement(
       `${origin}/rest/organizationalEntityShareStatistics?${query.toString()}`,
       'post_statistics_forbidden',
+      true,
     ) as LinkedInCollection | null
     const elements = Array.isArray(data?.elements) ? data!.elements! : []
     for (const element of elements) {
@@ -541,6 +594,7 @@ export const linkedInPersonalCollector: AnalyticsCollector = {
       Authorization: `Bearer ${token}`,
       'Linkedin-Version': linkedInApiVersion(env.LINKEDIN_API_VERSION),
       'X-Restli-Protocol-Version': '2.0.0',
+      'Content-Type': 'application/json',
       Accept: 'application/json',
     }
     const now = context.now ?? new Date()
