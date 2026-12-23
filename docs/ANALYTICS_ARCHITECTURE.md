@@ -37,9 +37,12 @@ This section supersedes ANALYTICS-01/02 status notes for the increments below. W
 - **Authenticated production acceptance + live provider canaries were NOT run**: no authorized production owner session/browser storage state or provider credentials are available in this environment; `/analytics` and app APIs redirect unauthenticated requests to `/login`, internal API fails closed. Actual production brands/accounts/inventory, provider permissions, stored values vs authoritative responses, timestamps/idempotency/historical data therefore remain **unverified live**. No production sync/backfill was triggered and no social content was published. All new collectors/canaries remain fixture-tested only.
 - Exact owner blocker/minimum action: sign in to production as the owner in a browser session supplied to the agent (or export a temporary Playwright storage state/session cookie through a secure channel) so the agent can run authenticated acceptance and read-only live canaries; no provider secrets are requested in chat. Provider accounts with missing scopes/approvals are listed per-provider in the in-app activation center.
 
-## Deployment
+## Deployment (verified 2026-12-23T09:50Z)
 
-- Pending release through the standard `phase-analytics/analytics-03` branch -> auto-merge/Release/Coolify pipeline after final regression/build; production commit/fingerprint/migration verification recorded in HANDOFF and final report.
+- Released through PR #112 (`phase-analytics/analytics-03` → master), auto-merged commit **`56ebdebc8d0bf736fd6c4793e10e2790b5ec3165`** containing analytics commit `92c39ca` on master `3dd19d9`; CI `build`/`build-scan` passed on the pushed SHA, Auto Merge completed success, Release workflow dispatched for merge SHA.
+- Production `/api/health` verified at 09:50:51Z: status ok, commit `56ebdebc8d0bf736fd6c4793e10e2790b5ec3165`, build fingerprint `22a59a8386aa1d807459c7e2a02cdfcdcb5b8a4046f0daaf107a2a5cb15f5673` (288 files), uptime reset to new container, latest migration **`20261223120000_analytics_inventory_backfill`**, db/redis/queue/worker healthy, Cloudinary configured (`cloudinaryConfigured: true`), publish queue 0 waiting/active/failed with existing delayed schedules preserved (2).
+- Production guards verified: `/login` 200; `/analytics`, `/api/analytics`, `/api/analytics/portfolio`, `/api/account-inventory`, `/api/analytics/backfill`, `/api/analytics/provider-actions`, `/api/analytics/sync`, `/api/brands` redirect 307 to `/login?callbackUrl=...`; `/api/internal/analytics/overview?brandId=x` returns 401 JSON with `Cache-Control: no-store`.
+- Authenticated production acceptance/live canaries remain blocked on owner session (see above); no production fixture seeding was performed, and fixture data cannot be confirmed/denied without an authenticated session.
 
 
 # POSTIFY-ANALYTICS-02 — Operationalization, performance, LinkedIn posts, Pinterest, brand management (2026-12-23)
