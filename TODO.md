@@ -1,5 +1,15 @@
 # TODO.md
 
+## OC-SOCIAL-06 Telegram prospective channel publication tracking (2026-12-23)
+
+- [x] Official Bot API webhook intake for `channel_post` / `edited_channel_post` at `/api/oauth/telegram/webhook`, authenticated by `X-Telegram-Bot-Api-Secret-Token` (hash only stored); persistent per-bot/channel/update schemas via additive migration `20261223190000_telegram_prospective_history`; duplicate-safe update receipts, checkpoints, post edits, service/malformed/unmatched handling.
+- [x] Unified publication history reuse: `/api/internal/history` `platform: telegram` unions webhook-captured posts with Postify's own successful Telegram publications; canonical URL extraction (visible + text_link entity links), pagination offsets, exact/caption/14-day semantic dedup preserved through OpenClaw Stage A + fresh Stage B; no posting limits/costs/agents/infra.
+- [x] Reliability/coverage detection: webhook URL/allowed-updates mismatch, pending updates, delivery/sync errors since activation, confirmed update-id receipt gaps (2-min grace), missing baseline, sync errors/staleness; owner-confirmed manual history review retained whenever coverage is unreliable; reliable baseline removes only repeated manual confirmation, never per-post owner approval.
+- [x] Service-auth `/api/internal/telegram-tracking` enable/status/confirm-baseline and automatic webhook registration on Telegram connect; bot change resets baseline; personal OpenClaw Telegram and @NineCVNine untouched.
+- [x] Verification: Postify tsc, lint gate 28/29, tests **331 pass/1 pre-existing skip** (6 new Telegram tests incl. DB E2E), webpack + worker build, local migration deploy; OpenClaw 60/60 tests, VPS engine/socialctl deployed, gateway ready, timer tick syncs prospective history, SQLite integrity ok.
+- [x] Production deploy: PR #119 merged `ae0be07ce4540dadddeb92a837c06b2257f0a25c`; health ok + fingerprint `5779acb9…`; webhook registered and healthy (`getWebhookInfo` URL match, allowed updates, pending 0, no errors); seeded canary `https://t.me/ninecvnineofficial/3` visible in internal history. Owner confirmed baseline 2026-12-23T19:20:44.920Z; OpenClaw sync coverage usable/complete, `tracking_reliable: true`, `baseline_complete: true`; canary dedup = exact_duplicate; distinct article = eligible_for_review.
+- [ ] Live webhook delivery observation pending first new channel post after activation (no artificial post was made); pre-tracking history is not available via Bot API (owner-confirmed baseline + Postify canary seed) and deleted channel posts are not reported by Bot API.
+
 ## POSTIFY-ANALYTICS-03 — Live activation, complete portfolio inventory, provider expansion, backfill/sync controls (2026-12-23)
 
 - [x] Verified baseline: master/production `3dd19d9` (fingerprint `917e746c`, migration `20261222180000_analytics_foundation`), no concurrent account-activation code or open non-dependabot PRs; preserved separate analytics worktree and reused shared `internal-history.ts` untouched.
