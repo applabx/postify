@@ -16,6 +16,7 @@ import type {
   AnalyticsTopContentRow,
 } from '@/lib/analytics/contracts'
 import styles from './analytics.module.css'
+import { AccountPortfolioPanel, ProviderActionCenterPanel, SyncBackfillPanel } from './panels'
 
 const PRIMARY_KPIS: Array<AnalyticsMetricSummary['metricKey']> = [
   'FOLLOWERS',
@@ -466,6 +467,7 @@ function FreshnessPanel({
                   </td>
                   <td>
                     <span className={freshnessBadgeClass(account.state)}>{account.state.replace(/_/g, ' ')}</span>
+                    <span className={styles.subtle}>Stale after {account.staleAfterHours}h</span>
                     {account.lastErrorCode && <span className={styles.subtle}>{account.lastErrorCode}</span>}
                   </td>
                 </tr>
@@ -653,7 +655,27 @@ function BrandManager({ onChanged }: { onChanged: () => void }) {
     }
   }, [])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch('/api/brands', { cache: 'no-store', signal: controller.signal })
+      .then(async res => ({ res, json: await res.json() }))
+      .then(({ res, json }) => {
+        if (!res.ok) {
+          setError(json.error || 'Could not load brands.')
+          return
+        }
+        setBrands(Array.isArray(json.brands) ? json.brands : [])
+        setAccounts(Array.isArray(json.accounts) ? json.accounts : [])
+        setError(null)
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setError('Could not load brands.')
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+    return () => controller.abort()
+  }, [])
 
   const createBrand = useCallback(async (event: FormEvent) => {
     event.preventDefault()
@@ -1165,6 +1187,14 @@ function AnalyticsContent() {
         </div>
       )}
 
+      <AccountPortfolioPanel
+        key={`portfolio-${data.filters.brandId ?? 'all'}-${data.filters.platform ?? 'all'}`}
+        initialCoverage={data.accountCoverage}
+        initialBrandId={data.filters.brandId ?? ''}
+        initialPlatform={data.filters.platform ?? ''}
+        onChanged={() => void refreshData()}
+      />
+
       <div className={styles.kpiGrid}>
         {PRIMARY_KPIS.map(key => {
           const metric = kpiMap.get(key)
@@ -1253,6 +1283,15 @@ function AnalyticsContent() {
       </div>
 
       <FreshnessPanel data={data} onPage={page => setPage('freshnessPage', page)} />
+
+      <SyncBackfillPanel
+        key={`sync-${data.filters.brandId ?? 'all'}-${data.filters.platform ?? 'all'}`}
+        initialBrandId={data.filters.brandId ?? ''}
+        initialPlatform={data.filters.platform ?? ''}
+        onChanged={() => void refreshData()}
+      />
+
+      <ProviderActionCenterPanel />
 
       <BrandManager onChanged={() => void refreshData()} />
 

@@ -29,6 +29,12 @@ export type LinkedInHistoryFetcher = (
   options?: { maxPages?: number; stopAtId?: string; startOffset?: number },
 ) => Promise<ProviderHistoryLike>
 
+export type ThreadsHistoryFetcher = (
+  accessToken: string,
+  providerAccountId: string,
+  options?: { maxPages?: number; stopAtId?: string; startOffset?: number },
+) => Promise<ProviderHistoryLike>
+
 export interface CollectorContext {
   account: AnalyticsAccountLike
   window: CollectorWindow
@@ -49,6 +55,8 @@ export interface CollectorContext {
   pinterestOwnerGroup?: { canonicalAccountId: string; accountIds: string[] }
   /** Injectable LinkedIn publication-history fetcher (tests/fixtures). */
   linkedInHistoryFetcher?: LinkedInHistoryFetcher
+  /** Injectable Threads publication-history fetcher (tests/fixtures). */
+  threadsHistoryFetcher?: ThreadsHistoryFetcher
 }
 
 export interface AnalyticsCollector {

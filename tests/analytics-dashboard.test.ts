@@ -385,6 +385,17 @@ test('dashboard overview aggregates normalized metrics without fabricating zeros
     assert.equal(states[fixture.alphaBluesky.id], 'never_synced')
     assert.equal(states[fixture.betaLinkedIn.id], 'stale')
     assert.equal(states[fixture.alphaBlockedFacebook.id], 'blocked')
+    const betaFreshness = data.freshness.accounts.find(account => account.accountId === fixture.betaLinkedIn.id)
+    assert.equal(betaFreshness?.staleAfterHours, 24, 'stale threshold uses LinkedIn latency/cadence, not a global constant')
+    assert.equal(data.accountCoverage.brandsTotal, 2)
+    assert.equal(data.accountCoverage.connectedAccountsTotal, 4)
+    assert.equal(data.accountCoverage.publishingConnected, 4)
+    assert.equal(data.accountCoverage.analyticsActive, 3, 'available collector accounts with data are analytics-active even before a recorded sync state')
+    assert.equal(data.accountCoverage.staleAnalytics, 1)
+    assert.equal(data.accountCoverage.policyPausedAccounts, 1)
+    assert.equal(data.accountCoverage.connectedAccountsWithoutInventory, 4)
+    assert.equal(data.accountCoverage.inventoryIncomplete, true)
+    assert.ok(data.accountCoverage.notes.some(note => note.includes('not yet linked to an inventory record')))
 
     // Capability matrix included; publishing history reflects selected accounts.
     assert.equal(data.capabilities.length, 12)

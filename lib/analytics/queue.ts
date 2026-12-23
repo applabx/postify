@@ -1,4 +1,5 @@
 import Bull from 'bull'
+import { createHash } from 'node:crypto'
 import { prisma } from '../prisma'
 import { safeCaptureException } from '../sentry'
 import { collectorById } from './collectors'
@@ -72,6 +73,7 @@ export interface EnqueueOptions {
   windowEnd?: string
   force?: boolean
   jobId?: string
+  chunk?: number
 }
 
 export async function enqueueAccountSync(
@@ -85,6 +87,7 @@ export async function enqueueAccountSync(
     ...(options.windowStart ? { windowStart: options.windowStart } : {}),
     ...(options.windowEnd ? { windowEnd: options.windowEnd } : {}),
     force: options.force === true,
+    ...(typeof options.chunk === 'number' && options.chunk > 0 ? { chunk: options.chunk } : {}),
   }
   const job = await queue.add(ANALYTICS_SYNC_JOB, data, {
     jobId: options.jobId,
@@ -102,16 +105,47 @@ export function registerAnalyticsProcessor(queue: Bull.Queue = getAnalyticsQueue
   registeredQueues.add(queue)
 
   queue.process(ANALYTICS_SYNC_JOB, syncConcurrency(process.env), async (job) => {
-    const { accountId, mode, windowStart, windowEnd, force } = job.data ?? {}
+    const { accountId, mode, windowStart, windowEnd, force, chunk } = job.data ?? {}
     if (typeof accountId !== 'string' || !accountId) {
       throw new AnalyticsSyncError('Analytics job is missing accountId.', 'invalid_job', 400)
     }
-    return syncAccount(accountId, {
-      mode: mode === 'BACKFILL' || mode === 'MANUAL' ? mode : 'INCREMENTAL',
+    const resolvedMode: AnalyticsSyncMode = mode === 'BACKFILL' || mode === 'MANUAL' ? mode : 'INCREMENTAL'
+    const result = await syncAccount(accountId, {
+      mode: resolvedMode,
       windowStart: typeof windowStart === 'string' ? windowStart : undefined,
       windowEnd: typeof windowEnd === 'string' ? windowEnd : undefined,
       force: force === true,
     })
+    // Resumable backfill: chain the next chunk when a collector returns a
+    // cursor, respecting cancellation and a bounded chunk budget.
+    if (resolvedMode === 'BACKFILL' && result.cursorAfter && result.backfillStatus !== 'CANCELLED') {
+      const maxChunksRaw = Number(process.env.ANALYTICS_BACKFILL_MAX_CHUNKS)
+      const maxChunks = Number.isFinite(maxChunksRaw) && maxChunksRaw > 0 ? Math.min(100, Math.floor(maxChunksRaw)) : 20
+      const currentChunk = typeof chunk === 'number' && Number.isFinite(chunk) ? chunk : 0
+      const cancelState = await prisma.analyticsSyncState.findUnique({
+        where: { socialAccountId: accountId },
+        select: { backfillCancelRequestedAt: true, backfillStatus: true },
+      }).catch(() => null)
+      if (!cancelState?.backfillCancelRequestedAt && cancelState?.backfillStatus !== 'CANCELLED' && currentChunk < maxChunks) {
+        const nextChunk = currentChunk + 1
+        const cursorHash = createHash('sha1').update(result.cursorAfter).digest('hex').slice(0, 16)
+        const jobId = `analytics:backfill:${accountId}:${windowStart ?? 'default'}:${windowEnd ?? 'default'}:${nextChunk}:${cursorHash}`
+        await enqueueAccountSync(accountId, {
+          mode: 'BACKFILL',
+          windowStart: typeof windowStart === 'string' ? windowStart : undefined,
+          windowEnd: typeof windowEnd === 'string' ? windowEnd : undefined,
+          force: true,
+          chunk: nextChunk,
+          jobId,
+        }, queue)
+      } else if (cancelState?.backfillCancelRequestedAt || cancelState?.backfillStatus === 'CANCELLED') {
+        await prisma.analyticsSyncState.update({
+          where: { socialAccountId: accountId },
+          data: { backfillStatus: 'CANCELLED' },
+        }).catch(() => {})
+      }
+    }
+    return result
   })
 
   queue.process(ANALYTICS_SYNC_ALL_JOB, async () => {

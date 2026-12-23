@@ -34,6 +34,7 @@ model User {
   posts         Post[]
   scheduledJobs ScheduledJob[]
   brands        Brand[]
+  accountInventory AccountInventory[]
 }
 
 // A connected social platform account (e.g. one LinkedIn Page, one Facebook Group)
@@ -77,6 +78,7 @@ model SocialAccount {
   analyticsContents    AnalyticsContent[]
   analyticsSyncRuns    AnalyticsSyncRun[]
   analyticsSyncState   AnalyticsSyncState?
+  inventoryRecord      AccountInventory?
 
   @@unique([userId, platform, externalId])
   @@index([userId, platform])
@@ -97,8 +99,39 @@ model Brand {
   updatedAt DateTime @updatedAt
 
   accounts  SocialAccount[]
+  inventoryRecords AccountInventory[]
 
   @@index([ownerId])
+}
+
+// Registered portfolio record for a brand's social account. Unlike
+// SocialAccount (a connected OAuth/API destination), an inventory record may
+// exist before connection and optionally links to one connected account
+// without creating metrics or publishing destinations.
+model AccountInventory {
+  id                String        @id @default(cuid())
+  ownerId           String
+  owner             User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  brandId           String?
+  brand             Brand?        @relation(fields: [brandId], references: [id], onDelete: SetNull)
+
+  platform          Platform
+  accountType       AccountType
+  displayName       String
+  handle            String?
+  profileUrl        String?
+  providerAccountId String?
+  postifyAccountId  String?       @unique
+  postifyAccount    SocialAccount? @relation(fields: [postifyAccountId], references: [id], onDelete: SetNull)
+  dedupeKey         String
+  notes             String?       @db.Text
+  isArchived        Boolean       @default(false)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  @@unique([ownerId, platform, dedupeKey])
+  @@index([ownerId, brandId])
+  @@index([ownerId, isArchived])
 }
 
 enum Role {
@@ -441,6 +474,11 @@ model AnalyticsSyncState {
   cursor              Json?
   historyStartAt      DateTime?
   backfillCompletedAt DateTime?
+  backfillStartedAt   DateTime?
+  backfillWindowStart DateTime?
+  backfillWindowEnd   DateTime?
+  backfillStatus      String        @default("IDLE")
+  backfillCancelRequestedAt DateTime?
   updatedAt           DateTime      @updatedAt
 }
 

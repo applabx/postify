@@ -3,6 +3,10 @@ import type { AnalyticsCollector } from './shared'
 import { blueskyCollector } from './bluesky'
 import { linkedInPageCollector, linkedInPersonalCollector } from './linkedin'
 import { pinterestCollector } from './pinterest'
+import { threadsCollector } from './threads'
+import { instagramCollector } from './instagram'
+import { youtubeCollector } from './youtube'
+import { tiktokCollector } from './tiktok'
 import { telegramCollector } from './telegram'
 import { tumblrCollector } from './tumblr'
 
@@ -13,6 +17,10 @@ const COLLECTORS: AnalyticsCollector[] = [
   telegramCollector,
   tumblrCollector,
   pinterestCollector,
+  threadsCollector,
+  instagramCollector,
+  youtubeCollector,
+  tiktokCollector,
 ]
 
 const BY_PROVIDER = new Map<ProviderAnalyticsKey, AnalyticsCollector>(COLLECTORS.map(collector => [collector.providerKey, collector]))
