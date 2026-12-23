@@ -33,6 +33,7 @@ model User {
   accounts      SocialAccount[]
   posts         Post[]
   scheduledJobs ScheduledJob[]
+  brands        Brand[]
 }
 
 // A connected social platform account (e.g. one LinkedIn Page, one Facebook Group)
@@ -64,10 +65,40 @@ model SocialAccount {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
+  // Optional brand grouping for the multi-brand analytics dashboard. Existing
+  // accounts without an explicit brand are resolved from the OpenClaw brand
+  // allowlist or a virtual per-owner default brand (see lib/analytics/brands.ts).
+  brandId       String?
+  brand         Brand?   @relation(fields: [brandId], references: [id], onDelete: SetNull)
+
   postTargets   PostTarget[]
+  metricSnapshots      AccountMetricSnapshot[]
+  dailyMetrics         MetricDailyAggregate[]
+  analyticsContents    AnalyticsContent[]
+  analyticsSyncRuns    AnalyticsSyncRun[]
+  analyticsSyncState   AnalyticsSyncState?
 
   @@unique([userId, platform, externalId])
   @@index([userId, platform])
+  @@index([brandId])
+}
+
+// A business/brand grouping for analytics. Brand keys from the existing
+// OpenClaw POSTIFY_INTERNAL_BRANDS configuration can be persisted here without
+// changing the internal publishing contract.
+model Brand {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  name      String
+  ownerId   String
+  owner     User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  accounts  SocialAccount[]
+
+  @@index([ownerId])
 }
 
 enum Role {
@@ -222,6 +253,8 @@ model PostTarget {
   blueskyVideoWidth       Int?
   blueskyVideoHeight      Int?
 
+  analyticsContent        AnalyticsContent?
+
   @@unique([postId, socialAccountId])
 }
 
@@ -277,4 +310,163 @@ model InternalPublishExecution {
   @@unique([approvalId, platform, destinationAccountId], map: "InternalPublishExecution_approval_destination_key")
   @@index([brandId, createdAt], map: "InternalPublishExecution_brand_created_idx")
   @@index([postId], map: "InternalPublishExecution_post_idx")
+}
+
+// ---------------------------------------------------------------------------
+// Social analytics foundation
+// ---------------------------------------------------------------------------
+// Provider metrics are normalized to canonical metric keys while preserving the
+// provider's own metric name in `providerMetric`. Missing data is represented by
+// an absent row (or SQL NULL in API responses), never by a stored 0. Snapshot
+// metrics (followers, etc.) live in AccountMetricSnapshot/ContentMetricSnapshot
+// and are never summed as period totals; daily flow metrics live in
+// MetricDailyAggregate and are aggregated only according to the metric
+// definition in lib/analytics/metrics.ts.
+
+enum AnalyticsSyncStatus {
+  RUNNING
+  SUCCESS
+  PARTIAL
+  FAILED
+  SKIPPED
+}
+
+enum AnalyticsSyncKind {
+  INCREMENTAL
+  BACKFILL
+  MANUAL
+}
+
+model AccountMetricSnapshot {
+  id              String        @id @default(cuid())
+  socialAccountId String
+  socialAccount   SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+
+  metricKey       String
+  providerMetric  String
+  value           Float
+  unit            String
+  snapshotDate    DateTime      @db.Date
+  capturedAt      DateTime      @default(now())
+  source          String        @default("PROVIDER")
+  isEstimated     Boolean       @default(false)
+  metadata        Json?
+
+  @@unique([socialAccountId, metricKey, snapshotDate, providerMetric])
+  @@index([socialAccountId, snapshotDate])
+  @@index([metricKey, snapshotDate])
+  @@index([snapshotDate])
+}
+
+model MetricDailyAggregate {
+  id              String        @id @default(cuid())
+  socialAccountId String
+  socialAccount   SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+
+  metricKey       String
+  providerMetric  String
+  value           Float
+  unit            String
+  metricDate      DateTime      @db.Date
+  capturedAt      DateTime      @default(now())
+  source          String        @default("PROVIDER")
+  isEstimated     Boolean       @default(false)
+  metadata        Json?
+
+  @@unique([socialAccountId, metricKey, metricDate, providerMetric])
+  @@index([socialAccountId, metricDate])
+  @@index([metricKey, metricDate])
+  @@index([metricDate])
+}
+
+model AnalyticsContent {
+  id              String        @id @default(cuid())
+  socialAccountId String
+  socialAccount   SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+  postTargetId    String?       @unique
+  postTarget      PostTarget?   @relation(fields: [postTargetId], references: [id], onDelete: SetNull)
+
+  providerContentId String
+  providerUrl       String?
+  caption           String?       @db.Text
+  mediaType         String?
+  publishedAt       DateTime?
+  source            String        @default("HISTORICAL") // POSTIFY | HISTORICAL | PROVIDER
+  firstSeenAt       DateTime      @default(now())
+  lastSyncedAt      DateTime      @default(now())
+  metadata          Json?
+
+  metricSnapshots ContentMetricSnapshot[]
+
+  @@unique([socialAccountId, providerContentId])
+  @@index([socialAccountId, publishedAt])
+  @@index([publishedAt])
+}
+
+model ContentMetricSnapshot {
+  id             String           @id @default(cuid())
+  contentId      String
+  content        AnalyticsContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
+
+  metricKey      String
+  providerMetric String
+  value          Float
+  unit           String
+  snapshotDate   DateTime         @db.Date
+  capturedAt     DateTime         @default(now())
+  periodStart    DateTime?
+  periodEnd      DateTime?
+  source         String           @default("PROVIDER")
+  isEstimated    Boolean          @default(false)
+  metadata       Json?
+
+  @@unique([contentId, metricKey, snapshotDate, providerMetric])
+  @@index([contentId, snapshotDate])
+  @@index([metricKey, snapshotDate])
+  @@index([snapshotDate])
+}
+
+model AnalyticsSyncState {
+  id                  String        @id @default(cuid())
+  socialAccountId     String        @unique
+  socialAccount       SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+
+  enabled             Boolean       @default(true)
+  syncFrequencyMinutes Int          @default(360)
+  lastAttemptAt       DateTime?
+  lastSuccessAt       DateTime?
+  lastErrorCode       String?
+  lastErrorMessage    String?
+  lastErrorAt         DateTime?
+  cursor              Json?
+  historyStartAt      DateTime?
+  backfillCompletedAt DateTime?
+  updatedAt           DateTime      @updatedAt
+}
+
+model AnalyticsSyncRun {
+  id              String              @id @default(cuid())
+  socialAccountId String
+  socialAccount   SocialAccount       @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+
+  kind            AnalyticsSyncKind   @default(INCREMENTAL)
+  status          AnalyticsSyncStatus @default(RUNNING)
+  startedAt       DateTime            @default(now())
+  completedAt     DateTime?
+  windowStart     DateTime?
+  windowEnd       DateTime?
+  recordsFetched  Int                 @default(0)
+  snapshotsWritten Int                @default(0)
+  httpRequests    Int                 @default(0)
+  cursorBefore    String?
+  cursorAfter     String?
+  rateLimitRemaining Int?
+  rateLimitResetAt   DateTime?
+  errorCode       String?
+  errorMessage    String?
+  metadata        Json?
+
+  @@index([socialAccountId, startedAt])
+  @@index([status, startedAt])
+  @@index([startedAt])
 }

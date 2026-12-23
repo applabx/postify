@@ -1,142 +1,597 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { PLATFORMS } from '@/lib/platforms'
+import { addDaysIso, todayUtc } from '@/lib/analytics/dates'
+import { formatDayLabel } from '@/lib/day-label'
+import type {
+  AnalyticsAccountOption,
+  AnalyticsComparisonRow,
+  AnalyticsDashboardResponse,
+  AnalyticsFreshnessAccount,
+  AnalyticsMetricSeries,
+  AnalyticsMetricSummary,
+  AnalyticsPaginationInfo,
+  AnalyticsTopContentRow,
+} from '@/lib/analytics/contracts'
+import styles from './analytics.module.css'
 
-interface AnalyticsData {
-  summary: {
-    totalPosts: number
-    publishedLast30: number
-    scheduledNow: number
-    successTargets: number
-    failedTargets: number
-    totalDestinations: number
-    successRate: number
-  }
-  platformStats: Record<string, Array<{ platform: string; name: string; count: number }>>
-  recentPosts: Array<{
-    id: string
-    text: string
-    status: string
-    publishedAt?: string
-    destinations: number
-    successCount: number
-  }>
-  chartData: Array<{ day: string; count: number }>
+const PRIMARY_KPIS: Array<AnalyticsMetricSummary['metricKey']> = [
+  'FOLLOWERS',
+  'NET_FOLLOWER_GROWTH',
+  'IMPRESSIONS',
+  'REACH',
+  'ENGAGEMENTS',
+  'ENGAGEMENT_RATE',
+  'PUBLISHING_ACTIVITY',
+  'WEBSITE_CLICKS',
+]
+
+const ENGAGEMENT_KEYS: Array<AnalyticsMetricSummary['metricKey']> = [
+  'LIKES',
+  'COMMENTS',
+  'SHARES',
+  'SAVES',
+  'LINK_CLICKS',
+  'VIDEO_VIEWS',
+  'CONTENT_VIEWS',
+  'PIN_CLICKS',
+  'WATCH_TIME_SECONDS',
+  'PROFILE_VIEWS',
+  'WEBSITE_CLICKS',
+  'WEBSITE_CONVERSIONS',
+  'FOLLOWER_GAINS',
+  'FOLLOWER_LOSSES',
+]
+
+function formatCount(value: number): string {
+  const abs = Math.abs(value)
+  if (abs >= 1_000_000) return `${(value / 1_000_000).toFixed(abs >= 10_000_000 ? 0 : 1)}M`
+  if (abs >= 10_000) return `${(value / 1_000).toFixed(abs >= 100_000 ? 0 : 1)}K`
+  return Number.isInteger(value)
+    ? value.toLocaleString('en-US')
+    : value.toLocaleString('en-US', { maximumFractionDigits: 1 })
 }
 
-export default function AnalyticsPage() {
-  const [data, setData] = useState<AnalyticsData | null>(null)
-  const [loading, setLoading] = useState(true)
+function formatSeconds(value: number): string {
+  if (value < 60) return `${Math.round(value)}s`
+  if (value < 3600) return `${Math.round(value / 60)}m`
+  return `${(value / 3600).toFixed(1)}h`
+}
 
-  useEffect(() => {
-    fetch('/api/analytics')
-      .then(r => r.json())
-      .then(setData)
-      .finally(() => setLoading(false))
-  }, [])
+function formatValue(value: number | null | undefined, unit: string): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—'
+  if (unit === 'ratio') return `${(value * 100).toFixed(2)}%`
+  if (unit === 'seconds') return formatSeconds(value)
+  return formatCount(value)
+}
 
-  if (loading) return <div style={{ padding: 40, color: '#777790', fontSize: 14, background: '#f5f5f8', minHeight: '100vh' }}>Loading analytics...</div>
-  if (!data) return null
+function formatExactValue(value: number | null | undefined, unit: string): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return ''
+  if (unit === 'ratio') return `${(value * 100).toFixed(4)}%`
+  if (unit === 'seconds') return `${value.toFixed(0)} seconds`
+  return value.toLocaleString('en-US', { maximumFractionDigits: 2 })
+}
 
-  const { summary, platformStats, recentPosts, chartData } = data
+function formatDateTime(value: string | null | undefined): string {
+  if (!value) return 'Never'
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return '—'
+  return date.toLocaleString('en-GB', {
+    timeZone: 'UTC',
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  }) + ' UTC'
+}
 
-  // Bar chart: find max for scaling
-  const maxCount = Math.max(...chartData.map(d => d.count), 1)
+function formatDeltaText(delta: number, deltaPct: number | null, unit: string): string {
+  const sign = delta > 0 ? '+' : ''
+  if (unit === 'ratio') return `${sign}${(delta * 100).toFixed(2)} pp`
+  const base = `${sign}${formatCount(delta)}`
+  return deltaPct === null ? base : `${base} (${sign}${(deltaPct * 100).toFixed(1)}%)`
+}
 
-  // Flatten platform stats sorted by total count
-  const allPlatformRows = Object.entries(platformStats)
+function platformMeta(platform: string): { icon: string; color: string; name: string } {
+  const meta = PLATFORMS[platform as keyof typeof PLATFORMS]
+  return meta ? { icon: meta.icon, color: meta.color, name: meta.name } : { icon: '?', color: '#7c6eff', name: platform }
+}
+
+function freshnessBadgeClass(state: string): string {
+  switch (state) {
+    case 'ok': return `${styles.badge} ${styles.badgeGood}`
+    case 'stale':
+    case 'never_synced': return `${styles.badge} ${styles.badgeWarn}`
+    case 'error':
+    case 'blocked': return `${styles.badge} ${styles.badgeBad}`
+    default: return `${styles.badge} ${styles.badgeMuted}`
+  }
+}
+
+function KpiCard({ metric }: { metric: AnalyticsMetricSummary }) {
+  const hasData = metric.value !== null
+  const showDelta = metric.comparable && metric.delta !== null
+  const positive = showDelta && (metric.delta as number) > 0
+  const deltaClass = !showDelta || metric.delta === 0
+    ? styles.deltaNeutral
+    : (positive === metric.higherIsBetter ? styles.deltaGood : styles.deltaBad)
+  const coverage = metric.coverage
+  const coveragePct = coverage.percent ?? 0
+  const title = `${metric.description}\n${metric.caveat}\n${formatExactValue(metric.value, metric.unit)}`
+  return (
+    <div className={styles.kpiCard} title={title}>
+      <div className={styles.kpiLabel}>{metric.label}</div>
+      <div className={styles.kpiValue}>{formatValue(metric.value, metric.unit)}</div>
+      {metric.metricKey === 'REACH' ? (
+        <div className={styles.kpiMeta}>Daily reach only · not summed as unique people</div>
+      ) : metric.metricKey === 'FOLLOWERS' ? (
+        <div className={styles.kpiMeta}>Sum across accounts · not deduplicated people</div>
+      ) : !hasData ? (
+        <div className={styles.kpiMeta}>No provider data reported</div>
+      ) : null}
+      {showDelta ? (
+        <div className={styles.kpiDeltaRow}>
+          <span className={deltaClass}>{formatDeltaText(metric.delta as number, metric.deltaPct, metric.unit)}</span>
+          <span className={styles.deltaNeutral}>vs prior period</span>
+        </div>
+      ) : metric.metricKey !== 'REACH' ? (
+        <div className={styles.kpiMeta}>
+          {metric.comparisonReason === 'coverage_mismatch'
+            ? 'No comparable prior coverage'
+            : metric.comparisonReason === 'missing_period_data'
+              ? 'No comparable prior period'
+              : 'Comparison unavailable'}
+        </div>
+      ) : null}
+      <div className={styles.kpiMeta}>
+        {coverage.accountsTotal > 0
+          ? `${coveragePct}% coverage · ${coverage.accountsWithData}/${coverage.accountsTotal} accounts`
+          : 'No accounts in scope'}
+      </div>
+      {coverage.accountsTotal > 0 && (
+        <div className={styles.coverageBar}>
+          <div className={styles.coverageFill} style={{ width: `${coveragePct}%` }} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+function TrendChart({ series }: { series: AnalyticsMetricSeries | undefined }) {
+  if (!series || series.points.length === 0) {
+    return (
+      <div className={styles.empty}>
+        {series ? `No ${series.label.toLowerCase()} time series collected yet.` : 'No time series available.'}
+      </div>
+    )
+  }
+  const points = series.points
+  const values = points.map(point => point.value)
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const span = max - min || Math.max(Math.abs(max), 1)
+  const low = min - span * 0.08
+  const high = max + span * 0.08
+  const width = 600
+  const height = 150
+  const padLeft = 8
+  const padRight = 8
+  const padTop = 10
+  const padBottom = 20
+  const plotWidth = width - padLeft - padRight
+  const plotHeight = height - padTop - padBottom
+  const coords = points.map((point, index) => {
+    const x = points.length === 1 ? padLeft + plotWidth / 2 : padLeft + (index / (points.length - 1)) * plotWidth
+    const y = padTop + plotHeight - ((point.value - low) / (high - low || 1)) * plotHeight
+    return { ...point, x, y }
+  })
+  const path = coords.map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`).join(' ')
+  const areaPath = `${path} L ${coords[coords.length - 1].x.toFixed(1)} ${(padTop + plotHeight).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padTop + plotHeight).toFixed(1)} Z`
+  const first = points[0]
+  const last = points[points.length - 1]
+  return (
+    <div className={styles.chartWrap}>
+      <svg className={styles.chartSvg} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${series.label} trend`}>
+        <title>{`${series.label}: ${formatValue(last.value, series.unit)} latest (${last.date})`}</title>
+        <line x1={padLeft} y1={padTop + plotHeight} x2={width - padRight} y2={padTop + plotHeight} stroke="#ededf2" strokeWidth="1" />
+        <path d={areaPath} className={styles.chartArea} />
+        <path d={path} className={styles.chartLine} />
+        <circle cx={coords[coords.length - 1].x} cy={coords[coords.length - 1].y} r="3.2" className={styles.chartDot} />
+        <text x={padLeft} y={height - 3} className={styles.chartAxisLabel}>{formatDayLabel(first.date)}</text>
+        <text x={width - padRight} y={height - 3} textAnchor="end" className={styles.chartAxisLabel}>{formatDayLabel(last.date)}</text>
+        <text x={width - padRight} y={11} textAnchor="end" className={styles.chartAxisLabel}>{formatValue(max, series.unit)}</text>
+        <text x={width - padRight} y={padTop + plotHeight - 3} textAnchor="end" className={styles.chartAxisLabel}>{formatValue(min, series.unit)}</text>
+      </svg>
+      {series.caveat && <p className={styles.footnote}>{series.caveat}</p>}
+    </div>
+  )
+}
+
+function ComparisonTable({
+  rows,
+  kind,
+  onSelectBrand,
+  onSelectPlatform,
+}: {
+  rows: AnalyticsComparisonRow[]
+  kind: 'brand' | 'platform'
+  onSelectBrand?: (id: string) => void
+  onSelectPlatform?: (platform: string) => void
+}) {
+  if (rows.length === 0) {
+    return <div className={styles.empty}>No {kind === 'brand' ? 'brands' : 'platforms'} in the selected scope.</div>
+  }
+  const keys = ['FOLLOWERS', 'NET_FOLLOWER_GROWTH', 'IMPRESSIONS', 'ENGAGEMENTS', 'ENGAGEMENT_RATE', 'PUBLISHING_ACTIVITY'] as const
+  return (
+    <div className={styles.tableWrap}>
+      <table className={styles.table}>
+        <thead>
+          <tr>
+            <th>{kind === 'brand' ? 'Brand' : 'Platform'}</th>
+            <th className={styles.num}>Accounts</th>
+            <th className={styles.num}>Followers</th>
+            <th className={styles.num}>Net growth</th>
+            <th className={styles.num}>Impressions</th>
+            <th className={styles.num}>Engagements</th>
+            <th className={styles.num}>Eng. rate</th>
+            <th className={styles.num}>Publishing</th>
+            <th>Freshness</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(row => {
+            const meta = platformMeta(row.platform ?? row.id)
+            const freshnessText = row.freshness.lastSuccessAt
+              ? formatDateTime(row.freshness.lastSuccessAt)
+              : 'Never synced'
+            return (
+              <tr key={row.id}>
+                <td>
+                  {kind === 'platform' ? (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                      <span className={styles.platformMark} style={{ background: `${meta.color}22`, color: meta.color }}>{meta.icon}</span>
+                      <button className={styles.rowLink} onClick={() => onSelectPlatform?.(row.platform ?? row.id)}>{meta.name}</button>
+                    </span>
+                  ) : (
+                    <>
+                      <button className={styles.rowLink} onClick={() => onSelectBrand?.(row.id)}>{row.label}</button>
+                      {row.subtitle && <span className={styles.subtle}>{row.subtitle}</span>}
+                    </>
+                  )}
+                </td>
+                <td className={styles.num}>{row.accountCount}</td>
+                {keys.map(key => {
+                  const metric = row.metrics[key]
+                  return (
+                    <td key={key} className={styles.num} title={metric ? `${metric.label}: ${formatExactValue(metric.value, metric.unit)}` : undefined}>
+                      {formatValue(metric?.value, metric?.unit ?? 'count')}
+                      {metric && metric.coverage.accountsTotal > 0 && metric.value !== null && (
+                        <span className={styles.subtle}>{metric.coverage.accountsWithData}/{metric.coverage.accountsTotal} acct</span>
+                      )}
+                    </td>
+                  )
+                })}
+                <td>
+                  {freshnessText}
+                  {row.freshness.blockedAccounts > 0 && (
+                    <span className={styles.subtle}>{row.freshness.blockedAccounts} blocked</span>
+                  )}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function TopContentTable({ rows, onSelectAccount }: { rows: AnalyticsTopContentRow[]; onSelectAccount?: (id: string) => void }) {
+  if (rows.length === 0) {
+    return (
+      <div className={styles.empty}>
+        <div className={styles.emptyTitle}>No content metrics collected yet</div>
+        Sync a supported provider (LinkedIn Company Page, Bluesky, Tumblr) to populate content performance.
+      </div>
+    )
+  }
+  const columns: Array<{ key: keyof AnalyticsTopContentRow['metrics']; label: string }> = [
+    { key: 'ENGAGEMENTS', label: 'Engagements' },
+    { key: 'IMPRESSIONS', label: 'Impressions' },
+    { key: 'LIKES', label: 'Likes' },
+    { key: 'COMMENTS', label: 'Comments' },
+    { key: 'SHARES', label: 'Shares' },
+    { key: 'SAVES', label: 'Saves' },
+  ]
+  return (
+    <div className={styles.tableWrap}>
+      <table className={styles.table}>
+        <thead>
+          <tr>
+            <th>Content</th>
+            <th>Platform / account</th>
+            <th>Published</th>
+            <th>Source</th>
+            {columns.map(column => <th key={column.key} className={styles.num}>{column.label}</th>)}
+            <th>Snapshot</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(row => (
+            <tr key={row.id}>
+              <td style={{ maxWidth: 280 }}>
+                {row.providerUrl ? (
+                  <a href={row.providerUrl} target="_blank" rel="noopener noreferrer" className={styles.rowLink}>
+                    {row.caption?.trim() || row.providerContentId}
+                  </a>
+                ) : (
+                  <span>{row.caption?.trim() || row.providerContentId}</span>
+                )}
+                {row.mediaType && <span className={styles.subtle}>{row.mediaType}</span>}
+              </td>
+              <td>
+                {platformMeta(row.platform).name}
+                <span className={styles.subtle}>
+                  {onSelectAccount ? (
+                    <button className={styles.rowLink} onClick={() => onSelectAccount(row.accountId)}>{row.accountName}</button>
+                  ) : row.accountName}
+                  {row.brandName ? ` · ${row.brandName}` : ''}
+                </span>
+              </td>
+              <td>{row.publishedAt ? formatDateTime(row.publishedAt) : '—'}</td>
+              <td>
+                <span className={`${styles.badge} ${row.source === 'POSTIFY' ? styles.badgeAccent : styles.badgeMuted}`}>
+                  {row.source === 'POSTIFY' ? 'Postify' : 'Historical'}
+                </span>
+              </td>
+              {columns.map(column => (
+                <td key={column.key} className={styles.num}>
+                  {formatValue(row.metrics[column.key], 'count')}
+                </td>
+              ))}
+              <td>{row.lastSnapshotDate ? formatDayLabel(row.lastSnapshotDate) : '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function Pager({
+  info,
+  onPage,
+}: {
+  info: AnalyticsPaginationInfo
+  onPage: (page: number) => void
+}) {
+  if (info.page <= 1 && !info.hasMore) return null
+  const totalText = info.total !== null
+    ? `of ${info.total}`
+    : (info.hasMore ? 'more available' : '')
+  return (
+    <div className={styles.pager}>
+      <span className={styles.cardHint}>
+        Page {info.page} {totalText} · {info.pageSize} per page
+      </span>
+      <div className={styles.pagerActions}>
+        <button className={styles.button} onClick={() => onPage(info.page - 1)} disabled={info.page <= 1}>
+          Previous
+        </button>
+        <button className={styles.button} onClick={() => onPage(info.page + 1)} disabled={!info.hasMore}>
+          Next
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function FreshnessPanel({
+  data,
+  onPage,
+}: {
+  data: AnalyticsDashboardResponse
+  onPage: (page: number) => void
+}) {
+  const summary = data.freshness.summary
+  const providerBadge = (status: string): string => {
+    if (status === 'implemented') return `${styles.badge} ${styles.badgeGood}`
+    if (status === 'planned') return `${styles.badge} ${styles.badgeWarn}`
+    if (status === 'paused' || status === 'paid_not_approved' || status === 'blocked') return `${styles.badge} ${styles.badgeBad}`
+    return `${styles.badge} ${styles.badgeMuted}`
+  }
+  return (
+    <div className={styles.card}>
+      <div className={styles.cardHead}>
+        <h2 className={styles.cardTitle}>Data freshness &amp; coverage</h2>
+        <span className={styles.cardHint}>UTC sync receipts · missing data is never shown as zero</span>
+      </div>
+      <div className={styles.freshnessChips}>
+        <span className={`${styles.chip} ${summary.accountsAvailable > 0 ? styles.chipGood : styles.chipBad}`}>
+          {summary.accountsAvailable}/{summary.accountsTotal} available collectors
+        </span>
+        <span className={styles.chip}>{summary.accountsWithData} with data</span>
+        <span className={`${styles.chip} ${summary.accountsBlocked > 0 ? styles.chipWarn : ''}`}>{summary.accountsBlocked} blocked</span>
+        <span className={styles.chip}>{summary.accountsNeverSynced} never synced</span>
+        <span className={`${styles.chip} ${summary.accountsStale > 0 ? styles.chipWarn : ''}`}>{summary.accountsStale} stale</span>
+        <span className={`${styles.chip} ${summary.accountsError > 0 ? styles.chipBad : ''}`}>{summary.accountsError} error</span>
+        <span className={styles.chip}>Last success: {formatDateTime(summary.lastSuccessAt)}</span>
+      </div>
+      {summary.blockedReasons.length > 0 && (
+        <div className={styles.freshnessChips}>
+          {summary.blockedReasons.map(reason => (
+            <span key={reason.code} className={styles.chip} title={reason.code}>
+              {reason.code.replace(/^missing_scope:/, 'Missing scope: ').replace(/_/g, ' ')} · {reason.count}
+            </span>
+          ))}
+        </div>
+      )}
+      {data.freshness.accounts.length === 0 ? (
+        <div className={styles.empty}>No social accounts in the selected scope.</div>
+      ) : (
+        <div className={styles.tableWrap}>
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th>Account</th>
+                <th>Platform</th>
+                <th>Capability</th>
+                <th>Last success</th>
+                <th>Latest attempt</th>
+                <th>State</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.freshness.accounts.map((account: AnalyticsFreshnessAccount) => (
+                <tr key={account.accountId}>
+                  <td>
+                    {account.accountName}
+                    {account.brandName && <span className={styles.subtle}>{account.brandName}</span>}
+                  </td>
+                  <td>{platformMeta(account.platform).name}<span className={styles.subtle}>{account.accountType}</span></td>
+                  <td style={{ maxWidth: 260 }}>
+                    <span className={styles.badge}>{account.capabilityStatus.replace(/_/g, ' ')}</span>
+                    <span className={styles.subtle}>
+                      {account.missingScopes.length > 0
+                        ? `Missing: ${account.missingScopes.join(', ')}`
+                        : account.capabilityReason}
+                    </span>
+                  </td>
+                  <td>{formatDateTime(account.lastSuccessAt)}</td>
+                  <td>
+                    {formatDateTime(account.lastAttemptAt)}
+                    {account.latestRunStatus && <span className={styles.subtle}>Run: {account.latestRunStatus}</span>}
+                  </td>
+                  <td>
+                    <span className={freshnessBadgeClass(account.state)}>{account.state.replace(/_/g, ' ')}</span>
+                    {account.lastErrorCode && <span className={styles.subtle}>{account.lastErrorCode}</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {data.freshness.truncated && <p className={styles.footnote}>Showing {data.freshness.accounts.length} accounts on this page.</p>}
+        </div>
+      )}
+      <Pager info={data.pagination.freshness} onPage={onPage} />
+      <details className={styles.details}>
+        <summary>Provider capability &amp; blockers ({data.capabilities.length} providers)</summary>
+        <div className={styles.providerList}>
+          {data.capabilities.map(provider => (
+            <div key={provider.providerKey} className={styles.providerItem}>
+              <div className={styles.providerName}>
+                <span>{provider.label}</span>
+                <span className={providerBadge(provider.collectorStatus)}>{provider.collectorStatus.replace(/_/g, ' ')}</span>
+              </div>
+              <div className={styles.providerMeta}>
+                {provider.missingScopes.length > 0 && <div>Missing scopes: {provider.missingScopes.join(', ')}</div>}
+                {provider.blockers.length > 0 && <div>{provider.blockers.join(' · ')}</div>}
+                {!provider.missingScopes.length && !provider.blockers.length && <div>Ready with current scopes.</div>}
+                <div>{provider.costs}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </details>
+    </div>
+  )
+}
+
+function PublishingSection({ data }: { data: AnalyticsDashboardResponse }) {
+  const publishing = data.publishing
+  const maxCount = Math.max(...publishing.chartData.map(item => item.count), 1)
+  const platformRows = Object.entries(publishing.platformStats)
     .map(([platform, accounts]) => ({
       platform,
-      total: accounts.reduce((s, a) => s + a.count, 0),
+      total: accounts.reduce((sum, account) => sum + account.count, 0),
       accounts,
     }))
     .sort((a, b) => b.total - a.total)
-
-  const totalAcrossAll = allPlatformRows.reduce((s, r) => s + r.total, 0)
-
+  const totalAcross = platformRows.reduce((sum, row) => sum + row.total, 0)
   return (
-    <div style={s.page}>
-      <div style={s.header}>
-        <div>
-          <h1 style={s.h1}>Analytics</h1>
-          <p style={s.sub}>Last 30 days · Ho Chi Minh City time</p>
-        </div>
+    <div className={styles.card}>
+      <div className={styles.cardHead}>
+        <h2 className={styles.cardTitle}>Publishing activity · Postify history</h2>
+        <span className={styles.cardHint}>Successful destination publishes in the selected period</span>
       </div>
-
-      {/* Summary cards */}
-      <div style={s.statsGrid}>
+      <div className={styles.publishGrid}>
         {[
-          { label: 'Total posts', value: summary.totalPosts, sub: 'all time' },
-          { label: 'Published', value: summary.publishedLast30, sub: 'last 30 days' },
-          { label: 'Destinations reached', value: summary.successTargets, sub: 'last 30 days' },
-          { label: 'Success rate', value: `${summary.successRate}%`, sub: `${summary.failedTargets} failed` },
-          { label: 'Scheduled', value: summary.scheduledNow, sub: 'in queue now' },
+          { label: 'Total posts', value: publishing.summary.totalPosts },
+          { label: 'Published in period', value: publishing.summary.publishedInPeriod },
+          { label: 'Destinations reached', value: publishing.summary.successTargets },
+          { label: 'Success rate', value: `${publishing.summary.successRate}%` },
+          { label: 'Scheduled now', value: publishing.summary.scheduledNow },
         ].map(stat => (
-          <div key={stat.label} style={s.statCard}>
-            <div style={s.statLabel}>{stat.label}</div>
-            <div style={s.statValue}>{stat.value}</div>
-            <div style={s.statSub}>{stat.sub}</div>
+          <div key={stat.label} className={styles.publishStat}>
+            <div className={styles.metricTileLabel}>{stat.label}</div>
+            <div className={styles.publishStatValue}>{stat.value}</div>
           </div>
         ))}
       </div>
-
-      <div style={s.twoCol}>
-        {/* Bar chart - daily volume */}
-        <div style={s.card}>
-          <div style={s.cardLabel}>Daily posts · last 14 days</div>
-          {chartData.length === 0 ? (
-            <div style={s.chartEmpty}>No posts published yet</div>
+      <div className={styles.publishingGrid}>
+        <div>
+          <div className={styles.cardHint} style={{ marginBottom: 8 }}>Daily publishes in period</div>
+          {publishing.chartData.length === 0 ? (
+            <div className={styles.empty}>No successful Postify publishes in this period</div>
           ) : (
-            <div style={s.barChart}>
-              {chartData.map((d, i) => (
-                <div key={i} style={s.barCol}>
-                  <div style={s.barLabel}>{d.count > 0 ? d.count : ''}</div>
-                  <div style={{ ...s.bar, height: `${Math.round((d.count / maxCount) * 100)}%`, minHeight: d.count > 0 ? 4 : 0 }} />
-                  <div style={s.barDay}>{d.day}</div>
+            <div className={styles.miniBarChart}>
+              {publishing.chartData.map((item, index) => (
+                <div key={index} className={styles.miniBarCol} title={`${item.day}: ${item.count}`}>
+                  <div className={styles.miniBar} style={{ height: `${Math.round((item.count / maxCount) * 84)}%` }} />
+                  <span className={styles.miniBarLabel}>{item.day}</span>
                 </div>
               ))}
             </div>
           )}
         </div>
-
-        {/* Platform breakdown */}
-        <div style={s.card}>
-          <div style={s.cardLabel}>Posts by platform · last 30 days</div>
-          {allPlatformRows.length === 0 ? (
-            <div style={s.chartEmpty}>No posts published yet</div>
+        <div>
+          <div className={styles.cardHint} style={{ marginBottom: 8 }}>Posts by platform</div>
+          {platformRows.length === 0 ? (
+            <div className={styles.empty}>No successful destination publishes in this period</div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {allPlatformRows.map(row => {
-                const p = PLATFORMS[row.platform as keyof typeof PLATFORMS]
-                const pct = totalAcrossAll > 0 ? Math.round((row.total / totalAcrossAll) * 100) : 0
+            <div className={styles.breakdownList}>
+              {platformRows.map(row => {
+                const meta = platformMeta(row.platform)
+                const pct = totalAcross > 0 ? Math.round((row.total / totalAcross) * 100) : 0
                 return (
                   <div key={row.platform}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 5 }}>
-                      <div style={{ width: 24, height: 24, borderRadius: 6, background: p ? p.color + '22' : '#333', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, fontWeight: 700, color: p?.color || '#999', flexShrink: 0 }}>
-                        {p?.icon || '?'}
-                      </div>
-                      <div style={{ flex: 1 }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                          <span style={{ fontSize: 12, color: '#2a2a3e' }}>{p?.name || row.platform}</span>
-                          <span style={{ fontSize: 12, color: '#777790', fontFamily: 'monospace' }}>{row.total} ({pct}%)</span>
+                    <div className={styles.breakdownRow}>
+                      <span className={styles.platformMark} style={{ background: `${meta.color}22`, color: meta.color }}>{meta.icon}</span>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                          <span style={{ fontSize: 12, color: 'var(--text)' }}>{meta.name}</span>
+                          <span style={{ fontSize: 11, color: 'var(--text3)', fontVariantNumeric: 'tabular-nums' }}>{row.total} ({pct}%)</span>
                         </div>
-                        <div style={{ height: 4, background: '#ededf2', borderRadius: 2, overflow: 'hidden' }}>
-                          <div style={{ height: '100%', width: `${pct}%`, background: p?.color || '#7c6eff', borderRadius: 2, transition: 'width 0.6s ease' }} />
+                        <div className={styles.barTrack}>
+                          <div className={styles.barFill} style={{ width: `${pct}%`, background: meta.color }} />
                         </div>
                       </div>
                     </div>
-                    {/* Account sub-breakdown */}
-                    {row.accounts.length > 1 && (
-                      <div style={{ marginLeft: 34, display: 'flex', flexDirection: 'column', gap: 3 }}>
-                        {row.accounts.map(acc => (
-                          <div key={acc.name} style={{ display: 'flex', justifyContent: 'space-between' }}>
-                            <span style={{ fontSize: 11, color: '#888899' }}>{acc.name}</span>
-                            <span style={{ fontSize: 11, color: '#aaaabc', fontFamily: 'monospace' }}>{acc.count}</span>
-                          </div>
-                        ))}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+        <div>
+          <div className={styles.cardHint} style={{ marginBottom: 8 }}>Recent activity</div>
+          {publishing.recentPosts.length === 0 ? (
+            <div className={styles.empty}>No recent posts</div>
+          ) : (
+            <div className={styles.recentList}>
+              {publishing.recentPosts.map(post => {
+                const color = post.status === 'PUBLISHED' ? '#3ecf8e' : post.status === 'PARTIAL' ? '#f5a623' : '#ff5f5f'
+                return (
+                  <div key={post.id} className={styles.recentRow}>
+                    <span className={styles.activityDot} style={{ background: color }} />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className={styles.recentText}>{post.text}</div>
+                      <div className={styles.recentMeta}>
+                        {post.publishedAt ? formatDateTime(post.publishedAt) : '—'} · {post.successCount}/{post.destinations} destinations
                       </div>
-                    )}
+                    </div>
                   </div>
                 )
               })}
@@ -144,65 +599,678 @@ export default function AnalyticsPage() {
           )}
         </div>
       </div>
-
-      {/* Recent activity */}
-      <div style={s.card}>
-        <div style={s.cardLabel}>Recent activity</div>
-        {recentPosts.length === 0 ? (
-          <div style={s.chartEmpty}>No recent posts</div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {recentPosts.map(post => {
-              const isSuccess = post.status === 'PUBLISHED'
-              const isPartial = post.status === 'PARTIAL'
-              const color = isSuccess ? '#3ecf8e' : isPartial ? '#f5a623' : '#ff5f5f'
-              return (
-                <div key={post.id} style={s.activityRow}>
-                  <div style={{ width: 7, height: 7, borderRadius: '50%', background: color, flexShrink: 0, marginTop: 3 }} />
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 13, color: '#2a2a3e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {post.text}
-                    </div>
-                    <div style={{ fontSize: 11, color: '#888899', marginTop: 2 }}>
-                      {post.publishedAt
-                        ? new Date(post.publishedAt).toLocaleString('en-GB', { timeZone: 'Asia/Ho_Chi_Minh', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-                        : '—'
-                      }
-                      {' · '}
-                      <span style={{ color }}>
-                        {isSuccess ? `${post.successCount} destinations` : isPartial ? `${post.successCount}/${post.destinations}` : 'Failed'}
-                      </span>
-                    </div>
-                  </div>
-                  <a href="/history" style={{ fontSize: 11, color: '#888899', textDecoration: 'none' }}>View →</a>
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </div>
     </div>
   )
 }
 
-const s: Record<string, React.CSSProperties> = {
-  page: { minHeight: '100vh', background: '#f5f5f8', maxWidth: 1100, margin: 0 },
-  header: { marginBottom: 24 },
-  h1: { fontSize: 22, fontWeight: 600, color: '#1a1a2e', margin: '0 0 4px' },
-  sub: { fontSize: 13, color: '#777790', margin: 0 },
-  statsGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12, marginBottom: 20 },
-  statCard: { background: '#ffffff', border: '1px solid rgba(0,0,0,0.08)', borderRadius: 12, padding: '14px 16px' },
-  statLabel: { fontSize: 11, color: '#888899', textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 6 },
-  statValue: { fontSize: 26, fontWeight: 600, color: '#1a1a2e', letterSpacing: '-0.5px', fontFamily: 'monospace' },
-  statSub: { fontSize: 11, color: '#aaaabc', marginTop: 3 },
-  twoCol: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14, marginBottom: 14 },
-  card: { background: '#ffffff', border: '1px solid rgba(0,0,0,0.08)', borderRadius: 12, padding: 18, marginBottom: 14 },
-  cardLabel: { fontSize: 11, fontWeight: 600, letterSpacing: '0.07em', color: '#888899', textTransform: 'uppercase', marginBottom: 16 },
-  barChart: { display: 'flex', alignItems: 'flex-end', gap: 6, height: 120, paddingBottom: 24, position: 'relative' },
-  barCol: { flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', height: '100%', justifyContent: 'flex-end', gap: 3 },
-  bar: { width: '100%', background: '#7c6eff', borderRadius: '3px 3px 0 0', transition: 'height 0.5s ease', maxWidth: 28 },
-  barLabel: { fontSize: 10, color: '#777790', height: 14, fontFamily: 'monospace' },
-  barDay: { fontSize: 9, color: '#aaaabc', position: 'absolute', bottom: 0, textAlign: 'center', width: '100%' },
-  chartEmpty: { padding: '28px 0', textAlign: 'center', color: '#aaaabc', fontSize: 13 },
-  activityRow: { display: 'flex', alignItems: 'flex-start', gap: 10, padding: '8px 0', borderBottom: '1px solid rgba(0,0,0,0.05)' },
+
+interface BrandManagerBrand {
+  id: string
+  key: string
+  name: string
+  isActive: boolean
+  accountCount: number
+  openclawBrand: boolean
+}
+
+interface BrandManagerAccount {
+  id: string
+  platform: string
+  accountType: string
+  name: string
+  handle: string | null
+  externalId: string
+  brandId: string | null
+  isActive: boolean
+  openclawBrandKeys: string[]
+  assignmentLocked: boolean
+}
+
+function BrandManager({ onChanged }: { onChanged: () => void }) {
+  const [brands, setBrands] = useState<BrandManagerBrand[]>([])
+  const [accounts, setAccounts] = useState<BrandManagerAccount[]>([])
+  const [loading, setLoading] = useState(true)
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch('/api/brands', { cache: 'no-store' })
+      const json = await res.json()
+      if (!res.ok) {
+        setError(json.error || 'Could not load brands.')
+        return
+      }
+      setBrands(Array.isArray(json.brands) ? json.brands : [])
+      setAccounts(Array.isArray(json.accounts) ? json.accounts : [])
+      setError(null)
+    } catch {
+      setError('Could not load brands.')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => { void load() }, [load])
+
+  const createBrand = useCallback(async (event: FormEvent) => {
+    event.preventDefault()
+    const trimmed = name.trim()
+    if (!trimmed) return
+    setBusy(true)
+    setMessage(null)
+    try {
+      const res = await fetch('/api/brands', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: trimmed }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setError(json.error || 'Could not create brand.')
+        return
+      }
+      setName('')
+      setMessage(`Created brand “${json.brand?.name ?? trimmed}”.`)
+      setError(null)
+      await load()
+      onChanged()
+    } catch {
+      setError('Could not create brand.')
+    } finally {
+      setBusy(false)
+    }
+  }, [load, name, onChanged])
+
+  const deleteBrand = useCallback(async (brand: BrandManagerBrand) => {
+    setBusy(true)
+    setMessage(null)
+    try {
+      const res = await fetch(`/api/brands/${encodeURIComponent(brand.id)}`, { method: 'DELETE' })
+      const json = await res.json()
+      if (!res.ok) {
+        setError(json.error || 'Could not delete brand.')
+        return
+      }
+      setMessage(`Deleted brand “${brand.name}”.`)
+      setError(null)
+      await load()
+      onChanged()
+    } catch {
+      setError('Could not delete brand.')
+    } finally {
+      setBusy(false)
+    }
+  }, [load, onChanged])
+
+  const assignAccount = useCallback(async (account: BrandManagerAccount, brandId: string) => {
+    setBusy(true)
+    setMessage(null)
+    try {
+      const res = await fetch('/api/brands/assign', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId: account.id, brandId: brandId || null }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setError(json.error || 'Could not assign account brand.')
+        return
+      }
+      setMessage(`${account.name} ${brandId ? 'assigned' : 'unassigned'}. Publishing destinations are unchanged.`)
+      setError(null)
+      await load()
+      onChanged()
+    } catch {
+      setError('Could not assign account brand.')
+    } finally {
+      setBusy(false)
+    }
+  }, [load, onChanged])
+
+  return (
+    <div className={styles.card}>
+      <div className={styles.cardHead}>
+        <h2 className={styles.cardTitle}>Brands &amp; account assignment</h2>
+        <span className={styles.cardHint}>Analytics grouping only · publishing destinations unchanged · OpenClaw-mapped accounts are locked</span>
+      </div>
+      <form className={styles.brandForm} onSubmit={createBrand}>
+        <label className={styles.filterGroup}>
+          <span className={styles.filterLabel}>New brand</span>
+          <input
+            className={styles.input}
+            value={name}
+            onChange={event => setName(event.target.value)}
+            placeholder="Brand name"
+            maxLength={80}
+            aria-label="New brand name"
+          />
+        </label>
+        <button className={`${styles.button} ${styles.buttonPrimary}`} type="submit" disabled={busy || !name.trim()}>
+          {busy ? 'Saving…' : 'Create brand'}
+        </button>
+      </form>
+      {error && <div className={styles.managerAlert} role="alert">{error}</div>}
+      {message && <div className={styles.managerNotice} role="status">{message}</div>}
+      {loading && brands.length === 0 && accounts.length === 0 ? (
+        <div className={styles.empty}>Loading brands…</div>
+      ) : (
+        <>
+          {brands.length > 0 && (
+            <div className={styles.tableWrap} style={{ marginTop: 10 }}>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th>Brand</th>
+                    <th>Key</th>
+                    <th className={styles.num}>Accounts</th>
+                    <th>Mapped</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {brands.map(brand => (
+                    <tr key={brand.id}>
+                      <td>{brand.name}{!brand.isActive && <span className={styles.subtle}>Inactive</span>}</td>
+                      <td><code>{brand.key}</code></td>
+                      <td className={styles.num}>{brand.accountCount}</td>
+                      <td>{brand.openclawBrand ? <span className={`${styles.badge} ${styles.badgeAccent}`}>OpenClaw</span> : <span className={styles.subtle}>—</span>}</td>
+                      <td>
+                        <button
+                          className={styles.button}
+                          onClick={() => void deleteBrand(brand)}
+                          disabled={busy || brand.openclawBrand}
+                          title={brand.openclawBrand ? 'Mapped in POSTIFY_INTERNAL_BRANDS; remove mapping first.' : 'Delete brand'}
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {accounts.length === 0 ? (
+            <div className={styles.empty}>No social accounts connected yet.</div>
+          ) : (
+            <div className={styles.tableWrap} style={{ marginTop: 10 }}>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th>Account</th>
+                    <th>Platform</th>
+                    <th>OpenClaw mapping</th>
+                    <th>Analytics brand</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {accounts.map(account => {
+                    const allowedBrands = account.assignmentLocked
+                      ? brands.filter(brand => account.openclawBrandKeys.includes(brand.key))
+                      : brands
+                    const hasCurrentOutside = account.brandId && !allowedBrands.some(brand => brand.id === account.brandId)
+                    return (
+                      <tr key={account.id}>
+                        <td>{account.name}<span className={styles.subtle}>{account.handle ?? account.externalId}</span></td>
+                        <td>{platformMeta(account.platform).name}<span className={styles.subtle}>{account.accountType}</span></td>
+                        <td>
+                          {account.openclawBrandKeys.length > 0
+                            ? <span className={`${styles.badge} ${styles.badgeAccent}`}>{account.openclawBrandKeys.join(', ')}</span>
+                            : <span className={styles.subtle}>—</span>}
+                        </td>
+                        <td>
+                          <select
+                            className={styles.select}
+                            value={account.brandId ?? ''}
+                            disabled={busy}
+                            aria-label={`Brand for ${account.name}`}
+                            onChange={event => void assignAccount(account, event.target.value)}
+                          >
+                            <option value="">Unassigned</option>
+                            {hasCurrentOutside && <option value={account.brandId ?? ''}>Current brand</option>}
+                            {allowedBrands.map(brand => (
+                              <option key={brand.id} value={brand.id}>{brand.name}</option>
+                            ))}
+                          </select>
+                          {account.assignmentLocked && <span className={styles.subtle}>Locked to OpenClaw key(s)</span>}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+function AnalyticsContent() {
+  const router = useRouter()
+  const searchParams = useSearchParams()
+  const queryString = searchParams.toString()
+  const [data, setData] = useState<AnalyticsDashboardResponse | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null)
+  const [syncing, setSyncing] = useState(false)
+  const [accountOptions, setAccountOptions] = useState<AnalyticsAccountOption[]>([])
+  const [accountOptionsLoading, setAccountOptionsLoading] = useState(true)
+
+  const refreshData = useCallback(async () => {
+    setRefreshing(true)
+    try {
+      const res = await fetch(`/api/analytics${queryString ? `?${queryString}` : ''}`, { cache: 'no-store' })
+      const json = await res.json()
+      if (!res.ok) {
+        setError(json.error || 'Could not load analytics.')
+        return
+      }
+      setData(json as AnalyticsDashboardResponse)
+      setError(null)
+    } catch {
+      setError('Could not load analytics. Check the connection and retry.')
+    } finally {
+      setRefreshing(false)
+      setLoading(false)
+    }
+  }, [queryString])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let cancelled = false
+    fetch(`/api/analytics${queryString ? `?${queryString}` : ''}`, { cache: 'no-store', signal: controller.signal })
+      .then(async res => ({ res, json: await res.json() }))
+      .then(({ res, json }) => {
+        if (cancelled) return
+        if (!res.ok) {
+          setError(json.error || 'Could not load analytics.')
+          return
+        }
+        setData(json as AnalyticsDashboardResponse)
+        setError(null)
+      })
+      .catch((err: unknown) => {
+        if (cancelled || (err instanceof Error && err.name === 'AbortError')) return
+        setError('Could not load analytics. Check the connection and retry.')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [queryString])
+  useEffect(() => {
+    if (!data) return
+    const controller = new AbortController()
+    const params = new URLSearchParams()
+    if (data.filters.brandId) params.set('brandId', data.filters.brandId)
+    if (data.filters.platform) params.set('platform', data.filters.platform)
+    fetch(`/api/analytics/account-options${params.toString() ? `?${params.toString()}` : ''}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then(async res => ({ res, json: await res.json() }))
+      .then(({ res, json }) => {
+        if (!res.ok) return
+        setAccountOptions(Array.isArray(json.accounts) ? json.accounts : [])
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted) setAccountOptionsLoading(false)
+      })
+    return () => controller.abort()
+  }, [data])
+
+  useEffect(() => {
+    if (!toast) return
+    const timer = setTimeout(() => setToast(null), 6000)
+    return () => clearTimeout(timer)
+  }, [toast])
+
+  const updateParams = useCallback((mutate: (params: URLSearchParams) => void) => {
+    const params = new URLSearchParams(queryString)
+    mutate(params)
+    const next = params.toString()
+    router.replace(next ? `/analytics?${next}` : '/analytics', { scroll: false })
+  }, [queryString, router])
+
+  const setFilter = useCallback((key: string, value: string) => {
+    updateParams(params => {
+      if (value) params.set(key, value)
+      else params.delete(key)
+      if (key === 'brandId' || key === 'platform') params.delete('accountId')
+      params.delete('brandsPage')
+      params.delete('freshnessPage')
+      params.delete('contentPage')
+    })
+  }, [updateParams])
+
+  const setPage = useCallback((key: 'brandsPage' | 'freshnessPage' | 'contentPage', page: number) => {
+    updateParams(params => {
+      if (page > 1) params.set(key, String(page))
+      else params.delete(key)
+    })
+  }, [updateParams])
+
+  const setPreset = useCallback((days: number) => {
+    updateParams(params => {
+      const to = todayUtc()
+      params.set('from', addDaysIso(to, -(days - 1)))
+      params.set('to', to)
+      params.delete('brandsPage')
+      params.delete('freshnessPage')
+      params.delete('contentPage')
+    })
+  }, [updateParams])
+
+  const clearFilters = useCallback(() => {
+    router.replace('/analytics', { scroll: false })
+  }, [router])
+
+  const handleSync = useCallback(async () => {
+    setSyncing(true)
+    try {
+      const body: Record<string, string> = { mode: 'MANUAL' }
+      if (data?.filters.accountId) body.accountId = data.filters.accountId
+      else if (data?.filters.brandId) body.brandId = data.filters.brandId
+      const res = await fetch('/api/analytics/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setToast({ text: json.error || 'Could not queue analytics sync.', error: true })
+        return
+      }
+      const queued = Array.isArray(json.queued) ? json.queued.length : 0
+      const skipped = Array.isArray(json.skipped) ? json.skipped.length : 0
+      setToast({
+        text: `Queued ${queued} sync job${queued === 1 ? '' : 's'}${skipped ? ` · ${skipped} provider${skipped === 1 ? '' : 's'} blocked` : ''}. Refresh shortly for new snapshots.`,
+      })
+      setTimeout(() => { void refreshData() }, 1800)
+    } catch {
+      setToast({ text: 'Could not queue analytics sync.', error: true })
+    } finally {
+      setSyncing(false)
+    }
+  }, [data, refreshData])
+
+  const filters = useMemo(() => ({
+    from: searchParams.get('from') ?? '',
+    to: searchParams.get('to') ?? '',
+    brandId: searchParams.get('brandId') ?? '',
+    platform: searchParams.get('platform') ?? '',
+    accountId: searchParams.get('accountId') ?? '',
+  }), [searchParams])
+
+  const effectiveAccountOptions = useMemo(() => {
+    if (accountOptions.length > 0) return accountOptions
+    const legacy = data?.options.accounts ?? []
+    return legacy.filter(account => {
+      if (filters.brandId && account.brandId !== filters.brandId) return false
+      if (filters.platform && account.platform !== filters.platform) return false
+      return true
+    })
+  }, [accountOptions, data, filters.brandId, filters.platform])
+
+  if (loading && !data) {
+    return <div className={styles.loading}>Loading analytics…</div>
+  }
+  if (error && !data) {
+    return (
+      <div className={styles.page}>
+        <div className={styles.pageError}>
+          {error}
+          <div style={{ marginTop: 10 }}>
+            <button className={styles.button} onClick={() => void refreshData()}>Retry</button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+  if (!data) return null
+
+  const kpiMap = new Map(data.kpis.map(metric => [metric.metricKey, metric]))
+  const providerDataAvailable = data.freshness.summary.accountsWithData > 0
+  const hasAnyFilter = Boolean(filters.brandId || filters.platform || filters.accountId || filters.from || filters.to)
+  const lastSuccess = data.freshness.summary.lastSuccessAt
+
+  return (
+    <div className={styles.page}>
+      <div className={styles.header}>
+        <div>
+          <h1 className={styles.title}>Analytics</h1>
+          <p className={styles.subtitle}>
+            Executive social intelligence · {data.period.from} to {data.period.to} (UTC) · comparing {data.period.previous.from} to {data.period.previous.to}
+          </p>
+        </div>
+        <div className={styles.headerActions}>
+          <span className={`${styles.chip} ${lastSuccess ? styles.chipGood : styles.chipWarn}`}>
+            {lastSuccess ? `Synced ${formatDateTime(lastSuccess)}` : 'No provider sync yet'}
+          </span>
+          <button className={styles.button} onClick={() => void refreshData()} disabled={refreshing || loading}>
+            {refreshing ? 'Refreshing…' : 'Refresh'}
+          </button>
+          <button className={`${styles.button} ${styles.buttonPrimary}`} onClick={() => void handleSync()} disabled={syncing}>
+            {syncing ? 'Queueing…' : 'Sync now'}
+          </button>
+        </div>
+      </div>
+
+      {data.dataOrigin === 'fixture' && (
+        <div className={styles.banner}>
+          <strong>Development fixtures</strong>
+          <span>This dashboard is showing isolated fixture data for development/testing. It is not production data.</span>
+        </div>
+      )}
+
+      <div className={styles.toolbar}>
+        <div className={styles.filterGroup}>
+          <span className={styles.filterLabel}>Date range</span>
+          <div className={styles.presets}>
+            {[7, 30, 90].map(days => (
+              <button
+                key={days}
+                className={`${styles.presetButton} ${!filters.from && !filters.to && days === 30 ? styles.presetButtonActive : ''}`}
+                onClick={() => setPreset(days)}
+              >
+                {days}D
+              </button>
+            ))}
+          </div>
+        </div>
+        <label className={styles.filterGroup}>
+          <span className={styles.filterLabel}>From</span>
+          <input
+            className={styles.input}
+            type="date"
+            value={filters.from || data.period.from}
+            onChange={event => setFilter('from', event.target.value)}
+          />
+        </label>
+        <label className={styles.filterGroup}>
+          <span className={styles.filterLabel}>To</span>
+          <input
+            className={styles.input}
+            type="date"
+            value={filters.to || data.period.to}
+            onChange={event => setFilter('to', event.target.value)}
+          />
+        </label>
+        <label className={styles.filterGroup}>
+          <span className={styles.filterLabel}>Brand</span>
+          <select className={styles.select} value={filters.brandId} onChange={event => setFilter('brandId', event.target.value)}>
+            <option value="">All brands</option>
+            {data.options.brands.map(brand => (
+              <option key={brand.id} value={brand.id}>{brand.name} ({brand.accountCount})</option>
+            ))}
+          </select>
+        </label>
+        <label className={styles.filterGroup}>
+          <span className={styles.filterLabel}>Platform</span>
+          <select className={styles.select} value={filters.platform} onChange={event => setFilter('platform', event.target.value)}>
+            <option value="">All platforms</option>
+            {data.options.platforms.map(platform => (
+              <option key={platform} value={platform}>{platformMeta(platform).name}</option>
+            ))}
+          </select>
+        </label>
+        <label className={styles.filterGroup}>
+          <span className={styles.filterLabel}>Account</span>
+          <select className={styles.select} value={filters.accountId} onChange={event => setFilter('accountId', event.target.value)}>
+            <option value="">{accountOptionsLoading ? 'Loading accounts…' : 'All accounts'}</option>
+            {effectiveAccountOptions.map(account => (
+              <option key={account.id} value={account.id}>{account.name} ({platformMeta(account.platform).name})</option>
+            ))}
+          </select>
+        </label>
+        {hasAnyFilter && (
+          <button className={styles.button} onClick={clearFilters}>Reset filters</button>
+        )}
+      </div>
+
+      {data.scope.brandId || data.scope.platform || data.scope.accountId ? (
+        <div className={styles.freshnessChips}>
+          <span className={`${styles.chip} ${styles.chipGood}`}>
+            Drilldown: {data.scope.accountName || data.scope.brandName || data.scope.platform || 'Scope'} · {data.scope.accountCount} account{data.scope.accountCount === 1 ? '' : 's'}
+          </span>
+        </div>
+      ) : null}
+
+      {!providerDataAvailable && (
+        <div className={styles.card}>
+          <div className={styles.empty}>
+            <div className={styles.emptyTitle}>No provider analytics collected yet</div>
+            {data.freshness.summary.accountsTotal === 0
+              ? 'Connect social accounts first, then sync supported providers.'
+              : 'Publishing activity and capability blockers are shown below. Sync an available provider to populate follower, engagement and content metrics.'}
+            {data.freshness.summary.accountsTotal > 0 && (
+              <div style={{ marginTop: 10 }}>
+                <button className={`${styles.button} ${styles.buttonPrimary}`} onClick={() => void handleSync()} disabled={syncing}>
+                  {syncing ? 'Queueing…' : 'Sync supported accounts'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className={styles.kpiGrid}>
+        {PRIMARY_KPIS.map(key => {
+          const metric = kpiMap.get(key)
+          return metric ? <KpiCard key={key} metric={metric} /> : null
+        })}
+      </div>
+
+      <div className={styles.sectionGrid}>
+        <div className={styles.card}>
+          <div className={styles.cardHead}>
+            <h2 className={styles.cardTitle}>Audience growth</h2>
+            <span className={styles.cardHint}>Follower snapshots</span>
+          </div>
+          <TrendChart series={data.series.FOLLOWERS} />
+        </div>
+        <div className={styles.card}>
+          <div className={styles.cardHead}>
+            <h2 className={styles.cardTitle}>Impressions trend</h2>
+            <span className={styles.cardHint}>Daily additive flow</span>
+          </div>
+          <TrendChart series={data.series.IMPRESSIONS} />
+        </div>
+        <div className={styles.card}>
+          <div className={styles.cardHead}>
+            <h2 className={styles.cardTitle}>Engagement trend</h2>
+            <span className={styles.cardHint}>Daily additive flow</span>
+          </div>
+          <TrendChart series={data.series.ENGAGEMENTS} />
+        </div>
+      </div>
+
+      <div className={styles.card}>
+        <div className={styles.cardHead}>
+          <h2 className={styles.cardTitle}>Engagement &amp; audience metrics</h2>
+          <span className={styles.cardHint}>Missing provider metrics are shown as —, never zero</span>
+        </div>
+        <div className={styles.metricGrid}>
+          {ENGAGEMENT_KEYS.map(key => {
+            const metric = kpiMap.get(key)
+            if (!metric) return null
+            return (
+              <div key={key} className={styles.metricTile} title={`${metric.description}\n${metric.caveat}`}>
+                <div className={styles.metricTileLabel}>{metric.label}</div>
+                <div className={styles.metricTileValue}>{formatValue(metric.value, metric.unit)}</div>
+                <div className={styles.metricTileLabel} style={{ marginTop: 3 }}>
+                  {metric.coverage.accountsWithData}/{metric.coverage.accountsTotal} accounts
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+
+      <div className={styles.card}>
+        <div className={styles.cardHead}>
+          <h2 className={styles.cardTitle}>Brand comparison</h2>
+          <span className={styles.cardHint}>Followers/reach are sums across accounts, not deduplicated people</span>
+        </div>
+        <ComparisonTable
+          rows={data.brands}
+          kind="brand"
+          onSelectBrand={brandId => setFilter('brandId', brandId)}
+        />
+        <Pager info={data.pagination.brands} onPage={page => setPage('brandsPage', page)} />
+      </div>
+
+      <div className={styles.card}>
+        <div className={styles.cardHead}>
+          <h2 className={styles.cardTitle}>Platform comparison</h2>
+          <span className={styles.cardHint}>Comparisons require matching periods and coverage</span>
+        </div>
+        <ComparisonTable
+          rows={data.platforms}
+          kind="platform"
+          onSelectPlatform={platform => setFilter('platform', platform)}
+        />
+      </div>
+
+      <div className={styles.card}>
+        <div className={styles.cardHead}>
+          <h2 className={styles.cardTitle}>Top-performing content</h2>
+          <span className={styles.cardHint}>Latest content snapshots · provider metric definitions preserved</span>
+        </div>
+        <TopContentTable rows={data.topContent} onSelectAccount={accountId => setFilter('accountId', accountId)} />
+        <Pager info={data.pagination.topContent} onPage={page => setPage('contentPage', page)} />
+      </div>
+
+      <FreshnessPanel data={data} onPage={page => setPage('freshnessPage', page)} />
+
+      <BrandManager onChanged={() => void refreshData()} />
+
+      <PublishingSection data={data} />
+
+      {toast && (
+        <div className={`${styles.toast} ${toast.error ? styles.toastError : ''}`} role="status">
+          {toast.text}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export default function AnalyticsPage() {
+  return (
+    <Suspense fallback={<div className={styles.loading}>Loading analytics…</div>}>
+      <AnalyticsContent />
+    </Suspense>
+  )
 }
