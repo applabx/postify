@@ -516,10 +516,12 @@ interface SyncStatusResponse {
 export function SyncBackfillPanel({
   initialBrandId,
   initialPlatform,
+  brands,
   onChanged,
 }: {
   initialBrandId: string
   initialPlatform: string
+  brands: Array<{ id: string; key?: string; name: string; accountCount?: number }>
   onChanged: () => void
 }) {
   const initialDates = useState(() => defaultBackfillDates())[0]
@@ -726,10 +728,10 @@ export function SyncBackfillPanel({
           <span className={styles.filterLabel}>Backfill brand</span>
           <select className={styles.select} value={brandFilter} onChange={event => { setBrandFilter(event.target.value); setPage(1) }} aria-label="Backfill brand filter">
             <option value="">All brands</option>
-            {(backfill?.items ?? []).length > 0 && [...new Map((backfill?.items ?? []).filter(item => item.brandId).map(item => [item.brandId as string, item.brandName ?? item.brandId])).entries()].map(([id, name]) => (
-              <option key={id} value={id}>{name}</option>
+            {brands.map(brand => (
+              <option key={brand.id} value={brand.id}>{brand.name}{brand.accountCount !== undefined ? ` (${brand.accountCount})` : ''}</option>
             ))}
-            {brandFilter && !(backfill?.items ?? []).some(item => item.brandId === brandFilter) && <option value={brandFilter}>Selected brand</option>}
+            {brandFilter && !brands.some(brand => brand.id === brandFilter || brand.key === brandFilter) && <option value={brandFilter}>Selected brand</option>}
           </select>
         </label>
         <label className={styles.filterGroup}>

@@ -1,5 +1,34 @@
 # POSTIFY-ANALYTICS-01 — Social Intelligence & Analytics Foundation
 
+# POSTIFY-ANALYTICS-04 — Live operational activation and real portfolio analytics (2026-12-23)
+
+## Production activation results
+
+- Authenticated owner session on `https://postify.applabx.com` (single interactive sign-in) used for read-only production acceptance; all API calls same-origin, no secrets/cookies extracted, no publishing triggered, Facebook paused, X disabled/no paid calls.
+- 28 connected accounts: 24 LinkedIn Company Pages, 1 LinkedIn Personal (`r_member_postAnalytics` missing), 1 Threads (`threads_manage_insights` missing), 1 Telegram channel `9cv9 Official`, 1 Facebook Page inactive/policy paused. 0 persisted explicit Brand rows; effective brands OpenClaw `9cv9` (3 accounts: LinkedIn Vietnam Page, Threads, Telegram) + virtual Default brand (25). 0 active inventory records (all 28 connected accounts still unregistered in inventory; acceptance test record created via UI, verified excluded from KPI totals, then archived).
+- Live activation: 25/28 accounts analytics-active with genuine production data = 24 LinkedIn Pages + Telegram; 3 blocked (LinkedIn Personal missing scope, Threads missing scope, Facebook inactive/paused). 4 LinkedIn Pages have partial coverage (`9cv9 UAE`, `Invest Vietnam`, `Nghe Dev Tech Community`, `Sunny & AnhAnh Productions`) only because LinkedIn rejects `ugcPost` post-statistics queries (HTTP 400 param validation; documented parameter not implemented by LinkedIn); org-level daily metrics remain complete and unsupported post-level metrics stay null/missing rather than zero.
+- Historical backfill (90d `2026-09-25` → `2026-12-23`): 25/25 eligible accounts terminal — 21 COMPLETED, 4 COMPLETED with warnings, 0 FAILED, 0 in progress; 40,653 posts discovered / 40,651 imported; 41,924 metric rows; earliest content `2018-06-25`, earliest metric `2026-09-25`. Resumable cursor chunking and idempotent upserts verified live.
+- 30D dashboard totals (`2026-11-24` → `2026-12-23`, prior `2026-10-25` → `2026-11-23`): followers 178,951 (25 accounts, sum-not-deduped caveat), impressions 20,357 (24 accounts; prior 48,215), engagements 376 (24; prior 412), likes 329, comments 0, shares -3 (provider net-removal corrections, preserved), link clicks 50, profile views 307, follower gains 51, weighted engagement rate 1.85%, REACH/NET_FOLLOWER_GROWTH/FOLLOWER_LOSSES null, publishing activity 3 existing Postify posts. Brand isolation: 9cv9 13,067 followers / 2,597 impressions / 61 engagements / 3 publishing; Default 165,884 / 17,760 / 315 / 0; sums match total.
+- Authoritative reconciliation: public LinkedIn pages show 13,065 followers for `9cv9 | Vietnam Number One Career Platform` (stored 13,065) and 5,341 for `9cv9 Tech Hiring and Offshoring` (stored 5,341). Lifetime content metrics stay in `ContentMetricSnapshot` separate from org daily `MetricDailyAggregate`; no double counting. Negative provider daily shareCount values are retained as provider corrections and derived engagement reflects components.
+
+## Live collector/control fixes
+
+- **LinkedIn Page** (`lib/analytics/collectors/linkedin.ts`): versioned APIs require raw Rest.li 2.0 tuple syntax for `timeIntervals` (parentheses/commas/colons unescaped, URN encoded); `shares=List(...)` raw query with encoded URNs and compatibility retry; `ugcPosts` query skipped with explicit `post_statistics_ugc_unsupported` warning instead of sending known-rejected request twice; `getElement` degrades optional endpoint 400s only where configured, 401/429/5xx still propagate. `/api/analytics/sync` now returns sanitized `warnings` from run metadata.
+- **Backfill controls** (`lib/analytics/backfill.ts`, `contracts.ts`, `app/analytics/panels.tsx`): terminal `PARTIAL` (no cursor + `backfillCompletedAt`) excluded from `inProgress`, `canCancel=false`, `canResume=false`; summary includes `partial`; `resume` action skips COMPLETED/IDLE/QUEUED/RUNNING/CANCELLING and completed-with-warnings accounts instead of requeueing everything.
+- **Brand/portfolio UI** (`lib/analytics/portfolio.ts`, `app/analytics/page.tsx`, `panels.tsx`): portfolio brand options include virtual Default brand (so portfolio filter matches top-level filter) while `brandsTotal` still excludes virtual default; sync/backfill brand selector uses dashboard brand options rather than only brands present on the current 10-row page.
+
+## Verification and performance (production)
+
+- `npx tsc --noEmit`, `npm run lint:gate` (28/29), analytics suite 48/48, webpack production build pass; released through phase `auto-merge`/CI/Container Scan/Release/Coolify PR #120; production `/api/health` shows db/redis/queue/worker healthy and queue 0 waiting/active/failed.
+- Authenticated API samples (`cache: no-store`): `/api/analytics` 30D 3.13 s cold then 0.62–0.65 s (78 KB); `/api/analytics/portfolio?pageSize=100` ~0.4 s (42 KB); `/api/analytics/sync` ~0.34 s (35 KB); `/api/analytics/backfill?pageSize=10` 0.37–0.67 s (11 KB); `/api/analytics/provider-actions` 0.33–0.65 s (29 KB). Dashboard at 773 CSS px: zero horizontal overflow, no fixture banner; controls verified (date ranges/comparisons, brand/platform/account isolation, coverage tiles/drilldown, inventory add/archive exclusion, 12-provider activation center, sync/backfill controls, resume-noop).
+- Redaction edges preserved: no tokens/secrets in API/UI; inventory test record archived; publishing history unchanged at 3 existing posts (no analytics-triggered publishing). Residual analytics queue has 24 historical failed job entries from the pre-fix 12:00 scheduled run while `failedAccounts` is 0; safe to drain/ignore.
+
+## Remaining owner/provider actions
+
+1. LinkedIn Personal: request `r_member_postAnalytics`, reconnect; Threads: `threads_manage_insights` + reconnect; Instagram/YouTube/TikTok/Pinterest/Bluesky/Tumblr: app credentials/accounts/approvals as applicable; Facebook stays paused; X stays paid-disabled.
+2. Register connected accounts in AccountInventory and assign explicit persistent Brand rows if operational ownership needs them; currently 28 connected accounts are covered automatically and flagged inventory incomplete.
+3. Legacy LinkedIn `ugcPost` post-level metrics remain unavailable from LinkedIn's share-statistics endpoint; no paid third-party API was introduced.
+
 # POSTIFY-ANALYTICS-03 — Live activation readiness, complete portfolio inventory, provider expansion, backfill/sync controls (2026-12-23)
 
 This section supersedes ANALYTICS-01/02 status notes for the increments below. Work continues on `feature/social-analytics` (rebased/merged with master `3dd19d9`, no concurrent account-activation code present in the repo at implementation time).

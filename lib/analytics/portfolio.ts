@@ -496,6 +496,7 @@ export async function buildPortfolioResponse(
   })
   const summary = summarizeCoverage(scopedEntries)
   summary.brandsTotal = loaded.brands.filter(brand => {
+    if (brand.id.startsWith('default:') || brand.key === 'default') return false
     if (params.brandId && brand.id !== params.brandId && brand.key !== params.brandId) return false
     if (params.platform && !scopedEntries.some(entry => entry.platform === params.platform?.toUpperCase() && entry.brandId === brand.id)) return false
     return true
