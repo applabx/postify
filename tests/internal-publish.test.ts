@@ -851,3 +851,51 @@ test('internal publish accepts allowlisted Bluesky destination and returns bsky.
   assert.equal(calls.publishPost.length, 1)
   assert.equal(calls.ingestMedia.length, 0)
 })
+
+test('internal publish accepts allowlisted Tumblr blog destination and returns post URL', async () => {
+  const blog = '9cv9recruitmentagency'
+  const handle = `${blog}.tumblr.com`
+  const accountUrl = `https://${handle}`
+  const caption = `Short Tumblr update https://blog.9cv9.com/top-10-best-human-services-software-for-2027/\n#9cv9`
+  const env = {
+    ...ENV,
+    POSTIFY_INTERNAL_BRANDS: JSON.stringify({
+      '9cv9': brandConfig({
+        platforms: ['tumblr'],
+        accounts: [{
+          postifyAccountId: 'acc_tb', providerAccountId: blog, accountUrl,
+          openclawAccountId: 'tumblr-9cv9-recruitmentagency',
+        }],
+      }),
+    }),
+  }
+  const tbAccount: InternalAccountRow = {
+    id: 'acc_tb', userId: 'user_1', platform: 'TUMBLR', accountType: 'BLOG',
+    externalId: blog, name: '9cv9 Recruitment Agency', handle, isActive: true, tokenExpiry: null,
+  }
+  const tbTarget: InternalTargetRow = {
+    ...SUCCESS_TARGET,
+    externalPostId: '123456', externalUrl: null,
+    socialAccount: { handle },
+  }
+  const { deps, calls } = makeDeps({
+    env,
+    findAccountById: async id => id === 'acc_tb' ? tbAccount : null,
+    findTarget: async () => tbTarget,
+  })
+  const payload = makePayload({
+    platform: 'tumblr',
+    accountId: 'tumblr-9cv9-recruitmentagency',
+    accountUrl,
+    destinationAccountId: 'acc_tb',
+    providerAccountId: blog,
+    caption,
+    mediaUrl: null,
+    mediaHash: null,
+  })
+  const res = await handleInternalPublish(envelopeBody(payload), AUTH, deps)
+  assert.equal(res.status, 201, JSON.stringify(res.body))
+  assert.equal(res.body.platform, 'tumblr')
+  assert.equal(res.body.providerUrl, `https://${handle}/post/123456`)
+  assert.equal(calls.publishPost.length, 1)
+})

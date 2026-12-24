@@ -281,11 +281,13 @@ export async function postToTumblr(params: {
   }
 
   if (params.mediaUrls?.length) {
-    // Prepend image blocks
-    const imageBlocks = params.mediaUrls.map(url => ({
-      type: 'image',
-      media: [{ type: 'image/jpeg', url }],
-    }))
+    // Prepend image blocks with a MIME type matching the URL extension.
+    const imageBlocks = params.mediaUrls.map(url => {
+      const mime = /\.png(?:\?|$)/i.test(url) ? 'image/png'
+        : /\.gif(?:\?|$)/i.test(url) ? 'image/gif'
+          : 'image/jpeg'
+      return { type: 'image', media: [{ type: mime, url }] }
+    })
     postBody.content = [...imageBlocks, ...postBody.content]
   }
 

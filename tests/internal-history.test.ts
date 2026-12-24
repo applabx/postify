@@ -449,3 +449,46 @@ test('internal history authorizes facebook/instagram/bluesky with decrypted Page
   }
   assert.deepEqual(seenTokens, ['fb-page-token', 'ig-page-token'])
 })
+
+test('Tumblr provider history paginates with offset and normalizes posts', async () => {
+  const { fetchTumblrBlogHistory } = await import('../lib/internal-history')
+  const calls: Array<{ blog: string; limit?: number; offset?: number }> = []
+  const page1 = Array.from({ length: 20 }, (_, i) => ({
+    id_string: `100${i}`, type: 'text', summary: `Tumblr post ${i} https://blog.9cv9.com/tumblr-${i}/`,
+    timestamp: 1798000000 + i, post_url: `https://9cv9recruitmentagency.tumblr.com/post/${100 + i}`,
+  }))
+  const page2 = [{
+    id_string: '200', type: 'photo', body: 'Second page post https://blog.9cv9.com/tumblr-200/',
+    timestamp: 1798001000, post_url: 'https://9cv9recruitmentagency.tumblr.com/post/200',
+    photos: [{ alt_sizes: [{ url: 'https://64.media.tumblr.com/a.jpg' }] }],
+  }]
+  const clientFactory = ({ consumerKey, consumerSecret, token, tokenSecret }: any) => {
+    assert.equal(consumerKey, 'ck')
+    assert.equal(consumerSecret, 'cs')
+    assert.equal(token, 'tok')
+    assert.equal(tokenSecret, 'toksecret')
+    return {
+      blogPosts(blog: string, params: any, cb: (err: unknown, data: unknown) => void) {
+        calls.push({ blog, limit: params.limit, offset: params.offset })
+        cb(null, { response: { posts: params.offset === 0 ? page1 : page2, total_posts: 21 } })
+      },
+    }
+  }
+  const res = await fetchTumblrBlogHistory('tok', 'toksecret', '9cv9recruitmentagency', {}, {
+    TUMBLR_CONSUMER_KEY: 'ck', TUMBLR_CONSUMER_SECRET: 'cs',
+  }, clientFactory as any)
+  assert.deepEqual(calls, [
+    { blog: '9cv9recruitmentagency', limit: 20, offset: 0 },
+    { blog: '9cv9recruitmentagency', limit: 20, offset: 20 },
+  ])
+  assert.equal(res.items.length, 21)
+  assert.equal(res.items[0].providerPublicationId, '1000')
+  assert.equal(res.items[0].caption, 'Tumblr post 0 https://blog.9cv9.com/tumblr-0/')
+  assert.equal(res.items[0].url, 'https://9cv9recruitmentagency.tumblr.com/post/100')
+  assert.equal(res.items[20].mediaType, 'photo')
+  assert.deepEqual(res.items[20].mediaIds, ['https://64.media.tumblr.com/a.jpg'])
+  assert.equal(res.coverage.platform, 'tumblr')
+  assert.equal(res.coverage.pages, 2)
+  assert.equal(res.coverage.paginationComplete, true)
+  assert.equal(res.coverage.truncated, false)
+})

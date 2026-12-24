@@ -4,7 +4,9 @@ import { authOptions } from '@/lib/auth'
 import { getLinkedInAuthUrl } from '@/lib/oauth/linkedin'
 import { getMetaAuthUrl } from '@/lib/oauth/meta'
 import { getTwitterAuthUrl, getPinterestAuthUrl } from '@/lib/oauth/platforms'
-import { randomBytes, createHash, createHmac } from 'crypto'
+import { randomBytes, createHash } from 'crypto'
+import { encryptSecret } from '@/lib/secrets'
+import { buildOAuth1Header } from '@/lib/oauth/oauth1'
 import { setOAuthStateCookie } from '@/lib/oauth-state'
 import { redirectTo } from '@/lib/redirect-url'
 import { oauthEvent, oauthError } from '@/lib/oauth/telemetry'
@@ -80,10 +82,21 @@ async function buildAuthUrl(platform: string, state: string) {
     }
 
     case 'tumblr': {
-      // Tumblr OAuth 1.0a — need to get a request token first
-      // Then redirect to authorize URL
-      const tumblrAuthUrl = await getTumblrRequestToken(state)
-      return response(tumblrAuthUrl, platform)
+      // Tumblr OAuth 1.0a — request token + secret are both required to sign
+      // the access-token exchange in the callback.
+      const token = await getTumblrRequestToken(state)
+      if (!token) return NextResponse.redirect(redirectTo('/accounts?error=tumblr_init_failed'))
+      oauthEvent(platform, 'start', 'redirect')
+      const res = NextResponse.redirect(token.authorizeUrl)
+      setOAuthStateCookie(res, platform, state)
+      res.cookies.set('tumblr_request_secret', encryptSecret(`${token.oauthToken}:${token.oauthTokenSecret}`), {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        maxAge: 600,
+        path: '/',
+      })
+      return res
     }
 
     case 'bluesky': {
@@ -98,50 +111,32 @@ async function buildAuthUrl(platform: string, state: string) {
   }
 }
 
-// Tumblr OAuth 1.0a - get request token then build authorize URL
-async function getTumblrRequestToken(state: string): Promise<string> {
+// Tumblr OAuth 1.0a - get a request token then build the authorize URL.
+async function getTumblrRequestToken(state: string): Promise<{ oauthToken: string; oauthTokenSecret: string; authorizeUrl: string } | null> {
   const axios = (await import('axios')).default
-
-  const timestamp = Math.floor(Date.now() / 1000).toString()
-  const nonce = randomBytes(16).toString('hex')
   const callbackUrl = `${process.env.NEXT_PUBLIC_APP_URL}/api/oauth/tumblr/callback?state=${state}`
-
-  const params: Record<string, string> = {
-    oauth_callback: callbackUrl,
-    oauth_consumer_key: process.env.TUMBLR_CONSUMER_KEY!,
-    oauth_nonce: nonce,
-    oauth_signature_method: 'HMAC-SHA1',
-    oauth_timestamp: timestamp,
-    oauth_version: '1.0',
-  }
-
-  const baseString = [
-    'POST',
-    encodeURIComponent('https://www.tumblr.com/oauth/request_token'),
-    encodeURIComponent(
-      Object.keys(params).sort().map(k => `${k}=${params[k]}`).join('&')
-    ),
-  ].join('&')
-
-  const signingKey = `${encodeURIComponent(process.env.TUMBLR_CONSUMER_SECRET!)}&`
-  const signature = createHmac('sha1', signingKey).update(baseString).digest('base64')
-  params.oauth_signature = signature
-
-  const authHeader =
-    'OAuth ' +
-    Object.keys(params).sort().map(k => `${k}="${encodeURIComponent(params[k])}"`).join(', ')
-
-  const res = await axios.post(
-    'https://www.tumblr.com/oauth/request_token',
-    null,
-    { headers: { Authorization: authHeader } }
-  ).catch(() => null)
-
-  if (!res?.data) {
-    return `${process.env.NEXT_PUBLIC_APP_URL}/accounts?error=tumblr_init_failed`
-  }
-
-  const resultParams = new URLSearchParams(res.data)
+  const requestUrl = 'https://www.tumblr.com/oauth/request_token'
+  const header = buildOAuth1Header({
+    method: 'POST',
+    url: requestUrl,
+    consumerKey: process.env.TUMBLR_CONSUMER_KEY!,
+    consumerSecret: process.env.TUMBLR_CONSUMER_SECRET!,
+    extraParams: { oauth_callback: callbackUrl },
+  })
+  const res = await axios.post(requestUrl, null, {
+    headers: { Authorization: header },
+    timeout: 20_000,
+  }).catch(() => null)
+  if (!res?.data) return null
+  const resultParams = typeof res.data === 'string'
+    ? new URLSearchParams(res.data)
+    : new URLSearchParams(Object.entries(res.data as Record<string, string>).map(([k, v]) => [k, String(v)]))
   const oauthToken = resultParams.get('oauth_token')
-  return `https://www.tumblr.com/oauth/authorize?oauth_token=${oauthToken}`
+  const oauthTokenSecret = resultParams.get('oauth_token_secret')
+  if (!oauthToken || !oauthTokenSecret) return null
+  return {
+    oauthToken,
+    oauthTokenSecret,
+    authorizeUrl: `https://www.tumblr.com/oauth/authorize?oauth_token=${encodeURIComponent(oauthToken)}`,
+  }
 }
