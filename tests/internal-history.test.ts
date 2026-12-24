@@ -232,3 +232,220 @@ test('Threads provider history follows cursors and normalizes fields', async () 
     http.defaults.adapter = original
   }
 })
+
+test('Facebook Page provider history follows cursors and normalizes posts', async () => {
+  const original = http.defaults.adapter
+  const afters: string[] = []
+  http.defaults.adapter = (async (config: any) => {
+    assert.equal(config.method, 'get')
+    assert.match(String(config.url), /^https:\/\/graph\.facebook\.com\/v23\.0\/1782279662065630\/posts$/)
+    assert.match(String(config.headers.Authorization), /^Bearer /)
+    afters.push(String(config.params.after ?? 'first'))
+    if (!config.params.after) {
+      return {
+        data: {
+          data: [{
+            id: '1782279662065630_101',
+            message: 'Page post https://blog.9cv9.com/page-history/',
+            created_time: '2026-12-20T10:00:00+0000',
+            permalink_url: 'https://www.facebook.com/1782279662065630/posts/101',
+            full_picture: 'https://scontent.example/pic.jpg',
+            attachments: { data: [{ type: 'photo', media_type: 'photo', url: 'https://blog.9cv9.com/page-history/' }] },
+          }],
+          paging: { cursors: { after: 'fb-cursor-2' }, next: 'https://graph.facebook.com/v23.0/next' },
+        },
+        status: 200, headers: {}, config,
+      }
+    }
+    return {
+      data: {
+        data: [{
+          id: '1782279662065630_102',
+          created_time: '2026-12-21T10:00:00+0000',
+          permalink_url: 'https://www.facebook.com/1782279662065630/posts/102',
+        }],
+      },
+      status: 200, headers: {}, config,
+    }
+  }) as any
+  try {
+    const { fetchFacebookPageHistory } = await import('../lib/internal-history')
+    const res = await fetchFacebookPageHistory('page-token', '1782279662065630', {})
+    assert.deepEqual(afters, ['first', 'fb-cursor-2'])
+    assert.equal(res.items.length, 2)
+    assert.equal(res.items[0].caption, 'Page post https://blog.9cv9.com/page-history/')
+    assert.equal(res.items[0].publishedAt, '2026-12-20T10:00:00.000Z')
+    assert.deepEqual(res.items[0].mediaIds, ['https://scontent.example/pic.jpg'])
+    assert.equal(res.items[0].mediaType, 'photo')
+    assert.deepEqual(res.items[0].links, ['https://blog.9cv9.com/page-history/'])
+    assert.equal(res.coverage.platform, 'facebook')
+    assert.equal(res.coverage.pages, 2)
+    assert.equal(res.coverage.paginationComplete, true)
+  } finally {
+    http.defaults.adapter = original
+  }
+})
+
+test('Instagram provider history follows cursors and normalizes media', async () => {
+  const original = http.defaults.adapter
+  const afters: string[] = []
+  http.defaults.adapter = (async (config: any) => {
+    assert.equal(config.method, 'get')
+    assert.match(String(config.url), /^https:\/\/graph\.facebook\.com\/v23\.0\/17841444379383183\/media$/)
+    afters.push(String(config.params.after ?? 'first'))
+    if (!config.params.after) {
+      return {
+        data: {
+          data: [{
+            id: 'ig-1',
+            caption: 'Instagram post https://blog.9cv9.com/ig-history/',
+            permalink: 'https://www.instagram.com/p/ABC123/',
+            timestamp: '2026-12-20T10:00:00+0000',
+            media_type: 'IMAGE',
+            media_url: 'https://scontent.example/ig.jpg',
+          }],
+          paging: { cursors: { after: 'ig-cursor-2' }, next: 'https://graph.facebook.com/v23.0/next' },
+        },
+        status: 200, headers: {}, config,
+      }
+    }
+    return {
+      data: { data: [{ id: 'ig-2', caption: 'Second', timestamp: '2026-12-21T10:00:00+0000', media_type: 'VIDEO', thumbnail_url: 'https://scontent.example/thumb.jpg' }] },
+      status: 200, headers: {}, config,
+    }
+  }) as any
+  try {
+    const { fetchInstagramUserHistory } = await import('../lib/internal-history')
+    const res = await fetchInstagramUserHistory('page-token', '17841444379383183', {})
+    assert.deepEqual(afters, ['first', 'ig-cursor-2'])
+    assert.equal(res.items.length, 2)
+    assert.equal(res.items[0].url, 'https://www.instagram.com/p/ABC123/')
+    assert.deepEqual(res.items[0].mediaIds, ['https://scontent.example/ig.jpg'])
+    assert.equal(res.items[1].mediaType, 'VIDEO')
+    assert.deepEqual(res.items[1].mediaIds, ['https://scontent.example/thumb.jpg'])
+    assert.equal(res.coverage.platform, 'instagram')
+    assert.equal(res.coverage.pages, 2)
+  } finally {
+    http.defaults.adapter = original
+  }
+})
+
+test('Bluesky provider history uses public AppView, skips reposts/replies and maps media', async () => {
+  const original = http.defaults.adapter
+  const cursors: string[] = []
+  const did = 'did:plc:zpueuw2rkwmbzunwgvmkrt5u'
+  http.defaults.adapter = (async (config: any) => {
+    assert.equal(config.method, 'get')
+    assert.equal(String(config.url), 'https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed')
+    assert.equal(config.params.actor, did)
+    assert.equal(config.params.filter, 'posts_no_replies')
+    cursors.push(String(config.params.cursor ?? 'first'))
+    if (!config.params.cursor) {
+      return {
+        data: {
+          feed: [
+            {
+              post: {
+                uri: `at://${did}/app.bsky.feed.post/3kabc`,
+                author: { did, handle: '9cv9recruitment.bsky.social' },
+                record: { text: 'Bluesky post blog.9cv9.com/top-10-best-...', createdAt: '2026-12-20T10:00:00.000Z', facets: [{ features: [{ $type: 'app.bsky.richtext.facet#link', uri: 'https://blog.9cv9.com/bsky-history/' }] }] },
+                indexedAt: '2026-12-20T10:00:01.000Z',
+                embed: { $type: 'app.bsky.embed.images#view', images: [{ fullsize: 'https://cdn.bsky.app/img.jpg' }] },
+              },
+            },
+            {
+              reason: { $type: 'app.bsky.feed.defs#reasonRepost' },
+              post: { uri: `at://${did}/app.bsky.feed.post/repost`, author: { did: 'did:plc:other' }, record: { text: 'repost' } },
+            },
+            {
+              post: {
+                uri: `at://${did}/app.bsky.feed.post/reply`,
+                author: { did, handle: '9cv9recruitment.bsky.social' },
+                record: { text: 'reply', reply: { parent: {} } },
+              },
+            },
+          ],
+          cursor: 'bsky-cursor-2',
+        },
+        status: 200, headers: {}, config,
+      }
+    }
+    return {
+      data: {
+        feed: [{
+          post: {
+            uri: `at://${did}/app.bsky.feed.post/3kdef`,
+            author: { did, handle: '9cv9recruitment.bsky.social' },
+            record: { text: 'Second post', createdAt: '2026-12-21T10:00:00.000Z' },
+          },
+        }],
+      },
+      status: 200, headers: {}, config,
+    }
+  }) as any
+  try {
+    const { fetchBlueskyAuthorHistory } = await import('../lib/internal-history')
+    const res = await fetchBlueskyAuthorHistory('9cv9recruitment.bsky.social', did, {})
+    assert.deepEqual(cursors, ['first', 'bsky-cursor-2'])
+    assert.equal(res.items.length, 2)
+    assert.equal(res.items[0].providerPublicationId, `at://${did}/app.bsky.feed.post/3kabc`)
+    assert.equal(res.items[0].caption, 'Bluesky post blog.9cv9.com/top-10-best-...')
+    assert.deepEqual(res.items[0].links, ['https://blog.9cv9.com/bsky-history/'])
+    assert.equal(res.items[0].url, 'https://bsky.app/profile/9cv9recruitment.bsky.social/post/3kabc')
+    assert.deepEqual(res.items[0].mediaIds, ['https://cdn.bsky.app/img.jpg'])
+    assert.equal(res.items[0].mediaType, 'image')
+    assert.equal(res.coverage.platform, 'bluesky')
+    assert.equal(res.coverage.pages, 2)
+  } finally {
+    http.defaults.adapter = original
+  }
+})
+
+test('internal history authorizes facebook/instagram/bluesky with decrypted Page tokens', async () => {
+  const env = {
+    ...ENV,
+    POSTIFY_INTERNAL_BRANDS: JSON.stringify({
+      '9cv9': {
+        ...BRANDS['9cv9'],
+        platforms: ['linkedin', 'threads', 'facebook', 'instagram', 'bluesky'],
+        accounts: [
+          ...BRANDS['9cv9'].accounts,
+          { postifyAccountId: 'acc_fb', providerAccountId: '1782279662065630', accountUrl: 'https://www.facebook.com/1782279662065630', openclawAccountId: 'facebook-9cv9-singapore' },
+          { postifyAccountId: 'acc_ig', providerAccountId: '17841444379383183', accountUrl: 'https://www.instagram.com/9cv9official/', openclawAccountId: 'instagram-9cv9-official' },
+          { postifyAccountId: 'acc_bsky', providerAccountId: 'did:plc:zpueuw2rkwmbzunwgvmkrt5u', accountUrl: 'https://bsky.app/profile/9cv9recruitment.bsky.social', openclawAccountId: 'bluesky-9cv9-recruitment' },
+        ],
+      },
+    }),
+  }
+  const accounts: Record<string, any> = {
+    acc_fb: { id: 'acc_fb', userId: 'user_1', platform: 'FACEBOOK', accountType: 'PAGE', externalId: '1782279662065630', name: '9cv9 Singapore', handle: null, isActive: true, tokenExpiry: null, accessToken: encryptSecret('user-token'), refreshToken: null, pageId: '1782279662065630', pageToken: encryptSecret('fb-page-token') },
+    acc_ig: { id: 'acc_ig', userId: 'user_1', platform: 'INSTAGRAM', accountType: 'PERSONAL', externalId: '17841444379383183', name: '9cv9', handle: '9cv9official', isActive: true, tokenExpiry: null, accessToken: encryptSecret('user-token'), refreshToken: null, pageId: '1782279662065630', pageToken: encryptSecret('ig-page-token') },
+    acc_bsky: { id: 'acc_bsky', userId: 'user_1', platform: 'BLUESKY', accountType: 'PERSONAL', externalId: 'did:plc:zpueuw2rkwmbzunwgvmkrt5u', name: '9cv9recruitment.bsky.social', handle: '9cv9recruitment.bsky.social', isActive: true, tokenExpiry: new Date(NOW - 1000), accessToken: encryptSecret('expired-bluesky-jwt'), refreshToken: null },
+  }
+  const seenTokens: string[] = []
+  const stub = (platform: string) => async () => ({
+    items: [{ providerPublicationId: 'p1', caption: `${platform} history https://blog.9cv9.com/${platform}/`, publishedAt: '2026-12-20T10:00:00.000Z', url: `https://example.test/${platform}/p1`, mediaIds: [], mediaType: 'text' }],
+    coverage: { platform, pages: 1, retrieved: 1, pageSize: 100, truncated: false, paginationComplete: true, incremental: false, stopAtIdFound: null, incrementalComplete: null, startOffset: 0, nextStart: null, missingFields: { caption: 0, publishedAt: 0, url: 0, media: 1 }, oldestPublishedAt: '2026-12-20T10:00:00.000Z', newestPublishedAt: '2026-12-20T10:00:00.000Z', notes: [] },
+  })
+  const deps = {
+    env,
+    now: () => NOW,
+    findOwnerByEmail: async () => ({ id: 'user_1' }),
+    findAccountById: async (id: string) => accounts[id] ?? null,
+    fetchFacebookHistory: async (token: string) => { seenTokens.push(token); return stub('facebook')() },
+    fetchInstagramHistory: async (token: string) => { seenTokens.push(token); return stub('instagram')() },
+    fetchBlueskyHistory: async () => stub('bluesky')(),
+    logError: () => {},
+  }
+  for (const [platform, id, provider] of [
+    ['facebook', 'acc_fb', '1782279662065630'],
+    ['instagram', 'acc_ig', '17841444379383183'],
+    ['bluesky', 'acc_bsky', 'did:plc:zpueuw2rkwmbzunwgvmkrt5u'],
+  ] as const) {
+    const res = await handleInternalHistory({ brandId: '9cv9', platform, postifyAccountId: id, providerAccountId: provider }, AUTH, deps)
+    assert.equal(res.status, 200, JSON.stringify(res.body))
+    assert.equal(res.body.platform, platform)
+    assert.equal((res.body.items as any[]).length, 1)
+  }
+  assert.deepEqual(seenTokens, ['fb-page-token', 'ig-page-token'])
+})

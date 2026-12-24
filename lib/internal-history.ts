@@ -6,6 +6,7 @@ import { http } from './oauth/http'
 import { linkedInApiVersion } from './oauth/linkedin'
 import { loadInternalBrands, type InternalAccountRow, type InternalApiResponse } from './internal-publish'
 import { fetchTelegramChannelHistory, type TelegramHistoryInput } from './telegram-tracking'
+import { blueskyPostUrl } from './oauth/bluesky'
 
 /**
  * Read-only provider publication-history retrieval for OpenClaw duplication
@@ -19,7 +20,7 @@ type Env = Record<string, string | undefined>
 
 const HistoryRequestSchema = z.object({
   brandId: z.string().min(1).max(64),
-  platform: z.enum(['linkedin', 'threads', 'telegram']),
+  platform: z.enum(['linkedin', 'threads', 'telegram', 'facebook', 'instagram', 'bluesky']),
   postifyAccountId: z.string().min(1).max(128),
   providerAccountId: z.string().min(1).max(256),
   maxPages: z.number().int().min(1).max(200).optional(),
@@ -71,7 +72,13 @@ export type HistoryCoverage = {
 
 export type ProviderHistoryResult = { items: HistoryItem[]; coverage: Omit<HistoryCoverage, 'fetchedAt' | 'permissionsStatus'> }
 
-type HistoryAccountRow = InternalAccountRow & { userId: string; accessToken: string; refreshToken: string | null }
+type HistoryAccountRow = InternalAccountRow & {
+  userId: string
+  accessToken: string
+  refreshToken: string | null
+  pageId?: string | null
+  pageToken?: string | null
+}
 
 export type InternalHistoryDeps = {
   env?: Env
@@ -81,6 +88,9 @@ export type InternalHistoryDeps = {
   fetchLinkedInHistory?: (accessToken: string, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string; startOffset?: number }) => Promise<ProviderHistoryResult>
   fetchThreadsHistory?: (accessToken: string, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string; startOffset?: number }) => Promise<ProviderHistoryResult>
   fetchTelegramHistory?: (input: TelegramHistoryInput) => Promise<ProviderHistoryResult>
+  fetchFacebookHistory?: (pageToken: string, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string; startOffset?: number }, env?: Env) => Promise<ProviderHistoryResult>
+  fetchInstagramHistory?: (pageToken: string, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string; startOffset?: number }, env?: Env) => Promise<ProviderHistoryResult>
+  fetchBlueskyHistory?: (handle: string | null, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string; startOffset?: number }, env?: Env) => Promise<ProviderHistoryResult>
   logError?: (message: string, error: unknown) => void
 }
 
@@ -115,6 +125,8 @@ function defaultFindAccountById(id: string): Promise<HistoryAccountRow | null> {
       tokenExpiry: true,
       accessToken: true,
       refreshToken: true,
+      pageId: true,
+      pageToken: true,
     },
   })
 }
@@ -363,6 +375,321 @@ export async function fetchThreadsUserHistory(
   }
 }
 
+function metaGraphBase(env: Env = {}): string {
+  const origin = (env.META_GRAPH_ORIGIN || process.env.META_GRAPH_ORIGIN || 'https://graph.facebook.com').replace(/\/+$/, '')
+  const version = env.META_GRAPH_VERSION || process.env.META_GRAPH_VERSION || 'v23.0'
+  return `${origin}/${version}`
+}
+
+function cursorHistoryResult(params: {
+  platform: string
+  items: HistoryItem[]
+  pages: number
+  pageSize: number
+  truncated: boolean
+  paginationComplete: boolean
+  incremental: boolean
+  stopAtIdFound: boolean | null
+  missingFields: { caption: number; publishedAt: number; url: number; media: number }
+}): ProviderHistoryResult {
+  const dates = params.items.map(i => i.publishedAt).filter((v): v is string => Boolean(v)).sort()
+  const notes = params.truncated ? ['pagination_cap_reached'] : []
+  if (params.incremental) notes.push(params.stopAtIdFound ? 'incremental_stop_at_known_id' : 'incremental_stop_id_not_reached')
+  return {
+    items: params.items,
+    coverage: {
+      platform: params.platform,
+      pages: params.pages,
+      retrieved: params.items.length,
+      pageSize: params.pageSize,
+      truncated: params.truncated,
+      paginationComplete: params.paginationComplete,
+      incremental: params.incremental,
+      stopAtIdFound: params.stopAtIdFound,
+      incrementalComplete: params.incremental ? Boolean(params.stopAtIdFound) : null,
+      startOffset: 0,
+      nextStart: null,
+      missingFields: params.missingFields,
+      oldestPublishedAt: dates[0] ?? null,
+      newestPublishedAt: dates[dates.length - 1] ?? null,
+      notes,
+    },
+  }
+}
+
+/** Fetch a Facebook Page's published posts via Graph API with cursor pagination. */
+export async function fetchFacebookPageHistory(
+  pageToken: string,
+  providerAccountId: string,
+  options: { maxPages?: number; stopAtId?: string; startOffset?: number } = {},
+  env: Env = process.env,
+): Promise<ProviderHistoryResult> {
+  const maxPages = options.maxPages ?? 100
+  const pageSize = 100
+  const stopAtId = options.stopAtId
+  let stopAtIdFound = stopAtId ? false : null
+  const items: HistoryItem[] = []
+  const seen = new Set<string>()
+  const missing = { caption: 0, publishedAt: 0, url: 0, media: 0 }
+  let pages = 0
+  let truncated = false
+  let paginationComplete = true
+  let after: string | undefined
+  const base = metaGraphBase(env)
+
+  while (pages < maxPages) {
+    const res = await http.get(`${base}/${encodeURIComponent(providerAccountId)}/posts`, {
+      headers: { Authorization: `Bearer ${pageToken}` },
+      params: {
+        fields: 'id,message,created_time,permalink_url,full_picture,attachments{type,media_type,url}',
+        limit: pageSize,
+        ...(after ? { after } : {}),
+      },
+      timeout: 20_000,
+      maxRedirects: 0,
+    })
+    pages += 1
+    const data = res.data as {
+      data?: Array<Record<string, unknown>>
+      paging?: { cursors?: { after?: string }; next?: string }
+    } | null
+    const rows = Array.isArray(data?.data) ? data!.data! : []
+    for (const row of rows) {
+      const id = typeof row.id === 'string' ? row.id : ''
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      const caption = typeof row.message === 'string' ? row.message : null
+      const publishedAt = isoFromProviderTimestamp(row.created_time)
+      const url = typeof row.permalink_url === 'string' && row.permalink_url.startsWith('https://') ? row.permalink_url : null
+      const mediaIds = typeof row.full_picture === 'string' && row.full_picture ? [row.full_picture] : []
+      const attachments = row.attachments as { data?: Array<Record<string, unknown>> } | undefined
+      const attachmentType = attachments?.data?.[0]?.media_type ?? attachments?.data?.[0]?.type
+      const mediaType = typeof attachmentType === 'string' ? attachmentType : (mediaIds.length ? 'image' : 'text')
+      const linkUrls = new Set<string>()
+      for (const attachment of attachments?.data ?? []) {
+        if (typeof attachment.url === 'string' && /^https?:\/\//i.test(attachment.url)) linkUrls.add(attachment.url)
+      }
+      if (!caption) missing.caption += 1
+      if (!publishedAt) missing.publishedAt += 1
+      if (!url) missing.url += 1
+      if (mediaIds.length === 0) missing.media += 1
+      items.push({
+        providerPublicationId: id, caption, publishedAt, url, mediaIds, mediaType,
+        ...(linkUrls.size ? { links: [...linkUrls] } : {}),
+      })
+    }
+    if (stopAtId && rows.some(row => typeof row.id === 'string' && row.id === stopAtId)) {
+      stopAtIdFound = true
+      break
+    }
+    const nextAfter = data?.paging?.cursors?.after
+    const hasNext = Boolean(data?.paging?.next && nextAfter)
+    if (rows.length === 0 || !hasNext || !nextAfter) break
+    if (pages >= maxPages) { truncated = true; paginationComplete = false; break }
+    after = nextAfter
+  }
+  return cursorHistoryResult({
+    platform: 'facebook', items, pages, pageSize, truncated, paginationComplete,
+    incremental: Boolean(stopAtId), stopAtIdFound, missingFields: missing,
+  })
+}
+
+/** Fetch an Instagram professional account's media via the Page-linked Graph API. */
+export async function fetchInstagramUserHistory(
+  pageToken: string,
+  providerAccountId: string,
+  options: { maxPages?: number; stopAtId?: string; startOffset?: number } = {},
+  env: Env = process.env,
+): Promise<ProviderHistoryResult> {
+  const maxPages = options.maxPages ?? 100
+  const pageSize = 100
+  const stopAtId = options.stopAtId
+  let stopAtIdFound = stopAtId ? false : null
+  const items: HistoryItem[] = []
+  const seen = new Set<string>()
+  const missing = { caption: 0, publishedAt: 0, url: 0, media: 0 }
+  let pages = 0
+  let truncated = false
+  let paginationComplete = true
+  let after: string | undefined
+  const base = metaGraphBase(env)
+
+  while (pages < maxPages) {
+    const res = await http.get(`${base}/${encodeURIComponent(providerAccountId)}/media`, {
+      headers: { Authorization: `Bearer ${pageToken}` },
+      params: {
+        fields: 'id,caption,permalink,timestamp,media_type,media_url,thumbnail_url',
+        limit: pageSize,
+        ...(after ? { after } : {}),
+      },
+      timeout: 20_000,
+      maxRedirects: 0,
+    })
+    pages += 1
+    const data = res.data as {
+      data?: Array<Record<string, unknown>>
+      paging?: { cursors?: { after?: string }; next?: string }
+    } | null
+    const rows = Array.isArray(data?.data) ? data!.data! : []
+    for (const row of rows) {
+      const id = typeof row.id === 'string' ? row.id : ''
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      const caption = typeof row.caption === 'string' ? row.caption : null
+      const publishedAt = isoFromProviderTimestamp(row.timestamp)
+      const url = typeof row.permalink === 'string' && row.permalink.startsWith('https://') ? row.permalink : null
+      const mediaUrl = typeof row.media_url === 'string' && row.media_url ? row.media_url : null
+      const thumbUrl = typeof row.thumbnail_url === 'string' && row.thumbnail_url ? row.thumbnail_url : null
+      const mediaIds = [mediaUrl, thumbUrl].filter((value): value is string => Boolean(value))
+      const mediaType = typeof row.media_type === 'string' ? row.media_type : (mediaIds.length ? 'media' : 'text')
+      if (!caption) missing.caption += 1
+      if (!publishedAt) missing.publishedAt += 1
+      if (!url) missing.url += 1
+      if (mediaIds.length === 0) missing.media += 1
+      items.push({ providerPublicationId: id, caption, publishedAt, url, mediaIds: [...new Set(mediaIds)], mediaType })
+    }
+    if (stopAtId && rows.some(row => typeof row.id === 'string' && row.id === stopAtId)) {
+      stopAtIdFound = true
+      break
+    }
+    const nextAfter = data?.paging?.cursors?.after
+    const hasNext = Boolean(data?.paging?.next && nextAfter)
+    if (rows.length === 0 || !hasNext || !nextAfter) break
+    if (pages >= maxPages) { truncated = true; paginationComplete = false; break }
+    after = nextAfter
+  }
+  return cursorHistoryResult({
+    platform: 'instagram', items, pages, pageSize, truncated, paginationComplete,
+    incremental: Boolean(stopAtId), stopAtIdFound, missingFields: missing,
+  })
+}
+
+function blueskyEmbedMedia(embed: unknown): { mediaIds: string[]; mediaType: string | null } {
+  const ids = new Set<string>()
+  let mediaType: string | null = null
+  const walk = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 4) return
+    const record = node as Record<string, unknown>
+    if (Array.isArray(record.images)) {
+      for (const image of record.images) {
+        if (!image || typeof image !== 'object') continue
+        const img = image as Record<string, unknown>
+        const ref = typeof img.fullsize === 'string' ? img.fullsize
+          : typeof img.thumb === 'string' ? img.thumb
+            : (img.image as Record<string, unknown> | undefined)?.ref
+        const value = typeof ref === 'string' ? ref : (ref && typeof ref === 'object' ? (ref as { $link?: unknown }).$link : null)
+        if (typeof value === 'string' && value) {
+          ids.add(value)
+          if (!mediaType) mediaType = 'image'
+        }
+      }
+    }
+    const videoRef = record.playlist ?? record.thumbnail
+    if (typeof videoRef === 'string' && videoRef) {
+      ids.add(videoRef)
+      if (!mediaType) mediaType = 'video'
+    }
+    if (record.video && typeof record.video === 'object') {
+      if (!mediaType) mediaType = 'video'
+      const video = record.video as Record<string, unknown>
+      const ref = typeof video.playlist === 'string' ? video.playlist : typeof video.thumbnail === 'string' ? video.thumbnail : null
+      if (ref) ids.add(ref)
+    }
+    if (record.media && typeof record.media === 'object') walk(record.media, depth + 1)
+  }
+  walk(embed, 0)
+  return { mediaIds: [...ids].slice(0, 4), mediaType: mediaType ?? (ids.size ? 'media' : null) }
+}
+
+/** Read an account's authored posts from the public Bluesky AppView (no credential needed). */
+export async function fetchBlueskyAuthorHistory(
+  handle: string | null,
+  providerAccountId: string,
+  options: { maxPages?: number; stopAtId?: string; startOffset?: number } = {},
+  env: Env = process.env,
+): Promise<ProviderHistoryResult> {
+  const maxPages = options.maxPages ?? 100
+  const pageSize = 100
+  const stopAtId = options.stopAtId
+  let stopAtIdFound = stopAtId ? false : null
+  const items: HistoryItem[] = []
+  const seen = new Set<string>()
+  const missing = { caption: 0, publishedAt: 0, url: 0, media: 0 }
+  let pages = 0
+  let truncated = false
+  let paginationComplete = true
+  let cursor: string | undefined
+  const origin = (env.BLUESKY_APPVIEW_ORIGIN || process.env.BLUESKY_APPVIEW_ORIGIN || 'https://public.api.bsky.app').replace(/\/+$/, '')
+
+  while (pages < maxPages) {
+    const res = await http.get(`${origin}/xrpc/app.bsky.feed.getAuthorFeed`, {
+      params: {
+        actor: providerAccountId,
+        limit: pageSize,
+        filter: 'posts_no_replies',
+        ...(cursor ? { cursor } : {}),
+      },
+      timeout: 20_000,
+      maxRedirects: 0,
+    })
+    pages += 1
+    const data = res.data as { feed?: Array<Record<string, unknown>>; cursor?: string } | null
+    const rows = Array.isArray(data?.feed) ? data!.feed! : []
+    for (const entry of rows) {
+      if (entry.reason) continue // repost, not authored by this account
+      const post = entry.post as Record<string, unknown> | undefined
+      const author = post?.author as Record<string, unknown> | undefined
+      const record = post?.record as Record<string, unknown> | undefined
+      const uri = typeof post?.uri === 'string' ? post.uri : ''
+      if (!uri || !/^at:\/\//.test(uri) || seen.has(uri)) continue
+      if (author?.did && String(author.did) !== providerAccountId) continue
+      if (record?.reply) continue // replies are not top-level publications
+      seen.add(uri)
+      const caption = typeof record?.text === 'string' ? record.text : null
+      const publishedAt = isoFromProviderTimestamp(record?.createdAt ?? post?.indexedAt)
+      const authorHandle = typeof author?.handle === 'string' ? author.handle : null
+      const url = blueskyPostUrl(uri, handle || authorHandle)
+      const { mediaIds, mediaType } = blueskyEmbedMedia(post?.embed ?? record?.embed)
+      const linkUrls = new Set<string>()
+      const facets = record?.facets
+      if (Array.isArray(facets)) {
+        for (const facet of facets) {
+          const features = (facet as { features?: unknown })?.features
+          if (!Array.isArray(features)) continue
+          for (const feature of features) {
+            const uriValue = (feature as { uri?: unknown })?.uri
+            if (typeof uriValue === 'string' && /^https?:\/\//i.test(uriValue)) linkUrls.add(uriValue)
+          }
+        }
+      }
+      if (!caption) missing.caption += 1
+      if (!publishedAt) missing.publishedAt += 1
+      if (!url) missing.url += 1
+      if (mediaIds.length === 0) missing.media += 1
+      items.push({
+        providerPublicationId: uri, caption, publishedAt, url,
+        mediaIds, mediaType: mediaType ?? (mediaIds.length ? 'media' : 'text'),
+        ...(linkUrls.size ? { links: [...linkUrls] } : {}),
+      })
+    }
+    if (stopAtId && rows.some(entry => {
+      const post = entry.post as Record<string, unknown> | undefined
+      return typeof post?.uri === 'string' && post.uri === stopAtId
+    })) {
+      stopAtIdFound = true
+      break
+    }
+    const nextCursor = typeof data?.cursor === 'string' && data.cursor ? data.cursor : undefined
+    if (rows.length === 0 || !nextCursor) break
+    if (pages >= maxPages) { truncated = true; paginationComplete = false; break }
+    cursor = nextCursor
+  }
+  return cursorHistoryResult({
+    platform: 'bluesky', items, pages, pageSize, truncated, paginationComplete,
+    incremental: Boolean(stopAtId), stopAtIdFound, missingFields: missing,
+  })
+}
+
 function providerFailure(error: unknown): InternalApiResponse {
   const e = error as { response?: { status?: number; headers?: Record<string, string>; data?: unknown }; code?: string }
   const status = e?.response?.status
@@ -415,7 +742,9 @@ export async function handleInternalHistory(
       account.platform.toUpperCase() !== platform.toUpperCase() || account.externalId !== providerAccountId) {
     return response(403, { ok: false, error: 'destination_mismatch', definitive: true })
   }
-  if (account.tokenExpiry && new Date(account.tokenExpiry).getTime() <= nowMs) {
+  // Bluesky history is read from the public AppView and does not need the
+  // short-lived access JWT; publishing refreshes it just-in-time separately.
+  if (platform !== 'bluesky' && account.tokenExpiry && new Date(account.tokenExpiry).getTime() <= nowMs) {
     return response(401, { ok: false, error: 'provider_token_expired', definitive: true })
   }
 
@@ -425,21 +754,38 @@ export async function handleInternalHistory(
   } catch {
     return response(503, { ok: false, error: 'provider_credentials_unreadable', definitive: true })
   }
+  let pageToken = accessToken
+  if ((platform === 'facebook' || platform === 'instagram') && account.pageToken) {
+    try {
+      pageToken = decryptSecret(account.pageToken)
+    } catch {
+      return response(503, { ok: false, error: 'provider_credentials_unreadable', definitive: true })
+    }
+  }
 
   try {
     const opts = { ...(maxPages ? { maxPages } : {}), ...(stopAtId ? { stopAtId } : {}), ...(typeof startOffset === 'number' ? { startOffset } : {}) }
-    const result = platform === 'linkedin'
-      ? await (overrides.fetchLinkedInHistory ?? fetchLinkedInOrganizationHistory)(accessToken, providerAccountId, opts)
-      : platform === 'threads'
-        ? await (overrides.fetchThreadsHistory ?? fetchThreadsUserHistory)(accessToken, providerAccountId, opts)
-        : await (overrides.fetchTelegramHistory ?? fetchTelegramChannelHistory)({
-            account: { ...account, platform: account.platform },
-            botToken: accessToken,
-            providerAccountId,
-            options: opts,
-            env,
-            now: () => nowMs,
-          })
+    let result: ProviderHistoryResult
+    if (platform === 'linkedin') {
+      result = await (overrides.fetchLinkedInHistory ?? fetchLinkedInOrganizationHistory)(accessToken, providerAccountId, opts)
+    } else if (platform === 'threads') {
+      result = await (overrides.fetchThreadsHistory ?? fetchThreadsUserHistory)(accessToken, providerAccountId, opts)
+    } else if (platform === 'telegram') {
+      result = await (overrides.fetchTelegramHistory ?? fetchTelegramChannelHistory)({
+        account: { ...account, platform: account.platform },
+        botToken: accessToken,
+        providerAccountId,
+        options: opts,
+        env,
+        now: () => nowMs,
+      })
+    } else if (platform === 'facebook') {
+      result = await (overrides.fetchFacebookHistory ?? fetchFacebookPageHistory)(pageToken, providerAccountId, opts, env)
+    } else if (platform === 'instagram') {
+      result = await (overrides.fetchInstagramHistory ?? fetchInstagramUserHistory)(pageToken, providerAccountId, opts, env)
+    } else {
+      result = await (overrides.fetchBlueskyHistory ?? fetchBlueskyAuthorHistory)(account.handle, providerAccountId, opts, env)
+    }
     return response(200, {
       ok: true,
       brandId,
