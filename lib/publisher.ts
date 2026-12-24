@@ -720,13 +720,15 @@ async function publishToTarget(
             })
           )
         }
+        const uri = await dispatch(() => postToBluesky({
+          did: acc.externalId,
+          accessJwt: accessToken,
+          text,
+          imageBlobs,
+        }))
         return {
-          externalId: await dispatch(() => postToBluesky({
-            did: acc.externalId,
-            accessJwt: accessToken,
-            text,
-            imageBlobs,
-          })),
+          externalId: uri,
+          externalUrl: blueskyPostUrl(uri, acc.handle) ?? undefined,
         }
       }
 
