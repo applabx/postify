@@ -20,7 +20,7 @@ type Env = Record<string, string | undefined>
 
 const HistoryRequestSchema = z.object({
   brandId: z.string().min(1).max(64),
-  platform: z.enum(['linkedin', 'threads', 'telegram', 'facebook', 'instagram', 'bluesky']),
+  platform: z.enum(['linkedin', 'threads', 'telegram', 'facebook', 'instagram', 'bluesky', 'tumblr']),
   postifyAccountId: z.string().min(1).max(128),
   providerAccountId: z.string().min(1).max(256),
   maxPages: z.number().int().min(1).max(200).optional(),
@@ -91,6 +91,7 @@ export type InternalHistoryDeps = {
   fetchFacebookHistory?: (pageToken: string, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string; startOffset?: number }, env?: Env) => Promise<ProviderHistoryResult>
   fetchInstagramHistory?: (pageToken: string, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string; startOffset?: number }, env?: Env) => Promise<ProviderHistoryResult>
   fetchBlueskyHistory?: (handle: string | null, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string; startOffset?: number }, env?: Env) => Promise<ProviderHistoryResult>
+  fetchTumblrHistory?: (accessToken: string, tokenSecret: string, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string; startOffset?: number }, env?: Env) => Promise<ProviderHistoryResult>
   logError?: (message: string, error: unknown) => void
 }
 
@@ -690,6 +691,134 @@ export async function fetchBlueskyAuthorHistory(
   })
 }
 
+export type TumblrClientLike = {
+  blogPosts(
+    blogIdentifier: string,
+    params: { limit?: number; offset?: number; filter?: 'text' | 'raw' },
+    callback: (err: unknown, data: unknown) => void,
+  ): void
+}
+
+function callbackPromise<T>(invoke: (cb: (err: unknown, data: unknown) => void) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    invoke((err, data) => {
+      if (err) reject(err)
+      else resolve(data as T)
+    })
+  })
+}
+
+function tumblrPostMedia(post: Record<string, unknown>): { mediaIds: string[]; mediaType: string | null } {
+  const ids = new Set<string>()
+  const push = (value: unknown) => {
+    if (typeof value === 'string' && /^https?:\/\//i.test(value)) ids.add(value)
+  }
+  if (Array.isArray(post.photos)) {
+    for (const photo of post.photos) {
+      const sizes = (photo as { alt_sizes?: Array<{ url?: unknown }> })?.alt_sizes
+      if (Array.isArray(sizes)) for (const size of sizes) push(size?.url)
+      else push((photo as { original_size?: { url?: unknown } })?.original_size?.url)
+    }
+  }
+  if (Array.isArray(post.content)) {
+    for (const block of post.content) {
+      const record = block as Record<string, unknown>
+      if (Array.isArray(record.media)) {
+        for (const medium of record.media) push((medium as { url?: unknown })?.url)
+      }
+      push(record.url)
+    }
+  }
+  const type = typeof post.type === 'string' ? post.type : null
+  return {
+    mediaIds: [...ids].slice(0, 10),
+    mediaType: type ?? (ids.size ? 'media' : 'text'),
+  }
+}
+
+/** Read a Tumblr blog's published posts using the stored OAuth 1.0a credentials. */
+export async function fetchTumblrBlogHistory(
+  accessToken: string,
+  tokenSecret: string,
+  providerAccountId: string,
+  options: { maxPages?: number; stopAtId?: string; startOffset?: number } = {},
+  env: Env = process.env,
+  clientFactory?: (params: { consumerKey: string; consumerSecret: string; token: string; tokenSecret: string }) => TumblrClientLike,
+): Promise<ProviderHistoryResult> {
+  const consumerKey = env.TUMBLR_CONSUMER_KEY?.trim()
+  const consumerSecret = env.TUMBLR_CONSUMER_SECRET?.trim()
+  if (!consumerKey || !consumerSecret) throw new Error('tumblr_consumer_credentials_not_configured')
+  if (!accessToken || !tokenSecret) throw new Error('tumblr_oauth_tokens_missing')
+  let client: TumblrClientLike
+  if (clientFactory) {
+    client = clientFactory({ consumerKey, consumerSecret, token: accessToken, tokenSecret })
+  } else {
+    const { createClient } = await import('tumblr.js')
+    client = createClient({
+      consumer_key: consumerKey,
+      consumer_secret: consumerSecret,
+      token: accessToken,
+      token_secret: tokenSecret,
+    }) as unknown as TumblrClientLike
+  }
+  const maxPages = options.maxPages ?? 100
+  const pageSize = 20
+  const stopAtId = options.stopAtId
+  let stopAtIdFound = stopAtId ? false : null
+  const items: HistoryItem[] = []
+  const seen = new Set<string>()
+  const missing = { caption: 0, publishedAt: 0, url: 0, media: 0 }
+  let pages = 0
+  let offset = 0
+  let truncated = false
+  let paginationComplete = true
+
+  while (pages < maxPages) {
+    const raw = await callbackPromise<unknown>(cb => client.blogPosts(providerAccountId, { limit: pageSize, offset }, cb))
+    pages += 1
+    const record = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {}
+    const response = record.response && typeof record.response === 'object'
+      ? record.response as Record<string, unknown>
+      : record
+    const rows = Array.isArray(response.posts) ? response.posts as Array<Record<string, unknown>> : []
+    for (const post of rows) {
+      const rawId = post.id_string ?? post.id
+      if (typeof rawId !== 'string' && typeof rawId !== 'number') continue
+      const id = String(rawId)
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      const summary = typeof post.summary === 'string' && post.summary.trim() ? post.summary : null
+      const body = typeof post.body === 'string' && post.body.trim() ? post.body : null
+      const title = typeof post.title === 'string' && post.title.trim() ? post.title : null
+      const caption = summary ?? body ?? title
+      const publishedAt = typeof post.timestamp === 'number' && post.timestamp > 0
+        ? new Date(post.timestamp * 1000).toISOString()
+        : isoFromProviderTimestamp(post.date)
+      const url = typeof post.post_url === 'string' && post.post_url.startsWith('https://') ? post.post_url : null
+      const { mediaIds, mediaType } = tumblrPostMedia(post)
+      if (!caption) missing.caption += 1
+      if (!publishedAt) missing.publishedAt += 1
+      if (!url) missing.url += 1
+      if (mediaIds.length === 0) missing.media += 1
+      items.push({ providerPublicationId: id, caption, publishedAt, url, mediaIds, mediaType })
+    }
+    if (stopAtId && rows.some(post => String(post.id_string ?? post.id ?? '') === stopAtId)) {
+      stopAtIdFound = true
+      break
+    }
+    const totalPosts = typeof response.total_posts === 'number' ? response.total_posts : null
+    if (rows.length === 0) break
+    offset += rows.length
+    if (rows.length < pageSize) break
+    if (totalPosts !== null && offset >= totalPosts) break
+    if (pages >= maxPages) { truncated = true; paginationComplete = false; break }
+  }
+  return cursorHistoryResult({
+    platform: 'tumblr', items, pages, pageSize, truncated, paginationComplete,
+    incremental: Boolean(stopAtId), stopAtIdFound, missingFields: missing,
+  })
+}
+
 function providerFailure(error: unknown): InternalApiResponse {
   const e = error as { response?: { status?: number; headers?: Record<string, string>; data?: unknown }; code?: string }
   const status = e?.response?.status
@@ -762,6 +891,15 @@ export async function handleInternalHistory(
       return response(503, { ok: false, error: 'provider_credentials_unreadable', definitive: true })
     }
   }
+  let tumblrTokenSecret = ''
+  if (platform === 'tumblr') {
+    try {
+      tumblrTokenSecret = decryptSecret(account.refreshToken ?? '')
+    } catch {
+      return response(503, { ok: false, error: 'provider_credentials_unreadable', definitive: true })
+    }
+    if (!tumblrTokenSecret) return response(503, { ok: false, error: 'provider_credentials_unreadable', definitive: true })
+  }
 
   try {
     const opts = { ...(maxPages ? { maxPages } : {}), ...(stopAtId ? { stopAtId } : {}), ...(typeof startOffset === 'number' ? { startOffset } : {}) }
@@ -783,8 +921,10 @@ export async function handleInternalHistory(
       result = await (overrides.fetchFacebookHistory ?? fetchFacebookPageHistory)(pageToken, providerAccountId, opts, env)
     } else if (platform === 'instagram') {
       result = await (overrides.fetchInstagramHistory ?? fetchInstagramUserHistory)(pageToken, providerAccountId, opts, env)
-    } else {
+    } else if (platform === 'bluesky') {
       result = await (overrides.fetchBlueskyHistory ?? fetchBlueskyAuthorHistory)(account.handle, providerAccountId, opts, env)
+    } else {
+      result = await (overrides.fetchTumblrHistory ?? fetchTumblrBlogHistory)(accessToken, tumblrTokenSecret, providerAccountId, opts, env)
     }
     return response(200, {
       ok: true,

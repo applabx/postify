@@ -3,7 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { getTumblrBlogs } from '@/lib/oauth/platforms'
 import axios from 'axios'
-import { createHmac, randomBytes } from 'crypto'
+import { decryptSecret } from '@/lib/secrets'
+import { buildOAuth1Header } from '@/lib/oauth/oauth1'
 import { isValidOAuthState, clearOAuthStateCookie } from '@/lib/oauth-state'
 import { storeOAuthData } from '@/lib/oauth-temp-store'
 import { redirectTo } from '@/lib/redirect-url'
@@ -33,8 +34,16 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    // Exchange for access token using OAuth 1.0a
-    const tokens = await exchangeTumblrToken(oauthToken, oauthVerifier)
+    const pendingSecret = req.cookies.get('tumblr_request_secret')?.value
+    if (!pendingSecret) {
+      throw new Error('Tumblr request token secret is missing; restart the connection.')
+    }
+    const [pendingToken, requestTokenSecret] = decryptSecret(pendingSecret).split(':')
+    if (!pendingToken || !requestTokenSecret || pendingToken !== oauthToken) {
+      throw new Error('Tumblr request token did not match; restart the connection.')
+    }
+    // Exchange for access token using OAuth 1.0a (signed with the request token secret).
+    const tokens = await exchangeTumblrToken(oauthToken, oauthVerifier, requestTokenSecret)
 
     // Fetch all blogs this user owns
     const blogs = await getTumblrBlogs(tokens.accessToken, tokens.accessTokenSecret) as any[]
@@ -50,6 +59,7 @@ export async function GET(req: NextRequest) {
       redirectTo(`/accounts/connect/tumblr?key=${key}`)
     )
     clearOAuthStateCookie(res, 'tumblr')
+    res.cookies.set('tumblr_request_secret', '', { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', maxAge: 0, path: '/' })
     oauthEvent('tumblr', 'callback', 'success')
     return res
   } catch (err: any) {
@@ -61,54 +71,30 @@ export async function GET(req: NextRequest) {
 
 async function exchangeTumblrToken(
   oauthToken: string,
-  oauthVerifier: string
+  oauthVerifier: string,
+  requestTokenSecret: string,
 ): Promise<{ accessToken: string; accessTokenSecret: string }> {
-  const timestamp = Math.floor(Date.now() / 1000).toString()
-  const nonce = randomBytes(16).toString('hex')
-
-  const params: Record<string, string> = {
-    oauth_consumer_key: process.env.TUMBLR_CONSUMER_KEY!,
-    oauth_nonce: nonce,
-    oauth_signature_method: 'HMAC-SHA1',
-    oauth_timestamp: timestamp,
-    oauth_token: oauthToken,
-    oauth_verifier: oauthVerifier,
-    oauth_version: '1.0',
-  }
-
-  // Build signature
-  const baseString = [
-    'POST',
-    encodeURIComponent('https://www.tumblr.com/oauth/access_token'),
-    encodeURIComponent(
-      Object.keys(params)
-        .sort()
-        .map(k => `${k}=${params[k]}`)
-        .join('&')
-    ),
-  ].join('&')
-
-  const signingKey = `${encodeURIComponent(process.env.TUMBLR_CONSUMER_SECRET!)}&`
-  const signature = createHmac('sha1', signingKey)
-    .update(baseString)
-    .digest('base64')
-
-  params.oauth_signature = signature
-
-  const authHeader =
-    'OAuth ' +
-    Object.keys(params)
-      .sort()
-      .map(k => `${k}="${encodeURIComponent(params[k])}"`)
-      .join(', ')
-
-  const res = await axios.post('https://www.tumblr.com/oauth/access_token', null, {
-    headers: { Authorization: authHeader },
+  const accessUrl = 'https://www.tumblr.com/oauth/access_token'
+  const header = buildOAuth1Header({
+    method: 'POST',
+    url: accessUrl,
+    consumerKey: process.env.TUMBLR_CONSUMER_KEY!,
+    consumerSecret: process.env.TUMBLR_CONSUMER_SECRET!,
+    token: oauthToken,
+    tokenSecret: requestTokenSecret,
+    extraParams: { oauth_verifier: oauthVerifier },
   })
-
-  const result = new URLSearchParams(res.data)
-  return {
-    accessToken: result.get('oauth_token')!,
-    accessTokenSecret: result.get('oauth_token_secret')!,
+  const res = await axios.post(accessUrl, null, {
+    headers: { Authorization: header },
+    timeout: 20_000,
+  })
+  const result = typeof res.data === 'string'
+    ? new URLSearchParams(res.data)
+    : new URLSearchParams(Object.entries(res.data as Record<string, string>).map(([k, v]) => [k, String(v)]))
+  const accessToken = result.get('oauth_token')
+  const accessTokenSecret = result.get('oauth_token_secret')
+  if (!accessToken || !accessTokenSecret) {
+    throw new Error('Tumblr did not return access tokens.')
   }
+  return { accessToken, accessTokenSecret }
 }
