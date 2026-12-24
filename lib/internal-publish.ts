@@ -57,7 +57,10 @@ export const InternalEnvelopeSchema = z.object({
   executionId: z.string().regex(EXECUTION_ID),
   brandId: z.string().regex(BRAND_ID),
   articleId: z.string().min(1).max(128),
-  articleUrl: z.string().url().max(2048),
+  articleUrl: z.string().url().max(2048).nullable(),
+  // Standalone campaign content does not require a blog article URL.
+  contentType: z.enum(['article', 'campaign']).optional(),
+  campaignId: z.string().regex(/^[a-z0-9][a-z0-9_-]{2,63}$/).optional(),
   platform: z.enum(INTERNAL_PUBLISH_PLATFORMS),
   // OpenClaw registry account id/url (supplementary binding).
   accountId: z.string().min(1).max(128),
@@ -243,11 +246,22 @@ export function verifyInternalEnvelope(token: string, secret: string, nowMs: num
   if (payload.captionHash !== captionHash(payload.caption)) {
     return { ok: false, status: 400, error: 'caption_hash_mismatch' }
   }
-  if (!isHttpsUrl(payload.articleUrl) || !isHttpsUrl(payload.accountUrl)) {
-    return { ok: false, status: 400, error: 'envelope_url_invalid' }
+  const isCampaign = payload.contentType === 'campaign'
+  if (isCampaign) {
+    if (!payload.campaignId || payload.articleUrl !== null) {
+      return { ok: false, status: 400, error: 'envelope_campaign_invalid' }
+    }
+  } else {
+    if (!payload.articleUrl || !isHttpsUrl(payload.articleUrl)) {
+      return { ok: false, status: 400, error: 'envelope_url_invalid' }
+    }
+    if (payload.campaignId) return { ok: false, status: 400, error: 'envelope_campaign_invalid' }
+    if (!payload.caption.includes(payload.articleUrl)) {
+      return { ok: false, status: 422, error: 'article_url_not_in_caption' }
+    }
   }
-  if (!payload.caption.includes(payload.articleUrl)) {
-    return { ok: false, status: 422, error: 'article_url_not_in_caption' }
+  if (!isHttpsUrl(payload.accountUrl)) {
+    return { ok: false, status: 400, error: 'envelope_url_invalid' }
   }
   if (payload.mediaUrl !== null) {
     if (mediaUrlHash(payload.mediaUrl) !== payload.mediaHash) {
@@ -670,9 +684,14 @@ export async function handleInternalPublish(
     return preDispatchFailure(403, 'destination_mismatch')
   }
 
-  const articleUrl = isHttpsUrl(payload.articleUrl)
-  if (!articleUrl || !hostAllowed(articleUrl.hostname, brand.articleHosts)) {
-    return preDispatchFailure(403, 'article_url_not_authorized')
+  const isCampaign = payload.contentType === 'campaign'
+  if (isCampaign) {
+    if (!payload.campaignId || payload.articleUrl !== null) return preDispatchFailure(400, 'envelope_campaign_invalid')
+  } else {
+    const articleUrl = payload.articleUrl ? isHttpsUrl(payload.articleUrl) : null
+    if (!articleUrl || !hostAllowed(articleUrl.hostname, brand.articleHosts)) {
+      return preDispatchFailure(403, 'article_url_not_authorized')
+    }
   }
   if (payload.mediaUrl) {
     const mediaUrl = isHttpsUrl(payload.mediaUrl)
@@ -753,7 +772,7 @@ export async function handleInternalPublish(
         approvalId: payload.approvalId,
         brandId: payload.brandId,
         articleId: payload.articleId,
-        articleUrl: payload.articleUrl,
+        articleUrl: payload.articleUrl ?? `campaign:${payload.campaignId}`,
         platform,
         destinationAccountId: payload.destinationAccountId,
         providerAccountId: payload.providerAccountId,
