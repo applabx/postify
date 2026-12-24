@@ -967,7 +967,10 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
   const scope: AccountScope = {
     ownerId: input.owner.id,
     accountIds: selectedIds,
-    allOwned: !allowedAccountSet && selectedIds.length === accounts.length && accounts.length > 0,
+    // Use the already-resolved explicit account id list even for the all-owner
+    // scope: Postgres plans IN(<ids>) more predictably than repeated owner
+    // subqueries on the large MetricDailyAggregate/ContentMetricSnapshot tables.
+    allOwned: false,
   }
   const selectedBrandForAccount = (accountId: string): BrandGroup | null => brandByAccount.get(accountId) ?? null
 
