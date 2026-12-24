@@ -9,18 +9,18 @@ datasource db {
 }
 
 model User {
-  id            String    @id @default(cuid())
-  email         String    @unique
-  name          String?
-  image         String?
-  role          Role      @default(USER)
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String?
+  image     String?
+  role      Role     @default(USER)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   // Password auth
-  passwordHash            String?
-  emailVerified           DateTime?
-  emailVerificationToken  String?   @unique
+  passwordHash           String?
+  emailVerified          DateTime?
+  emailVerificationToken String?   @unique
 
   // Password reset
   resetToken       String?
@@ -30,56 +30,62 @@ model User {
   failedLoginAttempts Int       @default(0)
   lockedUntil         DateTime?
 
-  accounts      SocialAccount[]
-  posts         Post[]
-  scheduledJobs ScheduledJob[]
-  brands        Brand[]
-  accountInventory AccountInventory[]
+  accounts                 SocialAccount[]
+  posts                    Post[]
+  scheduledJobs            ScheduledJob[]
+  brands                   Brand[]
+  accountInventory         AccountInventory[]
+  websites                 Website[]
+  ga4Connection            Ga4Connection?
+  brandSuggestionDecisions BrandSuggestionDecision[]
+  utmConfigurations        UtmConfiguration[]
+  utmLinks                 UtmLink[]
 }
 
 // A connected social platform account (e.g. one LinkedIn Page, one Facebook Group)
 model SocialAccount {
-  id            String   @id @default(cuid())
-  userId        String
-  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  platform      Platform
-  accountType   AccountType
-  externalId    String   // Platform's own ID for this page/account/group
-  name          String
-  handle        String?
-  avatarUrl     String?
+  platform    Platform
+  accountType AccountType
+  externalId  String // Platform's own ID for this page/account/group
+  name        String
+  handle      String?
+  avatarUrl   String?
 
   // OAuth tokens
-  accessToken   String
-  refreshToken  String?
-  tokenExpiry   DateTime?
+  accessToken  String
+  refreshToken String?
+  tokenExpiry  DateTime?
 
   // LinkedIn / Facebook specific
-  pageId        String?  // For pages/groups that need a separate ID
-  pageToken     String?  // Page-level access token (Facebook)
+  pageId    String? // For pages/groups that need a separate ID
+  pageToken String? // Page-level access token (Facebook)
 
   // OAuth scopes granted by the provider (used to enable provider features).
-  scopes        String[] @default([])
+  scopes String[] @default([])
 
-  isActive      Boolean  @default(true)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   // Optional brand grouping for the multi-brand analytics dashboard. Existing
   // accounts without an explicit brand are resolved from the OpenClaw brand
   // allowlist or a virtual per-owner default brand (see lib/analytics/brands.ts).
-  brandId       String?
-  brand         Brand?   @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  brandId String?
+  brand   Brand?  @relation(fields: [brandId], references: [id], onDelete: SetNull)
 
-  postTargets   PostTarget[]
-  metricSnapshots      AccountMetricSnapshot[]
-  dailyMetrics         MetricDailyAggregate[]
-  analyticsContents    AnalyticsContent[]
-  analyticsSyncRuns    AnalyticsSyncRun[]
-  analyticsSyncState   AnalyticsSyncState?
-  inventoryRecord      AccountInventory?
-  telegramChannelTracking TelegramChannelTracking?
+  postTargets              PostTarget[]
+  metricSnapshots          AccountMetricSnapshot[]
+  dailyMetrics             MetricDailyAggregate[]
+  analyticsContents        AnalyticsContent[]
+  analyticsSyncRuns        AnalyticsSyncRun[]
+  analyticsSyncState       AnalyticsSyncState?
+  inventoryRecord          AccountInventory?
+  telegramChannelTracking  TelegramChannelTracking?
+  brandSuggestionDecisions BrandSuggestionDecision[]
 
   @@unique([userId, platform, externalId])
   @@index([userId, platform])
@@ -99,8 +105,9 @@ model Brand {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  accounts  SocialAccount[]
+  accounts         SocialAccount[]
   inventoryRecords AccountInventory[]
+  websites         Website[]
 
   @@index([ownerId])
 }
@@ -110,11 +117,11 @@ model Brand {
 // exist before connection and optionally links to one connected account
 // without creating metrics or publishing destinations.
 model AccountInventory {
-  id                String        @id @default(cuid())
-  ownerId           String
-  owner             User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  brandId           String?
-  brand             Brand?        @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  id      String  @id @default(cuid())
+  ownerId String
+  owner   User    @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  brandId String?
+  brand   Brand?  @relation(fields: [brandId], references: [id], onDelete: SetNull)
 
   platform          Platform
   accountType       AccountType
@@ -122,13 +129,13 @@ model AccountInventory {
   handle            String?
   profileUrl        String?
   providerAccountId String?
-  postifyAccountId  String?       @unique
+  postifyAccountId  String?        @unique
   postifyAccount    SocialAccount? @relation(fields: [postifyAccountId], references: [id], onDelete: SetNull)
   dedupeKey         String
-  notes             String?       @db.Text
-  isArchived        Boolean       @default(false)
-  createdAt         DateTime      @default(now())
-  updatedAt         DateTime      @updatedAt
+  notes             String?        @db.Text
+  isArchived        Boolean        @default(false)
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
 
   @@unique([ownerId, platform, dedupeKey])
   @@index([ownerId, brandId])
@@ -166,33 +173,33 @@ enum AccountType {
 }
 
 model Post {
-  id          String     @id @default(cuid())
-  userId      String
+  id             String  @id @default(cuid())
+  userId         String
   // Owner-scoped idempotency key for submissions (nullable for legacy rows).
-  submissionKey String?
+  submissionKey  String?
   // Hash of the submission payload bound to the key: same key + different
   // payload is a client bug and must be rejected, not silently merged.
   submissionHash String?
-  user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user           User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  text        String     @db.Text
-  mediaUrls   String[]   // Cloudinary or local URLs
-  mediaTypes  String[]   // "image" | "video" for each
+  text       String   @db.Text
+  mediaUrls  String[] // Cloudinary or local URLs
+  mediaTypes String[] // "image" | "video" for each
 
-  status      PostStatus @default(DRAFT)
-  publishedAt DateTime?
-  scheduledAt DateTime?
+  status           PostStatus @default(DRAFT)
+  publishedAt      DateTime?
+  scheduledAt      DateTime?
   // Bumped on every cancel/reschedule; a queued job may only dispatch when its
   // embedded revision still matches this value (obsolete-job rejection).
-  scheduleRevision Int @default(0)
+  scheduleRevision Int        @default(0)
 
-  createdAt   DateTime   @default(now())
-  updatedAt   DateTime   @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  targets     PostTarget[]
+  targets      PostTarget[]
   scheduledJob ScheduledJob?
-  @@unique([userId, submissionKey])
 
+  @@unique([userId, submissionKey])
   @@index([userId])
 }
 
@@ -201,7 +208,7 @@ enum PostStatus {
   SCHEDULED
   PUBLISHING
   PUBLISHED
-  PARTIAL   // Some targets succeeded, some failed
+  PARTIAL // Some targets succeeded, some failed
   FAILED
   CANCELLED // deliberately cancelled by the user; never retryable
 }
@@ -214,40 +221,40 @@ model PostTarget {
   socialAccountId String
   socialAccount   SocialAccount @relation(fields: [socialAccountId], references: [id])
 
-  status          TargetStatus  @default(PENDING)
+  status            TargetStatus @default(PENDING)
   // Dispatch fencing: the worker that claims a target records an attempt id and
   // may only finalize the row while it still owns that id.
   dispatchAttemptId String?
   attemptStartedAt  DateTime?
   // Per-destination content override; falls back to Post.text when null.
-  content         String?
-  externalPostId  String?       // ID returned by the platform after posting
+  content           String?
+  externalPostId    String? // ID returned by the platform after posting
   // Canonical provider URL when the platform returns one (WordPress permalink).
-  externalUrl     String?
-  errorMessage    String?
-  publishedAt     DateTime?
+  externalUrl       String?
+  errorMessage      String?
+  publishedAt       DateTime?
 
   // WordPress/article destinations: the article body lives in `content` above.
   articleTitle      String?
   articleExcerpt    String?
   articleSlug       String?
-  articleStatus     String?     // "publish" | "draft"
-  articleCategories Int[]  @default([])
-  articleTags       Int[]  @default([])
+  articleStatus     String? // "publish" | "draft"
+  articleCategories Int[]   @default([])
+  articleTags       Int[]   @default([])
   featuredImageUrl  String?
 
   // YouTube destinations: per-target video metadata and upload state.
-  youtubeTitle        String?
-  youtubeDescription  String?
-  youtubeTags         String[] @default([])
-  youtubeCategoryId   String?
-  youtubePrivacy      String?  // public | unlisted | private
-  youtubeMadeForKids  Boolean?
-  youtubeSynthetic    Boolean?
-  youtubeThumbnailUrl String?
-  youtubePlaylistId   String?
+  youtubeTitle          String?
+  youtubeDescription    String?
+  youtubeTags           String[] @default([])
+  youtubeCategoryId     String?
+  youtubePrivacy        String? // public | unlisted | private
+  youtubeMadeForKids    Boolean?
+  youtubeSynthetic      Boolean?
+  youtubeThumbnailUrl   String?
+  youtubePlaylistId     String?
   // Provider-reported state for the delivered asset (privacy/processing/etc).
-  externalStatus      String?
+  externalStatus        String?
   // Resumable upload session, persisted so an interrupted upload can resume.
   resumableUploadUri    String?
   resumableUploadOffset Int?
@@ -256,38 +263,38 @@ model PostTarget {
 
   // Instagram Reels: container persisted before processing/publish, plus the
   // supported Reels settings (share to feed, custom cover).
-  providerContainerId   String?
-  instagramShareToFeed  Boolean?
-  instagramCoverUrl     String?
+  providerContainerId  String?
+  instagramShareToFeed Boolean?
+  instagramCoverUrl    String?
 
   // Facebook destination format: "video" (native Page video) or "reel".
-  facebookFormat        String?
+  facebookFormat String?
 
   // TikTok Content Posting API destination settings.
-  tiktokDelivery          String?  // "direct" | "inbox"
-  tiktokPrivacy           String?  // creator-provided privacy_level
-  tiktokCommentDisabled   Boolean?
-  tiktokDuetDisabled      Boolean?
-  tiktokStitchDisabled    Boolean?
-  tiktokCoverTimestampMs  Int?
-  tiktokBrandContent      Boolean?
-  tiktokBrandOrganic      Boolean?
-  tiktokAigc              Boolean?
-  tiktokConsent           Boolean?
+  tiktokDelivery         String? // "direct" | "inbox"
+  tiktokPrivacy          String? // creator-provided privacy_level
+  tiktokCommentDisabled  Boolean?
+  tiktokDuetDisabled     Boolean?
+  tiktokStitchDisabled   Boolean?
+  tiktokCoverTimestampMs Int?
+  tiktokBrandContent     Boolean?
+  tiktokBrandOrganic     Boolean?
+  tiktokAigc             Boolean?
+  tiktokConsent          Boolean?
 
   // LinkedIn native video metadata.
-  linkedinVideoTitle      String?
+  linkedinVideoTitle String?
 
   // Threads publication settings.
-  threadsReplyControl     String?
-  threadsTopicTag         String?
+  threadsReplyControl String?
+  threadsTopicTag     String?
 
   // Bluesky native video metadata (blob/job live in providerUploadState).
-  blueskyVideoAlt         String?
-  blueskyVideoWidth       Int?
-  blueskyVideoHeight      Int?
+  blueskyVideoAlt    String?
+  blueskyVideoWidth  Int?
+  blueskyVideoHeight Int?
 
-  analyticsContent        AnalyticsContent?
+  analyticsContent AnalyticsContent?
 
   @@unique([postId, socialAccountId])
 }
@@ -306,7 +313,7 @@ model ScheduledJob {
   post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
   userId    String
   user      User     @relation(fields: [userId], references: [id])
-  bullJobId String?  // BullMQ job ID
+  bullJobId String? // BullMQ job ID
   runAt     DateTime
   createdAt DateTime @default(now())
 }
@@ -349,49 +356,49 @@ model InternalPublishExecution {
 // Prospective Telegram channel publication tracking via official Bot API
 // channel_post / edited_channel_post webhook updates.
 model TelegramBotTracker {
-  id                            String   @id @default(cuid())
-  providerBotId                 String   @unique
-  webhookSecretHash             String   @unique
-  webhookUrl                    String   @db.Text
-  allowedUpdates                String[] @default([])
-  firstUpdateId                 BigInt?
-  lastUpdateId                  BigInt?
-  lastUpdateReceivedAt          DateTime?
-  lastHealthCheckAt             DateTime?
-  healthStatus                  String?
-  healthError                   String?  @db.Text
-  webhookUrlMatches             Boolean?
-  allowedUpdatesComplete        Boolean?
-  pendingUpdateCount            Int?
-  lastErrorDate                 DateTime?
-  lastErrorMessage              String?  @db.Text
-  lastSynchronizationErrorDate  DateTime?
-  maxConnections                Int?
-  createdAt                     DateTime @default(now())
-  updatedAt                     DateTime @updatedAt
+  id                           String    @id @default(cuid())
+  providerBotId                String    @unique
+  webhookSecretHash            String    @unique
+  webhookUrl                   String    @db.Text
+  allowedUpdates               String[]  @default([])
+  firstUpdateId                BigInt?
+  lastUpdateId                 BigInt?
+  lastUpdateReceivedAt         DateTime?
+  lastHealthCheckAt            DateTime?
+  healthStatus                 String?
+  healthError                  String?   @db.Text
+  webhookUrlMatches            Boolean?
+  allowedUpdatesComplete       Boolean?
+  pendingUpdateCount           Int?
+  lastErrorDate                DateTime?
+  lastErrorMessage             String?   @db.Text
+  lastSynchronizationErrorDate DateTime?
+  maxConnections               Int?
+  createdAt                    DateTime  @default(now())
+  updatedAt                    DateTime  @updatedAt
 
-  channels  TelegramChannelTracking[]
-  receipts  TelegramUpdateReceipt[]
+  channels TelegramChannelTracking[]
+  receipts TelegramUpdateReceipt[]
 }
 
 model TelegramChannelTracking {
-  id                    String    @id @default(cuid())
-  botTrackerId          String
-  botTracker            TelegramBotTracker @relation(fields: [botTrackerId], references: [id], onDelete: Cascade)
-  socialAccountId       String    @unique
-  socialAccount         SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
-  providerChatId        String
-  providerUsername      String?
-  trackingStartedAt     DateTime
-  baselineComplete      Boolean   @default(false)
-  baselineConfirmedAt   DateTime?
-  baselineConfirmedBy   String?
-  baselineNote          String?   @db.Text
-  lastUpdateId          BigInt?
-  lastPostAt            DateTime?
-  lastPostReceivedAt    DateTime?
-  createdAt             DateTime  @default(now())
-  updatedAt             DateTime  @updatedAt
+  id                  String             @id @default(cuid())
+  botTrackerId        String
+  botTracker          TelegramBotTracker @relation(fields: [botTrackerId], references: [id], onDelete: Cascade)
+  socialAccountId     String             @unique
+  socialAccount       SocialAccount      @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+  providerChatId      String
+  providerUsername    String?
+  trackingStartedAt   DateTime
+  baselineComplete    Boolean            @default(false)
+  baselineConfirmedAt DateTime?
+  baselineConfirmedBy String?
+  baselineNote        String?            @db.Text
+  lastUpdateId        BigInt?
+  lastPostAt          DateTime?
+  lastPostReceivedAt  DateTime?
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
 
   posts TelegramChannelPost[]
 
@@ -400,41 +407,41 @@ model TelegramChannelTracking {
 }
 
 model TelegramChannelPost {
-  id                String   @id @default(cuid())
+  id                String                  @id @default(cuid())
   channelTrackingId String
   channelTracking   TelegramChannelTracking @relation(fields: [channelTrackingId], references: [id], onDelete: Cascade)
   providerMessageId String
   latestUpdateId    BigInt
   postedAt          DateTime?
   editedAt          DateTime?
-  caption           String?  @db.Text
-  linkUrls          String[] @default([])
-  mediaIds          String[] @default([])
+  caption           String?                 @db.Text
+  linkUrls          String[]                @default([])
+  mediaIds          String[]                @default([])
   mediaType         String?
   mediaGroupId      String?
   authorSignature   String?
-  isServiceMessage  Boolean  @default(false)
-  firstReceivedAt   DateTime @default(now())
-  lastReceivedAt    DateTime @default(now())
-  updateCount       Int      @default(1)
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  isServiceMessage  Boolean                 @default(false)
+  firstReceivedAt   DateTime                @default(now())
+  lastReceivedAt    DateTime                @default(now())
+  updateCount       Int                     @default(1)
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
 
   @@unique([channelTrackingId, providerMessageId])
   @@index([channelTrackingId, postedAt])
 }
 
 model TelegramUpdateReceipt {
-  id                 String   @id @default(cuid())
-  botTrackerId       String
-  botTracker         TelegramBotTracker @relation(fields: [botTrackerId], references: [id], onDelete: Cascade)
-  updateId           BigInt
-  updateType         String
-  providerChatId     String?
-  providerMessageId  String?
-  channelTrackingId  String?
-  outcome            String
-  receivedAt         DateTime @default(now())
+  id                String             @id @default(cuid())
+  botTrackerId      String
+  botTracker        TelegramBotTracker @relation(fields: [botTrackerId], references: [id], onDelete: Cascade)
+  updateId          BigInt
+  updateType        String
+  providerChatId    String?
+  providerMessageId String?
+  channelTrackingId String?
+  outcome           String
+  receivedAt        DateTime           @default(now())
 
   @@unique([botTrackerId, updateId])
   @@index([botTrackerId, receivedAt])
@@ -470,15 +477,15 @@ model AccountMetricSnapshot {
   socialAccountId String
   socialAccount   SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
 
-  metricKey       String
-  providerMetric  String
-  value           Float
-  unit            String
-  snapshotDate    DateTime      @db.Date
-  capturedAt      DateTime      @default(now())
-  source          String        @default("PROVIDER")
-  isEstimated     Boolean       @default(false)
-  metadata        Json?
+  metricKey      String
+  providerMetric String
+  value          Float
+  unit           String
+  snapshotDate   DateTime @db.Date
+  capturedAt     DateTime @default(now())
+  source         String   @default("PROVIDER")
+  isEstimated    Boolean  @default(false)
+  metadata       Json?
 
   @@unique([socialAccountId, metricKey, snapshotDate, providerMetric])
   @@index([socialAccountId, snapshotDate])
@@ -491,15 +498,15 @@ model MetricDailyAggregate {
   socialAccountId String
   socialAccount   SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
 
-  metricKey       String
-  providerMetric  String
-  value           Float
-  unit            String
-  metricDate      DateTime      @db.Date
-  capturedAt      DateTime      @default(now())
-  source          String        @default("PROVIDER")
-  isEstimated     Boolean       @default(false)
-  metadata        Json?
+  metricKey      String
+  providerMetric String
+  value          Float
+  unit           String
+  metricDate     DateTime @db.Date
+  capturedAt     DateTime @default(now())
+  source         String   @default("PROVIDER")
+  isEstimated    Boolean  @default(false)
+  metadata       Json?
 
   @@unique([socialAccountId, metricKey, metricDate, providerMetric])
   @@index([socialAccountId, metricDate])
@@ -516,12 +523,12 @@ model AnalyticsContent {
 
   providerContentId String
   providerUrl       String?
-  caption           String?       @db.Text
+  caption           String?   @db.Text
   mediaType         String?
   publishedAt       DateTime?
-  source            String        @default("HISTORICAL") // POSTIFY | HISTORICAL | PROVIDER
-  firstSeenAt       DateTime      @default(now())
-  lastSyncedAt      DateTime      @default(now())
+  source            String    @default("HISTORICAL") // POSTIFY | HISTORICAL | PROVIDER
+  firstSeenAt       DateTime  @default(now())
+  lastSyncedAt      DateTime  @default(now())
   metadata          Json?
 
   metricSnapshots ContentMetricSnapshot[]
@@ -532,20 +539,20 @@ model AnalyticsContent {
 }
 
 model ContentMetricSnapshot {
-  id             String           @id @default(cuid())
-  contentId      String
-  content        AnalyticsContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  id        String           @id @default(cuid())
+  contentId String
+  content   AnalyticsContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
 
   metricKey      String
   providerMetric String
   value          Float
   unit           String
-  snapshotDate   DateTime         @db.Date
-  capturedAt     DateTime         @default(now())
+  snapshotDate   DateTime  @db.Date
+  capturedAt     DateTime  @default(now())
   periodStart    DateTime?
   periodEnd      DateTime?
-  source         String           @default("PROVIDER")
-  isEstimated    Boolean          @default(false)
+  source         String    @default("PROVIDER")
+  isEstimated    Boolean   @default(false)
   metadata       Json?
 
   @@unique([contentId, metricKey, snapshotDate, providerMetric])
@@ -555,51 +562,290 @@ model ContentMetricSnapshot {
 }
 
 model AnalyticsSyncState {
-  id                  String        @id @default(cuid())
-  socialAccountId     String        @unique
-  socialAccount       SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+  id              String        @id @default(cuid())
+  socialAccountId String        @unique
+  socialAccount   SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
 
-  enabled             Boolean       @default(true)
-  syncFrequencyMinutes Int          @default(360)
-  lastAttemptAt       DateTime?
-  lastSuccessAt       DateTime?
-  lastErrorCode       String?
-  lastErrorMessage    String?
-  lastErrorAt         DateTime?
-  cursor              Json?
-  historyStartAt      DateTime?
-  backfillCompletedAt DateTime?
-  backfillStartedAt   DateTime?
-  backfillWindowStart DateTime?
-  backfillWindowEnd   DateTime?
-  backfillStatus      String        @default("IDLE")
+  enabled                   Boolean   @default(true)
+  syncFrequencyMinutes      Int       @default(360)
+  lastAttemptAt             DateTime?
+  lastSuccessAt             DateTime?
+  lastErrorCode             String?
+  lastErrorMessage          String?
+  lastErrorAt               DateTime?
+  cursor                    Json?
+  historyStartAt            DateTime?
+  backfillCompletedAt       DateTime?
+  backfillStartedAt         DateTime?
+  backfillWindowStart       DateTime?
+  backfillWindowEnd         DateTime?
+  backfillStatus            String    @default("IDLE")
   backfillCancelRequestedAt DateTime?
-  updatedAt           DateTime      @updatedAt
+  updatedAt                 DateTime  @updatedAt
 }
 
 model AnalyticsSyncRun {
-  id              String              @id @default(cuid())
+  id              String        @id @default(cuid())
   socialAccountId String
-  socialAccount   SocialAccount       @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+  socialAccount   SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
 
-  kind            AnalyticsSyncKind   @default(INCREMENTAL)
-  status          AnalyticsSyncStatus @default(RUNNING)
-  startedAt       DateTime            @default(now())
-  completedAt     DateTime?
-  windowStart     DateTime?
-  windowEnd       DateTime?
-  recordsFetched  Int                 @default(0)
-  snapshotsWritten Int                @default(0)
-  httpRequests    Int                 @default(0)
-  cursorBefore    String?
-  cursorAfter     String?
+  kind               AnalyticsSyncKind   @default(INCREMENTAL)
+  status             AnalyticsSyncStatus @default(RUNNING)
+  startedAt          DateTime            @default(now())
+  completedAt        DateTime?
+  windowStart        DateTime?
+  windowEnd          DateTime?
+  recordsFetched     Int                 @default(0)
+  snapshotsWritten   Int                 @default(0)
+  httpRequests       Int                 @default(0)
+  cursorBefore       String?
+  cursorAfter        String?
   rateLimitRemaining Int?
   rateLimitResetAt   DateTime?
-  errorCode       String?
-  errorMessage    String?
-  metadata        Json?
+  errorCode          String?
+  errorMessage       String?
+  metadata           Json?
 
   @@index([socialAccountId, startedAt])
   @@index([status, startedAt])
   @@index([startedAt])
+}
+
+// ---------------------------------------------------------------------------
+// Social attribution, website registry, GA4 traffic and UTM tracking
+// (POSTIFY-ANALYTICS-06)
+// ---------------------------------------------------------------------------
+
+// Persisted review decisions for evidence-based brand suggestions. Suggestions
+// themselves are derived on demand; only the owner's approve/correct/reject
+// decision is stored. No account is assigned without an explicit owner action.
+model BrandSuggestionDecision {
+  id                String        @id @default(cuid())
+  ownerId           String
+  owner             User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  accountId         String
+  account           SocialAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  suggestionId      String
+  proposedBrandKey  String?
+  proposedBrandName String?
+  decision          String // APPROVED | CORRECTED | REJECTED
+  targetBrandId     String?
+  targetBrandKey    String?
+  targetBrandName   String?
+  reviewedAt        DateTime      @default(now())
+  createdAt         DateTime      @default(now())
+
+  @@unique([ownerId, accountId, suggestionId])
+  @@index([ownerId, reviewedAt])
+}
+
+// One website per canonical hostname per owner, optionally mapped to one GA4
+// property. The unique (ownerId, ga4PropertyId) constraint prevents linking the
+// same GA4 property to two websites and double-counting traffic.
+model Website {
+  id                                String    @id @default(cuid())
+  ownerId                           String
+  owner                             User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  brandId                           String?
+  brand                             Brand?    @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  brandKey                          String
+  name                              String
+  domain                            String
+  canonicalHostname                 String
+  ga4PropertyId                     String?
+  ga4PropertyName                   String?
+  ga4AccountName                    String?
+  ga4DataStreams                    Json?
+  reportingTimezone                 String    @default("UTC")
+  reportingCurrency                 String    @default("USD")
+  connectionStatus                  String    @default("unconfigured")
+  availableConversionEvents         Json?
+  availableConversionEventsSyncedAt DateTime?
+  ga4Compatibility                  Json?
+  ga4CompatibilityCheckedAt         DateTime?
+  permissionBlockers                String[]  @default([])
+  propertyVerifiedAt                DateTime?
+  propertyVerifiedHostnames         String[]  @default([])
+  lastAttemptAt                     DateTime?
+  lastSuccessfulSyncAt              DateTime?
+  lastErrorCode                     String?
+  lastErrorMessage                  String?
+  lastErrorAt                       DateTime?
+  isActive                          Boolean   @default(true)
+  createdAt                         DateTime  @default(now())
+  updatedAt                         DateTime  @updatedAt
+
+  conversionEvents WebsiteConversionEvent[]
+  ga4SyncState     Ga4SyncState?
+  ga4SyncRuns      Ga4SyncRun[]
+  ga4DailyMetrics  Ga4DailyMetric[]
+
+  @@unique([ownerId, canonicalHostname])
+  @@unique([ownerId, ga4PropertyId])
+  @@index([ownerId, brandId])
+  @@index([ownerId, isActive])
+}
+
+model WebsiteConversionEvent {
+  id             String   @id @default(cuid())
+  websiteId      String
+  website        Website  @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+  eventName      String
+  objectiveLabel String?
+  isEnabled      Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([websiteId, eventName])
+  @@index([websiteId, objectiveLabel])
+}
+
+// Normalized daily GA4 rows. Each report type keeps its own dimension schema
+// and `dimensionKey` hash, so additive totals and source/campaign/landing/
+// content/device/country breakdowns are never mixed or double counted.
+model Ga4DailyMetric {
+  id                         String   @id @default(cuid())
+  websiteId                  String
+  website                    Website  @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+  reportType                 String
+  metricDate                 DateTime @db.Date
+  dimensionKey               String
+  sessionSource              String   @default("")
+  sessionMedium              String   @default("")
+  sessionCampaign            String   @default("")
+  sessionDefaultChannelGroup String   @default("")
+  landingPage                String   @default("")
+  deviceCategory             String   @default("")
+  country                    String   @default("")
+  utmContent                 String   @default("")
+  eventName                  String   @default("")
+  metricKey                  String
+  providerMetric             String
+  value                      Float
+  unit                       String
+  currency                   String?
+  isThresholded              Boolean  @default(false)
+  capturedAt                 DateTime @default(now())
+  metadata                   Json?
+
+  @@unique([websiteId, reportType, metricDate, dimensionKey, metricKey, providerMetric], map: "Ga4DailyMetric_dimension_metric_key")
+  @@index([websiteId, reportType, metricDate], map: "Ga4DailyMetric_website_report_date_idx")
+  @@index([websiteId, metricDate], map: "Ga4DailyMetric_website_date_idx")
+  @@index([websiteId, reportType, metricKey, metricDate], map: "Ga4DailyMetric_website_report_metric_date_idx")
+}
+
+model Ga4SyncState {
+  id                        String    @id @default(cuid())
+  websiteId                 String    @unique
+  website                   Website   @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+  enabled                   Boolean   @default(true)
+  syncFrequencyMinutes      Int       @default(1440)
+  lastAttemptAt             DateTime?
+  lastSuccessAt             DateTime?
+  lastErrorCode             String?
+  lastErrorMessage          String?
+  lastErrorAt               DateTime?
+  cursor                    Json?
+  backfillStatus            String    @default("IDLE")
+  backfillWindowStart       DateTime?
+  backfillWindowEnd         DateTime?
+  backfillStartedAt         DateTime?
+  backfillCompletedAt       DateTime?
+  backfillCancelRequestedAt DateTime?
+  updatedAt                 DateTime  @updatedAt
+}
+
+model Ga4SyncRun {
+  id                 String              @id @default(cuid())
+  websiteId          String
+  website            Website             @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+  kind               AnalyticsSyncKind   @default(INCREMENTAL)
+  status             AnalyticsSyncStatus @default(RUNNING)
+  startedAt          DateTime            @default(now())
+  completedAt        DateTime?
+  windowStart        DateTime?
+  windowEnd          DateTime?
+  recordsFetched     Int                 @default(0)
+  rowsWritten        Int                 @default(0)
+  httpRequests       Int                 @default(0)
+  errorCode          String?
+  errorMessage       String?
+  cursorBefore       String?
+  cursorAfter        String?
+  rateLimitRemaining Int?
+  rateLimitResetAt   DateTime?
+  metadata           Json?
+
+  @@index([websiteId, startedAt])
+  @@index([status, startedAt])
+  @@index([startedAt])
+}
+
+// Optional OAuth connection for GA4. Only the read-only analytics scope is
+// requested; refresh tokens are stored encrypted with lib/secrets. Service
+// account / refresh-token environment variables are supported alternatively.
+model Ga4Connection {
+  id                    String    @id @default(cuid())
+  ownerId               String    @unique
+  owner                 User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  googleAccountLabel    String?
+  refreshTokenEncrypted String?   @db.Text
+  scopes                String[]  @default([])
+  tokenExpiresAt        DateTime?
+  status                String    @default("connected")
+  lastErrorCode         String?
+  lastErrorMessage      String?
+  lastVerifiedAt        DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+}
+
+// Optional brand-aware UTM configuration. Disabled by default and never
+// silently applied to existing publishing workflows.
+model UtmConfiguration {
+  id              String   @id @default(cuid())
+  ownerId         String
+  owner           User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  brandKey        String   @default("")
+  enabled         Boolean  @default(false)
+  sourceMode      String   @default("platform")
+  mediumOrganic   String   @default("organic_social")
+  mediumPaid      String   @default("paid_social")
+  campaignDefault String?
+  includeTerm     Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([ownerId, brandKey])
+}
+
+// Explicitly generated UTM-tagged links for future publications. The original
+// canonical URL is always preserved alongside the tagged URL and canonical key
+// so duplicate-posting safeguards can match differently tagged variants.
+model UtmLink {
+  id              String   @id @default(cuid())
+  ownerId         String
+  owner           User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  brandKey        String
+  platform        String
+  socialAccountId String?
+  postId          String?
+  postTargetId    String?
+  contentRef      String?
+  articleId       String?
+  campaign        String?
+  utmSource       String
+  utmMedium       String
+  utmCampaign     String
+  utmContent      String
+  utmTerm         String?
+  originalUrl     String   @db.Text
+  canonicalUrl    String   @db.Text
+  taggedUrl       String   @db.Text
+  canonicalKey    String
+  createdAt       DateTime @default(now())
+
+  @@unique([ownerId, utmContent, canonicalKey], map: "UtmLink_owner_content_canonical_key")
+  @@index([ownerId, utmContent], map: "UtmLink_owner_content_idx")
+  @@index([ownerId, platform, createdAt], map: "UtmLink_owner_platform_created_idx")
 }

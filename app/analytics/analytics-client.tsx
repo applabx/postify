@@ -18,6 +18,9 @@ import styles from './analytics.module.css'
 import { AccountPortfolioPanel, ProviderActionCenterPanel, SyncBackfillPanel } from './panels'
 import BrandManager from './brand-manager'
 import ContentWorkspace from './content-workspace'
+import TrafficWorkspace from './traffic-workspace'
+import BrandSuggestionsPanel from './brand-suggestions'
+import { Ga4WebsiteSettingsPanel, UtmSettingsPanel } from './ga4-settings'
 
 const PRIMARY_KPIS: Array<AnalyticsMetricSummary['metricKey']> = [
   'FOLLOWERS',
@@ -619,6 +622,7 @@ const WORKSPACE_VIEWS = [
   { key: 'overview', label: 'Overview' },
   { key: 'brands', label: 'Brands' },
   { key: 'content', label: 'Content' },
+  { key: 'traffic', label: 'Traffic & conversions' },
   { key: 'accounts', label: 'Accounts & inventory' },
   { key: 'operations', label: 'Operations' },
 ] as const
@@ -717,14 +721,17 @@ export default function AnalyticsClient({
   initialError,
   initialQueryString,
   initialView,
+  initialCacheInfo,
 }: {
   initialData: AnalyticsDashboardResponse | null
   initialError: string | null
   initialQueryString: string
   initialView: string
+  initialCacheInfo?: { status: string; source: string | null; ageSeconds: number; refreshing: boolean } | null
 }) {
   const [queryString, setQueryString] = useState(initialQueryString)
   const [data, setData] = useState<AnalyticsDashboardResponse | null>(initialData)
+  const [cacheInfo, setCacheInfo] = useState<{ status: string; source: string | null; ageSeconds: number; refreshing: boolean } | null>(initialCacheInfo ?? null)
   const [loading, setLoading] = useState(!initialData && !initialError)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(initialError)
@@ -762,6 +769,15 @@ export default function AnalyticsClient({
         return
       }
       setData(json as AnalyticsDashboardResponse)
+      const cacheHeader = res.headers.get('x-analytics-cache') || ''
+      const [status, source] = cacheHeader.split('-')
+      const age = Number(res.headers.get('x-analytics-cache-age'))
+      setCacheInfo({
+        status: status || '',
+        source: source || null,
+        ageSeconds: Number.isFinite(age) ? age : 0,
+        refreshing: res.headers.get('x-analytics-cache-stale') === '1',
+      })
       setError(null)
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return
@@ -974,6 +990,13 @@ export default function AnalyticsClient({
           </p>
         </div>
         <div className={styles.headerActions}>
+          {cacheInfo && cacheInfo.status && cacheInfo.status !== 'BYPASS' && (
+            <span className={`${styles.chip} ${cacheInfo.status === 'STALE' ? styles.chipWarn : ''}`} title="Dashboard response cache freshness">
+              {cacheInfo.status === 'STALE'
+                ? `Cached view ${cacheInfo.ageSeconds}s old · refreshing in background`
+                : cacheInfo.status === 'HIT' ? `Cached view · ${cacheInfo.ageSeconds}s old` : 'Freshly built view'}
+            </span>
+          )}
           <span className={`${styles.chip} ${lastSuccess ? styles.chipGood : styles.chipWarn}`}>
             {lastSuccess ? `Synced ${formatDateTime(lastSuccess)}` : 'No provider sync yet'}
           </span>
@@ -1341,6 +1364,7 @@ export default function AnalyticsClient({
 
               <div id="brand-mapping-manager">
                 <BrandManager onChanged={() => void refreshData()} />
+                <BrandSuggestionsPanel onChanged={() => void refreshData()} />
               </div>
             </>
           )}
@@ -1353,6 +1377,19 @@ export default function AnalyticsClient({
           filters={contentFilters}
           brands={data.options.brands}
           onViewAccount={navigateAccount}
+        />
+      )}
+
+      {view === 'traffic' && (
+        <TrafficWorkspace
+          key={`traffic-${filters.from}|${filters.to}|${filters.brandId}|${filters.platform}`}
+          filters={{
+            from: filters.from || data.period.from,
+            to: filters.to || data.period.to,
+            brandId: filters.brandId,
+            platform: filters.platform,
+          }}
+          onOpenOperations={() => setView('operations')}
         />
       )}
 
@@ -1377,6 +1414,8 @@ export default function AnalyticsClient({
             brands={data.options.brands}
             onChanged={() => void refreshData()}
           />
+          <Ga4WebsiteSettingsPanel />
+          <UtmSettingsPanel />
           <ProviderActionCenterPanel />
           <PublishingSection data={data} />
         </>

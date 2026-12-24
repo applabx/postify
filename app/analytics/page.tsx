@@ -8,7 +8,7 @@ import AnalyticsClient from './analytics-client'
 
 export const dynamic = 'force-dynamic'
 
-const VIEWS = ['overview', 'brands', 'content', 'accounts', 'operations'] as const
+const VIEWS = ['overview', 'brands', 'content', 'traffic', 'accounts', 'operations'] as const
 
 function firstValue(value: string | string[] | undefined): string | null {
   if (typeof value === 'string') return value
@@ -40,6 +40,7 @@ export default async function AnalyticsPage({
   const initialView = (VIEWS as readonly string[]).includes(requestedView) ? requestedView : 'overview'
   let initialData: AnalyticsDashboardResponse | null = null
   let initialError: string | null = null
+  let initialCacheInfo: { status: string; source: string | null; ageSeconds: number; refreshing: boolean } | null = null
   try {
     const filters = parseDashboardFilters(sp)
     if (initialView === 'brands' && filters.includeAccounts === undefined) {
@@ -54,6 +55,12 @@ export default async function AnalyticsPage({
       filters,
     })
     initialData = result.data
+    initialCacheInfo = {
+      status: result.cacheStatus,
+      source: result.cacheSource,
+      ageSeconds: result.ageSeconds,
+      refreshing: result.refreshing,
+    }
   } catch (error) {
     if (error instanceof AnalyticsQueryError) {
       initialError = error.message
@@ -68,6 +75,7 @@ export default async function AnalyticsPage({
       initialError={initialError}
       initialQueryString={sp.toString()}
       initialView={initialView}
+      initialCacheInfo={initialCacheInfo}
     />
   )
 }

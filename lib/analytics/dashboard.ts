@@ -154,12 +154,17 @@ function dbDateToIso(value: unknown): string | null {
 async function queryFlowTotals(scope: AccountScope, from: string, to: string): Promise<Array<{ socialAccountId: string; metricKey: string; value: number; days: number }>> {
   if (!scope.allOwned && scope.accountIds.length === 0) return []
   const rows = await prisma.$queryRaw<Array<{ socialAccountId: string; metricKey: string; value: number | string; days: number | string }>>(Prisma.sql`
-    SELECT "socialAccountId", "metricKey", SUM(value)::float8 AS value, COUNT(DISTINCT "metricDate")::int AS days
-    FROM "MetricDailyAggregate"
-    WHERE ${scopeWhere(scope)}
-      AND "metricDate" >= ${dateAtUtcMidnight(from)}
-      AND "metricDate" <= ${dateAtUtcMidnight(to)}
-      AND "metricKey" <> 'ENGAGEMENT_RATE'
+    WITH per_day AS (
+      SELECT "socialAccountId", "metricKey", "metricDate", SUM(value)::float8 AS value
+      FROM "MetricDailyAggregate"
+      WHERE ${scopeWhere(scope)}
+        AND "metricDate" >= ${dateAtUtcMidnight(from)}
+        AND "metricDate" <= ${dateAtUtcMidnight(to)}
+        AND "metricKey" <> 'ENGAGEMENT_RATE'
+      GROUP BY "socialAccountId", "metricKey", "metricDate"
+    )
+    SELECT "socialAccountId", "metricKey", SUM(value)::float8 AS value, COUNT(*)::int AS days
+    FROM per_day
     GROUP BY "socialAccountId", "metricKey"
   `)
   return rows
@@ -967,6 +972,16 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
   const selectedBrandForAccount = (accountId: string): BrandGroup | null => brandByAccount.get(accountId) ?? null
 
   const contentOffset = (pagination.contentPage - 1) * pagination.contentPageSize
+  const profile = env.ANALYTICS_PROFILE === 'true'
+  const queryTimings: Record<string, number> = {}
+  const timed = <T,>(name: string, promise: Promise<T>): Promise<T> => {
+    if (!profile) return promise
+    const start = performance.now()
+    return promise.then(value => {
+      queryTimings[name] = Math.round(performance.now() - start)
+      return value
+    })
+  }
   const [
     currentFlow, previousFlow,
     latestCurrent, latestPrevious, baselinePrevious,
@@ -974,21 +989,21 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
     flowDaily, followerSeries, publishingDaily, topContentResult, rawStates, latestRuns, publishing,
     inventoryRows,
   ] = await Promise.all([
-    queryFlowTotals(scope, period.from, period.to),
-    queryFlowTotals(scope, period.previous.from, period.previous.to),
-    queryLatestFollowerSnapshots(scope, period.to),
-    queryLatestFollowerSnapshots(scope, period.previous.to),
-    queryLatestFollowerSnapshots(scope, period.previous.from, true),
-    queryPublishingCounts(scope, period.from, period.to),
-    queryPublishingCounts(scope, period.previous.from, period.previous.to),
-    queryFlowDailySeries(scope, period.from, period.to),
-    queryFollowerSeries(scope, period.from, period.to),
-    queryPublishingDaily(scope, period.from, period.to),
-    queryTopContent(scope, period, pagination.contentPageSize, contentOffset),
-    querySyncStates(scope),
-    queryLatestRuns(scope),
-    buildPublishingSection({ scope, period }),
-    prisma.accountInventory.findMany({
+    timed('currentFlow', queryFlowTotals(scope, period.from, period.to)),
+    timed('previousFlow', queryFlowTotals(scope, period.previous.from, period.previous.to)),
+    timed('latestCurrent', queryLatestFollowerSnapshots(scope, period.to)),
+    timed('latestPrevious', queryLatestFollowerSnapshots(scope, period.previous.to)),
+    timed('baselinePrevious', queryLatestFollowerSnapshots(scope, period.previous.from, true)),
+    timed('publishingCurrent', queryPublishingCounts(scope, period.from, period.to)),
+    timed('publishingPrevious', queryPublishingCounts(scope, period.previous.from, period.previous.to)),
+    timed('flowDaily', queryFlowDailySeries(scope, period.from, period.to)),
+    timed('followerSeries', queryFollowerSeries(scope, period.from, period.to)),
+    timed('publishingDaily', queryPublishingDaily(scope, period.from, period.to)),
+    timed('topContent', queryTopContent(scope, period, pagination.contentPageSize, contentOffset)),
+    timed('syncStates', querySyncStates(scope)),
+    timed('latestRuns', queryLatestRuns(scope)),
+    timed('publishingSection', buildPublishingSection({ scope, period })),
+    timed('inventory', prisma.accountInventory.findMany({
       where: allowedAccountSet
         ? { ownerId: input.owner.id, postifyAccountId: { in: selectedIds } }
         : { ownerId: input.owner.id },
@@ -996,8 +1011,11 @@ export async function buildDashboardData(input: BuildDashboardInput): Promise<An
         id: true, brandId: true, platform: true, accountType: true,
         postifyAccountId: true, isArchived: true,
       },
-    }),
+    })),
   ])
+  if (profile) {
+    console.log(`[AnalyticsProfile] ${JSON.stringify({ total: Object.values(queryTimings).reduce((sum, value) => Math.max(sum, value), 0), timings: queryTimings })}`)
+  }
 
   const accountValues = buildAccountMetricValues({
     accounts: selectedAccounts,

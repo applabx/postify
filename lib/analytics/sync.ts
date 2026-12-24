@@ -6,6 +6,7 @@ import { addDaysIso, clampWindowToRetention, dateAtUtcMidnight, isValidIsoDate, 
 import { evaluateAccountCapability } from './providers'
 import { errorCodeOf, linkPostifyContentForAccount, persistCollectionResult, sanitizeAnalyticsError } from './store'
 import { invalidateAnalyticsCache } from './cache'
+import { autoRegisterInventoryForConnectedAccount } from './inventory'
 import type { AnalyticsAccountLike, AnalyticsSyncMode, CollectorWindow, ProviderAnalyticsKey } from './types'
 
 export class AnalyticsSyncError extends Error {
@@ -516,6 +517,9 @@ export async function syncAccount(accountId: string, options: SyncAccountOptions
   if (!account) {
     throw new AnalyticsSyncError('Social account not found.', 'account_not_found', 404)
   }
+  // Ensure every connected account is automatically represented in inventory
+  // using authoritative provider identity (idempotent; safe on failure).
+  await autoRegisterInventoryForConnectedAccount(account.id).catch(() => null)
   return runSyncForAccount(accountLike(account), options)
 }
 

@@ -9,7 +9,7 @@ import { sanitizeAnalyticsError } from '@/lib/analytics/store'
 import { parseInternalBrands, resolveBrandGroups } from '@/lib/analytics/brands'
 import { isValidIsoDate } from '@/lib/analytics/dates'
 import { enqueueAccountSync, getAnalyticsQueue } from '@/lib/analytics/queue'
-import { invalidateAnalyticsCache } from '@/lib/analytics/cache'
+import { getAnalyticsCacheStats, invalidateAnalyticsCache } from '@/lib/analytics/cache'
 import { evaluateAccountCapability } from '@/lib/analytics/providers'
 
 export const runtime = 'nodejs'
@@ -45,7 +45,7 @@ export async function GET() {
   const session = await getServerSession(authOptions)
   if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE })
   try {
-    const [runs, states, accounts] = await Promise.all([
+    const [runs, states, accounts, cacheStats] = await Promise.all([
       prisma.analyticsSyncRun.findMany({
         where: { socialAccount: { userId: session.user.id } },
         orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
@@ -72,6 +72,7 @@ export async function GET() {
         where: { userId: session.user.id },
         select: { id: true, name: true, platform: true, accountType: true, isActive: true },
       }),
+      getAnalyticsCacheStats().catch(() => null),
     ])
     let queue: { waiting: number; active: number; completed: number; failed: number; delayed: number; paused: number } | null = null
     let queueDiagnostics: {
@@ -197,6 +198,7 @@ export async function GET() {
       generatedAt: new Date().toISOString(),
       queue,
       queueDiagnostics,
+      cacheStats,
       states: states.map(state => ({
         ...state,
         lastAttemptAt: state.lastAttemptAt?.toISOString() ?? null,
