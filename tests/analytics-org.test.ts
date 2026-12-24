@@ -15,6 +15,7 @@ test('provider coverage expectations use account-level metrics only for follow-o
   return import('../lib/analytics/portfolio').then(({ EXPECTED_METRIC_KEYS }) => {
     assert.deepEqual(EXPECTED_METRIC_KEYS.BLUESKY, ['FOLLOWERS'])
     assert.deepEqual(EXPECTED_METRIC_KEYS.TIKTOK, ['FOLLOWERS'])
+    assert.deepEqual(EXPECTED_METRIC_KEYS.TUMBLR, ['FOLLOWERS'])
     assert.deepEqual(EXPECTED_METRIC_KEYS.LINKEDIN_PAGE, ['FOLLOWERS', 'IMPRESSIONS', 'ENGAGEMENTS'])
   })
 })

@@ -84,6 +84,7 @@ export async function GET() {
       newestFailedAt: string | null
       failures: Array<{
         jobId: string | null
+        jobName?: string | null
         accountId: string | null
         accountName: string | null
         failedAt: string | null
@@ -99,11 +100,22 @@ export async function GET() {
     try {
       const analyticsQueue = getAnalyticsQueue()
       const counts = await analyticsQueue.getJobCounts() as unknown as Record<string, number>
-      const [failedJobs, repeatableJobs, delayedJobs] = await Promise.all([
+      const [failedJobs, completedJobs, repeatableJobs, delayedJobs] = await Promise.all([
         analyticsQueue.getFailed(0, 199).catch(() => [] as Awaited<ReturnType<typeof analyticsQueue.getFailed>>),
+        analyticsQueue.getCompleted(0, 199).catch(() => [] as Awaited<ReturnType<typeof analyticsQueue.getCompleted>>),
         analyticsQueue.getRepeatableJobs().catch(() => [] as Awaited<ReturnType<typeof analyticsQueue.getRepeatableJobs>>),
         analyticsQueue.getDelayed(0, 24).catch(() => [] as Awaited<ReturnType<typeof analyticsQueue.getDelayed>>),
       ])
+      // Latest completed timestamp per job name lets maintenance jobs (warm /
+      // schedule-enqueue) that failed during a rolling deploy be classified as
+      // resolved once a later run of the same job type succeeds.
+      const latestCompletedByName = new Map<string, number>()
+      for (const job of completedJobs) {
+        const name = job.name ?? ''
+        const finished = typeof job.finishedOn === 'number' ? job.finishedOn : null
+        if (!name || finished === null) continue
+        if (finished > (latestCompletedByName.get(name) ?? 0)) latestCompletedByName.set(name, finished)
+      }
       queue = {
         waiting: Number(counts.waiting ?? 0),
         active: Number(counts.active ?? 0),
@@ -117,18 +129,27 @@ export async function GET() {
       const failureRows = failedJobs.map(job => {
         const data = (job.data ?? {}) as { accountId?: unknown }
         const accountId = typeof data.accountId === 'string' ? data.accountId : null
+        const jobName = job.name ?? null
         const state = accountId ? stateByAcct.get(accountId) : undefined
         const failedAtMs = typeof job.finishedOn === 'number' ? job.finishedOn : null
         const lastSuccessMs = state?.lastSuccessAt ? state.lastSuccessAt.getTime() : null
-        const resolvedByLaterSuccess = Boolean(failedAtMs !== null && lastSuccessMs !== null && lastSuccessMs >= failedAtMs)
+        const laterMaintenanceSuccess = jobName ? (latestCompletedByName.get(jobName) ?? null) : null
+        const maintenanceResolved = Boolean(
+          !accountId && failedAtMs !== null && laterMaintenanceSuccess !== null && laterMaintenanceSuccess >= failedAtMs,
+        )
+        const resolvedByLaterSuccess = Boolean(
+          maintenanceResolved || (failedAtMs !== null && lastSuccessMs !== null && lastSuccessMs >= failedAtMs),
+        )
+        const resolvedAtMs = maintenanceResolved ? laterMaintenanceSuccess : (resolvedByLaterSuccess ? lastSuccessMs : null)
         return {
           jobId: job.id === undefined ? null : String(job.id),
+          jobName,
           accountId,
           accountName: accountId ? (acctById.get(accountId)?.name ?? null) : null,
           failedAt: failedAtMs !== null ? new Date(failedAtMs).toISOString() : null,
           errorSummary: job.failedReason ? sanitizeAnalyticsError(job.failedReason, 180) : null,
           resolvedByLaterSuccess,
-          resolvedAt: resolvedByLaterSuccess && lastSuccessMs !== null ? new Date(lastSuccessMs).toISOString() : null,
+          resolvedAt: resolvedAtMs !== null ? new Date(resolvedAtMs).toISOString() : null,
         }
       })
       const failedTimes = failureRows.map(row => row.failedAt).filter((value): value is string => Boolean(value)).sort()
