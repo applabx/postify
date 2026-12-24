@@ -175,6 +175,42 @@ export async function getLinkedInAdminPages(accessToken: string): Promise<Linked
   return pages
 }
 
+/** Verify the stored destination identity and admin access using supported
+ * Community Management API endpoints (r_basicprofile / rw_organization_admin). */
+export async function verifyLinkedInDestination(
+  accessToken: string,
+  accountType: string | null | undefined,
+  externalId: string,
+): Promise<string> {
+  const headers = linkedInRestHeaders(accessToken)
+  if (accountType === 'PAGE') {
+    if (!/^\d+$/.test(externalId)) throw new Error('LinkedIn Page has no valid organization id — reconnect.')
+    const res = await http.get(`${LINKEDIN_REST}/organizationAcls`, {
+      headers,
+      params: { q: 'roleAssignee', role: 'ADMINISTRATOR', state: 'APPROVED', count: 50 },
+      timeout: 8000,
+    })
+    const elements = (res.data?.elements || []) as Array<{ organization?: string; organizationTarget?: string }>
+    const target = `urn:li:organization:${externalId}`
+    const found = elements.some(el => (el.organization || el.organizationTarget) === target)
+    if (!found) throw new Error('LinkedIn member is not an administrator of this Company Page.')
+    let name = `Organization ${externalId}`
+    try {
+      const org = await http.get(`${LINKEDIN_REST}/organizations/${externalId}`, { headers, timeout: 8000 })
+      const data = org.data as { localizedName?: string; name?: { localized?: { en_US?: string } } | string }
+      name = (typeof data.localizedName === 'string' && data.localizedName)
+        || (typeof data.name === 'string' ? data.name : data.name?.localized?.en_US)
+        || name
+    } catch {
+      // Organization display name is optional; admin access was verified.
+    }
+    return name
+  }
+  const profile = await getLinkedInProfile(accessToken)
+  if (profile.id !== externalId) throw new Error('LinkedIn member identity changed — reconnect.')
+  return profile.name
+}
+
 // ─── Post to a LinkedIn Page ─────────────────────────────────────────────────
 export async function postToLinkedIn(params: {
   accessToken: string

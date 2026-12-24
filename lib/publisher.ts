@@ -30,6 +30,7 @@ import {
   waitForInstagramContainer,
 } from '@/lib/oauth/meta'
 import { postTweet, postToBluesky, postToPinterest, postToTumblr, uploadBlueskyBlob } from "@/lib/oauth/platforms"
+import { pinterestLinkFromText } from '@/lib/pinterest-link'
 import { postToTelegram } from '@/lib/oauth/telegram'
 import { normalizeWordPressSite, publishWordPressArticle, splitBasicCredential } from '@/lib/oauth/wordpress'
 import { normalizeArticle } from '@/lib/wordpress-article'
@@ -898,6 +899,7 @@ async function publishToTarget(
           title: text.substring(0, 100),
           description: text,
           mediaUrl: mediaUrls[0],
+          link: pinterestLinkFromText(text),
         })),
       }
 

@@ -450,6 +450,109 @@ test('internal history authorizes facebook/instagram/bluesky with decrypted Page
   assert.deepEqual(seenTokens, ['fb-page-token', 'ig-page-token'])
 })
 
+test('Pinterest board history paginates with bookmarks and normalizes Pins', async () => {
+  const original = http.defaults.adapter
+  const bookmarks: Array<string | undefined> = []
+  http.defaults.adapter = (async (config: any) => {
+    assert.equal(String(config.method).toLowerCase(), 'get')
+    assert.equal(config.url, 'https://api.pinterest.com/v5/boards/board-123/pins')
+    assert.equal(String(config.headers?.Authorization ?? config.headers?.get?.('Authorization')), 'Bearer pin-token')
+    bookmarks.push(config.params?.bookmark)
+    if (!config.params?.bookmark) {
+      return {
+        status: 200, headers: {}, config,
+        data: {
+          items: [
+            {
+              id: 'pin-1', created_at: '2026-12-22T10:00:00Z',
+              title: 'Hiring guide', description: 'Full caption https://blog.9cv9.com/a/',
+              link: 'https://blog.9cv9.com/a/',
+              media: {
+                media_type: 'IMAGE',
+                images: {
+                  '150x150': { url: 'https://i.pinimg.com/150.jpg' },
+                  '600x': { url: 'https://i.pinimg.com/600.jpg' },
+                },
+              },
+            },
+            { id: 'pin-2', created_at: '2026-12-21T10:00:00Z', title: 'Title only' },
+          ],
+          bookmark: 'next-bookmark',
+        },
+      }
+    }
+    return {
+      status: 200, headers: {}, config,
+      data: { items: [{ id: 'pin-3', created_at: '2026-12-20T10:00:00Z', description: 'Last pin' }], bookmark: null },
+    }
+  }) as any
+  try {
+    const { fetchPinterestBoardHistory } = await import('../lib/internal-history')
+    const res = await fetchPinterestBoardHistory('pin-token', 'board-123', { maxPages: 5 }, {
+      PINTEREST_API_ORIGIN: 'https://api.pinterest.com/v5',
+    })
+    assert.deepEqual(bookmarks, [undefined, 'next-bookmark'])
+    assert.equal(res.coverage.platform, 'pinterest')
+    assert.equal(res.coverage.pages, 2)
+    assert.equal(res.coverage.paginationComplete, true)
+    assert.equal(res.coverage.truncated, false)
+    assert.equal(res.items.length, 3)
+    assert.equal(res.items[0].providerPublicationId, 'pin-1')
+    assert.equal(res.items[0].caption, 'Full caption https://blog.9cv9.com/a/')
+    assert.equal(res.items[0].url, 'https://www.pinterest.com/pin/pin-1/')
+    assert.deepEqual(res.items[0].links, ['https://blog.9cv9.com/a/'])
+    assert.deepEqual(res.items[0].mediaIds, ['https://i.pinimg.com/150.jpg', 'https://i.pinimg.com/600.jpg'])
+    assert.equal(res.items[1].caption, 'Title only')
+    assert.deepEqual(res.items[1].mediaIds, [])
+  } finally {
+    http.defaults.adapter = original
+  }
+})
+
+test('internal history routes allowlisted Pinterest boards to the Pinterest fetcher', async () => {
+  const env = {
+    POSTIFY_INTERNAL_SERVICE_SECRET: SERVICE_SECRET,
+    POSTIFY_INTERNAL_BRANDS: JSON.stringify({
+      '9cv9': {
+        ownerEmail: 'owner@9cv9.test',
+        platforms: ['pinterest'],
+        accounts: [{ postifyAccountId: 'acc_pin', providerAccountId: 'board-123' }],
+        articleHosts: ['blog.9cv9.com'],
+        mediaHosts: ['blog.9cv9.com'],
+      },
+    }),
+  }
+  const account = {
+    id: 'acc_pin', userId: 'user_1', platform: 'PINTEREST', accountType: 'BOARD',
+    externalId: 'board-123', name: '9cv9 official', handle: '9cv9official', isActive: true,
+    tokenExpiry: null, accessToken: encryptSecret('pin-token'), refreshToken: encryptSecret('pin-refresh'),
+  }
+  const { fetchPinterestBoardHistory } = await import('../lib/internal-history')
+  const res = await handleInternalHistory(
+    { brandId: '9cv9', platform: 'pinterest', postifyAccountId: 'acc_pin', providerAccountId: 'board-123' },
+    AUTH,
+    {
+      env,
+      now: () => NOW,
+      findOwnerByEmail: async () => ({ id: 'user_1' }),
+      findAccountById: async () => account,
+      fetchPinterestHistory: async (token) => {
+        assert.equal(token, 'pin-token')
+        return {
+          items: [{ providerPublicationId: 'pin-9', caption: 'Pin caption https://blog.9cv9.com/p/', publishedAt: '2026-12-22T10:00:00.000Z', url: 'https://www.pinterest.com/pin/pin-9/', mediaIds: [], mediaType: 'image', links: ['https://blog.9cv9.com/p/'] }],
+          coverage: { platform: 'pinterest', pages: 1, retrieved: 1, pageSize: 100, truncated: false, paginationComplete: true, incremental: false, stopAtIdFound: null, incrementalComplete: null, startOffset: 0, nextStart: null, missingFields: { caption: 0, publishedAt: 0, url: 0, media: 1 }, oldestPublishedAt: '2026-12-22T10:00:00.000Z', newestPublishedAt: '2026-12-22T10:00:00.000Z', notes: [] },
+        }
+      },
+      logError: () => {},
+    },
+  )
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  assert.equal(res.body.platform, 'pinterest')
+  assert.equal((res.body.items as any[])[0].url, 'https://www.pinterest.com/pin/pin-9/')
+  assert.equal((res.body.coverage as any).permissionsStatus, 'read_ok')
+  assert.equal(typeof fetchPinterestBoardHistory, 'function')
+})
+
 test('Tumblr provider history paginates with offset and normalizes posts', async () => {
   const { fetchTumblrBlogHistory } = await import('../lib/internal-history')
   const calls: Array<{ blog: string; limit?: number; offset?: number }> = []

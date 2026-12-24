@@ -935,3 +935,79 @@ test('differently UTM-tagged versions of the same article cannot bypass approval
   assert.equal(first.calls.publishPost.length, 1, 'tagged variant never dispatches a second publication')
   assert.equal(first.calls.createPost.length, 1, 'tagged variant never creates a second Post')
 })
+
+test('internal publish accepts allowlisted Pinterest board destination and returns pin URL', async () => {
+  const boardId = 'board-123'
+  const accountUrl = 'https://www.pinterest.com/9cv9official/'
+  const caption = `New hiring guide for teams https://blog.9cv9.com/top-10-best-human-services-software-for-2027/\n#9cv9 #HR`
+  const env = {
+    ...ENV,
+    POSTIFY_INTERNAL_BRANDS: JSON.stringify({
+      '9cv9': brandConfig({
+        platforms: ['pinterest'],
+        accounts: [{
+          postifyAccountId: 'acc_pin', providerAccountId: boardId, accountUrl,
+          openclawAccountId: 'pinterest-9cv9official',
+        }],
+      }),
+    }),
+  }
+  const pinAccount: InternalAccountRow = {
+    id: 'acc_pin', userId: 'user_1', platform: 'PINTEREST', accountType: 'BOARD',
+    externalId: boardId, name: '9cv9 official', handle: '9cv9official', isActive: true, tokenExpiry: null,
+  }
+  const pinTarget: InternalTargetRow = {
+    ...SUCCESS_TARGET,
+    externalPostId: '123456789', externalUrl: null,
+    socialAccount: { handle: '9cv9official' },
+  }
+  const { deps, calls } = makeDeps({
+    env,
+    findAccountById: async id => id === 'acc_pin' ? pinAccount : null,
+    findTarget: async () => pinTarget,
+  })
+  const payload = makePayload({
+    platform: 'pinterest',
+    accountId: 'pinterest-9cv9official',
+    accountUrl,
+    destinationAccountId: 'acc_pin',
+    providerAccountId: boardId,
+    caption,
+  })
+  const res = await handleInternalPublish(envelopeBody(payload), AUTH, deps)
+  assert.equal(res.status, 201, JSON.stringify(res.body))
+  assert.equal(res.body.platform, 'pinterest')
+  assert.equal(res.body.providerUrl, 'https://www.pinterest.com/pin/123456789/')
+  assert.equal(calls.publishPost.length, 1)
+  assert.equal(calls.ingestMedia.length, 1)
+})
+
+test('internal publish accepts standalone campaign envelope without article URL', async () => {
+  const caption = 'Merry Christmas from 9cv9!\nWishing you a joyful season and a successful year ahead.\n#9cv9 #MerryChristmas'
+  const { deps, calls } = makeDeps()
+  const payload = makePayload({
+    articleId: 'christmas_2026',
+    articleUrl: null,
+    contentType: 'campaign',
+    campaignId: 'christmas_2026',
+    caption,
+    mediaUrl: null,
+    mediaHash: null,
+  })
+  const res = await handleInternalPublish(envelopeBody(payload), AUTH, deps)
+  assert.equal(res.status, 201, JSON.stringify(res.body))
+  assert.equal(res.body.ok, true)
+  assert.equal(calls.createPost.length, 1)
+  assert.equal(calls.createPost[0].text, caption)
+  assert.equal(calls.publishPost.length, 1)
+})
+
+test('campaign envelope rejects articleUrl present or missing campaignId', async () => {
+  const caption = 'Merry Christmas from 9cv9!\n#9cv9 #MerryChristmas'
+  const base = makePayload({ articleUrl: null, contentType: 'campaign', campaignId: 'christmas_2026', caption, mediaUrl: null, mediaHash: null })
+  const { deps } = makeDeps()
+  const missingId = await handleInternalPublish(envelopeBody({ ...base, campaignId: undefined } as any), AUTH, deps)
+  assert.equal(missingId.status, 400)
+  const withUrl = await handleInternalPublish(envelopeBody({ ...base, articleUrl: ARTICLE_URL } as any), AUTH, deps)
+  assert.equal(withUrl.status, 400)
+})
