@@ -13,7 +13,7 @@
 ## Live production verification (2026-12-24 UTC)
 
 - Deployed `06ed5bfc` (PR #131) with additive migrations; health db/redis/queue/worker healthy; latest migration `20261224091536_ga4_compat_columns_real`. Concurrent OpenClaw activation produced 10 authoritative OpenClaw effective brands (29 accounts) and 3 Unclassified accounts; 32/32 inventory; 27 analytics-active; no production brand decisions mutated by this phase.
-- GA4 authorization is permission-blocked (`configured:false`, zero websites); Traffic workspace renders explicit owner action + null KPIs; UTM preview verified read-only; suggestions API returns 3 unresolved pending suggestions requiring owner confirmation. Follow-up fixes for maintenance job diagnostics/prewarm slot/Tumblr expected keys/explicit account IDs deployed via `phase-analytics/analytics-06-fixes`.
+- GA4 authorization is permission-blocked (`configured:false`, zero websites); Traffic workspace renders explicit owner action + null KPIs; UTM preview verified read-only; suggestions API returns 3 unresolved pending suggestions requiring owner confirmation. Follow-up fixes merged as PR #132 (`6c55217`) and deployed live: maintenance job diagnostics resolved 20/20 with 0 active unresolved, prewarm active (Redis prewarm 3), dashboard partial 3 matching portfolio, cold all-brands server data 649ms, warm SSR TTFB 352–579ms.
 - Screenshots: `/tmp/opencode/analytics06-screenshots/` (desktop traffic/suggestions/GA4/UTM/overview; mobile 390/375 embedded viewport using existing owner session).
 
 ## Verification (local, fixture-tested; live GA4 permission-blocked)
