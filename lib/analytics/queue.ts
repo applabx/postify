@@ -216,7 +216,7 @@ export async function enqueueDashboardWarm(
   queue: Bull.Queue = getAnalyticsQueue(),
 ): Promise<{ jobId: string | null; queued: boolean }> {
   const now = new Date()
-  const slot = options.slot ?? `${todayUtc(now)}:${Math.floor(now.getTime() / (15 * 60_000))}`
+  const slot = options.slot ?? `${todayUtc(now)}:${Math.floor(now.getTime() / (5 * 60_000))}`
   const job = await queue.add(
     ANALYTICS_WARM_JOB,
     { ownerId },

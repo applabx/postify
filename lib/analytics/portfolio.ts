@@ -21,7 +21,7 @@ export const EXPECTED_METRIC_KEYS: Record<ProviderAnalyticsKey, string[]> = {
   BLUESKY: ['FOLLOWERS'],
   TELEGRAM: ['FOLLOWERS'],
   TWITTER: ['FOLLOWERS', 'LIKES'],
-  TUMBLR: ['FOLLOWERS', 'ENGAGEMENTS'],
+  TUMBLR: ['FOLLOWERS'],
 }
 
 const PROVIDER_LATENCY_HOURS: Record<ProviderAnalyticsKey, number> = {
