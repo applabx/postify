@@ -465,11 +465,18 @@ export async function fetchFacebookPageHistory(
       const attachments = row.attachments as { data?: Array<Record<string, unknown>> } | undefined
       const attachmentType = attachments?.data?.[0]?.media_type ?? attachments?.data?.[0]?.type
       const mediaType = typeof attachmentType === 'string' ? attachmentType : (mediaIds.length ? 'image' : 'text')
+      const linkUrls = new Set<string>()
+      for (const attachment of attachments?.data ?? []) {
+        if (typeof attachment.url === 'string' && /^https?:\/\//i.test(attachment.url)) linkUrls.add(attachment.url)
+      }
       if (!caption) missing.caption += 1
       if (!publishedAt) missing.publishedAt += 1
       if (!url) missing.url += 1
       if (mediaIds.length === 0) missing.media += 1
-      items.push({ providerPublicationId: id, caption, publishedAt, url, mediaIds, mediaType })
+      items.push({
+        providerPublicationId: id, caption, publishedAt, url, mediaIds, mediaType,
+        ...(linkUrls.size ? { links: [...linkUrls] } : {}),
+      })
     }
     if (stopAtId && rows.some(row => typeof row.id === 'string' && row.id === stopAtId)) {
       stopAtIdFound = true
@@ -643,6 +650,18 @@ export async function fetchBlueskyAuthorHistory(
       const authorHandle = typeof author?.handle === 'string' ? author.handle : null
       const url = blueskyPostUrl(uri, handle || authorHandle)
       const { mediaIds, mediaType } = blueskyEmbedMedia(post?.embed ?? record?.embed)
+      const linkUrls = new Set<string>()
+      const facets = record?.facets
+      if (Array.isArray(facets)) {
+        for (const facet of facets) {
+          const features = (facet as { features?: unknown })?.features
+          if (!Array.isArray(features)) continue
+          for (const feature of features) {
+            const uriValue = (feature as { uri?: unknown })?.uri
+            if (typeof uriValue === 'string' && /^https?:\/\//i.test(uriValue)) linkUrls.add(uriValue)
+          }
+        }
+      }
       if (!caption) missing.caption += 1
       if (!publishedAt) missing.publishedAt += 1
       if (!url) missing.url += 1
@@ -650,6 +669,7 @@ export async function fetchBlueskyAuthorHistory(
       items.push({
         providerPublicationId: uri, caption, publishedAt, url,
         mediaIds, mediaType: mediaType ?? (mediaIds.length ? 'media' : 'text'),
+        ...(linkUrls.size ? { links: [...linkUrls] } : {}),
       })
     }
     if (stopAtId && rows.some(entry => {

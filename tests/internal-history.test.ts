@@ -250,7 +250,7 @@ test('Facebook Page provider history follows cursors and normalizes posts', asyn
             created_time: '2026-12-20T10:00:00+0000',
             permalink_url: 'https://www.facebook.com/1782279662065630/posts/101',
             full_picture: 'https://scontent.example/pic.jpg',
-            attachments: { data: [{ type: 'photo', media_type: 'photo' }] },
+            attachments: { data: [{ type: 'photo', media_type: 'photo', url: 'https://blog.9cv9.com/page-history/' }] },
           }],
           paging: { cursors: { after: 'fb-cursor-2' }, next: 'https://graph.facebook.com/v23.0/next' },
         },
@@ -277,6 +277,7 @@ test('Facebook Page provider history follows cursors and normalizes posts', asyn
     assert.equal(res.items[0].publishedAt, '2026-12-20T10:00:00.000Z')
     assert.deepEqual(res.items[0].mediaIds, ['https://scontent.example/pic.jpg'])
     assert.equal(res.items[0].mediaType, 'photo')
+    assert.deepEqual(res.items[0].links, ['https://blog.9cv9.com/page-history/'])
     assert.equal(res.coverage.platform, 'facebook')
     assert.equal(res.coverage.pages, 2)
     assert.equal(res.coverage.paginationComplete, true)
@@ -347,7 +348,7 @@ test('Bluesky provider history uses public AppView, skips reposts/replies and ma
               post: {
                 uri: `at://${did}/app.bsky.feed.post/3kabc`,
                 author: { did, handle: '9cv9recruitment.bsky.social' },
-                record: { text: 'Bluesky post https://blog.9cv9.com/bsky-history/', createdAt: '2026-12-20T10:00:00.000Z' },
+                record: { text: 'Bluesky post blog.9cv9.com/top-10-best-...', createdAt: '2026-12-20T10:00:00.000Z', facets: [{ features: [{ $type: 'app.bsky.richtext.facet#link', uri: 'https://blog.9cv9.com/bsky-history/' }] }] },
                 indexedAt: '2026-12-20T10:00:01.000Z',
                 embed: { $type: 'app.bsky.embed.images#view', images: [{ fullsize: 'https://cdn.bsky.app/img.jpg' }] },
               },
@@ -388,7 +389,8 @@ test('Bluesky provider history uses public AppView, skips reposts/replies and ma
     assert.deepEqual(cursors, ['first', 'bsky-cursor-2'])
     assert.equal(res.items.length, 2)
     assert.equal(res.items[0].providerPublicationId, `at://${did}/app.bsky.feed.post/3kabc`)
-    assert.equal(res.items[0].caption, 'Bluesky post https://blog.9cv9.com/bsky-history/')
+    assert.equal(res.items[0].caption, 'Bluesky post blog.9cv9.com/top-10-best-...')
+    assert.deepEqual(res.items[0].links, ['https://blog.9cv9.com/bsky-history/'])
     assert.equal(res.items[0].url, 'https://bsky.app/profile/9cv9recruitment.bsky.social/post/3kabc')
     assert.deepEqual(res.items[0].mediaIds, ['https://cdn.bsky.app/img.jpg'])
     assert.equal(res.items[0].mediaType, 'image')
