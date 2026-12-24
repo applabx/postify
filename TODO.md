@@ -1,5 +1,14 @@
 # TODO.md
 
+## OC-SOCIAL-06 platform onboarding wave (2026-12-24)
+
+- [x] Connected new existing official destinations with existing Postify connectors: Bluesky `9cv9recruitment.bsky.social`, Instagram `@9cv9official`, Facebook `9cv9 Singapore` Page (`1782279662065630`, owner-approved existing Page in portfolio `9cv9`), Tumblr new blog `9cv9recruitmentagency.tumblr.com`; restricted `9cv9.official` Page untouched/owner-manual.
+- [x] Safeguards implemented and deployed for new destinations: Meta `business_management` OAuth scope; Facebook/Instagram/Bluesky/Tumblr unified internal history; Bluesky/Tumblr internal publishing; Tumblr OAuth1 RFC5849 fix + request-secret persistence; Bluesky facet links + Facebook attachment links for canonical URL extraction; OpenClaw allowlists/limits/URL validation/bindings.
+- [x] Verification: Postify PRs #123/#124/#126 merged; production health ok at `fdb82fdb216d2f0052566c522a1238b1407091ae`; Postify tests/build/lint pass; OpenClaw 64/64 tests pass; live sync Bluesky 1,633 / Facebook 61 / Instagram 3,548 / Tumblr 0 records complete/usable; exact-URL + semantic dedup verified on new destinations; Telegram stale-lastError reliability defect fixed and `usable:true` restored.
+- [x] Status matrix written: `/Users/gilbertneo/Developer/Openclaw/OC-SOCIAL-06-STATUS.md`.
+- [ ] Pending: first genuine native Telegram channel post observation (webhook registered/healthy; no test post created); Pinterest provider Trial access approval; Google Business Profile owner review (owner marked not eligible/needs review); optional Tumblr blog title rename; restricted Facebook Page remains owner-manual.
+- [ ] Separate observation: Postify `/accounts` Check connections reported HTTP 403 LinkedIn identity probes; not changed by this work; review separately if persistent.
+
 ## POSTIFY-ANALYTICS-05 — Multi-brand organization, executive dashboard, advanced content analytics, performance & mobile acceptance (2026-12-24)
 
 - [x] Preserved existing owner session; no credentials/cookies requested or extracted; verified actual production revision (started `cb12d49`, deployed ANALYTICS-05 through phase PR/auto-merge/Coolify; concurrent OC06 accounts subsequently present — actual state verified live with 31 connected accounts).
