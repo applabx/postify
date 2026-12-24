@@ -6,6 +6,7 @@ import { listYouTubeChannels } from './youtube'
 import { getTikTokUser } from './oauth/tiktok'
 import { getThreadsProfile } from './oauth/threads'
 import { blueskyApiOrigin, getBlueskyVideoLimits } from './oauth/bluesky'
+import { linkedInApiVersion, verifyLinkedInDestination } from './oauth/linkedin'
 
 /**
  * Non-destructive connection diagnostics.
@@ -104,12 +105,24 @@ export async function probeIdentity(account: AccountLike): Promise<HealthResult>
   try {
     switch (account.platform) {
       case 'LINKEDIN': {
-        const res = await http.get('https://api.linkedin.com/v2/userinfo', { headers, timeout })
-        return {
-          ...result,
-          identity: 'confirmed',
-          identityDetail: String(res.data?.name ?? res.data?.sub ?? ''),
-          apiVersion: process.env.LINKEDIN_API_VERSION || '202603',
+        // The posting app is provisioned for r_basicprofile + Community
+        // Management organization scopes, not OpenID Connect /userinfo.
+        try {
+          const detail = await verifyLinkedInDestination(token, account.accountType, account.externalId)
+          return {
+            ...result,
+            identity: 'confirmed',
+            identityDetail: detail,
+            apiVersion: linkedInApiVersion(),
+          }
+        } catch (error) {
+          const status = (error as { response?: { status?: number } })?.response?.status
+          return {
+            ...result,
+            identity: 'failed',
+            error: status ? `Provider rejected the LinkedIn destination check (HTTP ${status})` : (error instanceof Error ? error.message : 'LinkedIn destination check failed'),
+            reconnectRequired: status === 401 || result.reconnectRequired,
+          }
         }
       }
       case 'BLUESKY': {

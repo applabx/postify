@@ -899,3 +899,33 @@ test('internal publish accepts allowlisted Tumblr blog destination and returns p
   assert.equal(res.body.providerUrl, `https://${handle}/post/123456`)
   assert.equal(calls.publishPost.length, 1)
 })
+
+test('internal publish accepts standalone campaign envelope without article URL', async () => {
+  const caption = 'Merry Christmas from 9cv9!\nWishing you a joyful season and a successful year ahead.\n#9cv9 #MerryChristmas'
+  const { deps, calls } = makeDeps()
+  const payload = makePayload({
+    articleId: 'christmas_2026',
+    articleUrl: null,
+    contentType: 'campaign',
+    campaignId: 'christmas_2026',
+    caption,
+    mediaUrl: null,
+    mediaHash: null,
+  })
+  const res = await handleInternalPublish(envelopeBody(payload), AUTH, deps)
+  assert.equal(res.status, 201, JSON.stringify(res.body))
+  assert.equal(res.body.ok, true)
+  assert.equal(calls.createPost.length, 1)
+  assert.equal(calls.createPost[0].text, caption)
+  assert.equal(calls.publishPost.length, 1)
+})
+
+test('campaign envelope rejects articleUrl present or missing campaignId', async () => {
+  const caption = 'Merry Christmas from 9cv9!\n#9cv9 #MerryChristmas'
+  const base = makePayload({ articleUrl: null, contentType: 'campaign', campaignId: 'christmas_2026', caption, mediaUrl: null, mediaHash: null })
+  const { deps } = makeDeps()
+  const missingId = await handleInternalPublish(envelopeBody({ ...base, campaignId: undefined } as any), AUTH, deps)
+  assert.equal(missingId.status, 400)
+  const withUrl = await handleInternalPublish(envelopeBody({ ...base, articleUrl: ARTICLE_URL } as any), AUTH, deps)
+  assert.equal(withUrl.status, 400)
+})

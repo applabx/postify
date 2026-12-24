@@ -61,3 +61,28 @@ test('baseHealth reports capabilities and expiry without provider calls', () => 
   const u = baseHealth(account({ platform: 'MASTODON' }))
   assert.equal(u.publishingCapability, 'unsupported')
 })
+
+test('LinkedIn Page health uses supported organization admin API, not /v2/userinfo', async () => {
+  const { http } = await import('../lib/oauth/http')
+  const original = http.defaults.adapter
+  const calls: string[] = []
+  http.defaults.adapter = (async (config: any) => {
+    calls.push(String(config.url))
+    if (String(config.url).includes('/rest/organizationAcls')) {
+      return { data: { elements: [{ organization: 'urn:li:organization:13250249', role: 'ADMINISTRATOR', state: 'APPROVED' }] }, status: 200, headers: {}, config }
+    }
+    if (String(config.url).includes('/rest/organizations/13250249')) {
+      return { data: { localizedName: '9cv9 | Vietnam Number One Career Platform' }, status: 200, headers: {}, config }
+    }
+    throw new Error(`unexpected URL ${config.url}`)
+  }) as any
+  try {
+    const result = await probeIdentity(account({
+      platform: 'LINKEDIN', accountType: 'PAGE', externalId: '13250249', accessToken: 'enc:v1:invalid', tokenExpiry: null,
+    }))
+    assert.equal(result.identity, 'confirmed')
+    assert.equal(result.identityDetail, '9cv9 | Vietnam Number One Career Platform')
+    assert.ok(calls.every(url => !url.includes('/v2/userinfo')))
+    assert.ok(calls.some(url => url.includes('/rest/organizationAcls')))
+  } finally { http.defaults.adapter = original }
+})
