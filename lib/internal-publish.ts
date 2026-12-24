@@ -32,7 +32,7 @@ import { openClawSubmissionKey } from './openclaw-managed'
  * (approvalId, platform, destinationAccountId) for replay protection.
  */
 
-export const INTERNAL_PUBLISH_PLATFORMS = ['facebook', 'instagram', 'threads', 'telegram', 'linkedin', 'bluesky', 'tumblr'] as const
+export const INTERNAL_PUBLISH_PLATFORMS = ['facebook', 'instagram', 'threads', 'telegram', 'linkedin', 'bluesky', 'tumblr', 'pinterest'] as const
 export type InternalPublishPlatform = (typeof INTERNAL_PUBLISH_PLATFORMS)[number]
 
 export const INTERNAL_ENVELOPE_VERSION = 1

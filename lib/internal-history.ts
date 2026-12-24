@@ -20,7 +20,7 @@ type Env = Record<string, string | undefined>
 
 const HistoryRequestSchema = z.object({
   brandId: z.string().min(1).max(64),
-  platform: z.enum(['linkedin', 'threads', 'telegram', 'facebook', 'instagram', 'bluesky', 'tumblr']),
+  platform: z.enum(['linkedin', 'threads', 'telegram', 'facebook', 'instagram', 'bluesky', 'tumblr', 'pinterest']),
   postifyAccountId: z.string().min(1).max(128),
   providerAccountId: z.string().min(1).max(256),
   maxPages: z.number().int().min(1).max(200).optional(),
@@ -92,6 +92,7 @@ export type InternalHistoryDeps = {
   fetchInstagramHistory?: (pageToken: string, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string; startOffset?: number }, env?: Env) => Promise<ProviderHistoryResult>
   fetchBlueskyHistory?: (handle: string | null, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string; startOffset?: number }, env?: Env) => Promise<ProviderHistoryResult>
   fetchTumblrHistory?: (accessToken: string, tokenSecret: string, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string; startOffset?: number }, env?: Env) => Promise<ProviderHistoryResult>
+  fetchPinterestHistory?: (accessToken: string, providerAccountId: string, options?: { maxPages?: number; stopAtId?: string }, env?: Env) => Promise<ProviderHistoryResult>
   logError?: (message: string, error: unknown) => void
 }
 
@@ -819,6 +820,92 @@ export async function fetchTumblrBlogHistory(
   })
 }
 
+function pinterestPinMedia(pin: Record<string, unknown>): { mediaIds: string[]; mediaType: string | null } {
+  const ids = new Set<string>()
+  const media = pin.media
+  if (media && typeof media === 'object') {
+    const record = media as Record<string, unknown>
+    const images = record.images
+    if (images && typeof images === 'object') {
+      for (const image of Object.values(images as Record<string, unknown>)) {
+        const url = image && typeof image === 'object' ? (image as { url?: unknown }).url : null
+        if (typeof url === 'string' && /^https:\/\//i.test(url)) ids.add(url)
+      }
+    }
+  }
+  const mediaType = media && typeof media === 'object' && typeof (media as Record<string, unknown>).media_type === 'string'
+    ? String((media as Record<string, unknown>).media_type).toLowerCase()
+    : (ids.size ? 'image' : null)
+  return { mediaIds: [...ids].slice(0, 4), mediaType }
+}
+
+/** Read a Pinterest board's Pins via the official v5 API. */
+export async function fetchPinterestBoardHistory(
+  accessToken: string,
+  providerAccountId: string,
+  options: { maxPages?: number; stopAtId?: string } = {},
+  env: Env = process.env,
+): Promise<ProviderHistoryResult> {
+  const maxPages = options.maxPages ?? 100
+  const pageSize = 100
+  const stopAtId = options.stopAtId
+  let stopAtIdFound = stopAtId ? false : null
+  const items: HistoryItem[] = []
+  const seen = new Set<string>()
+  const missing = { caption: 0, publishedAt: 0, url: 0, media: 0 }
+  let pages = 0
+  let truncated = false
+  let paginationComplete = true
+  let bookmark: string | undefined
+  const origin = (env.PINTEREST_API_ORIGIN || process.env.PINTEREST_API_ORIGIN || 'https://api.pinterest.com/v5').replace(/\/+$/, '')
+
+  while (pages < maxPages) {
+    const res = await http.get(`${origin}/boards/${encodeURIComponent(providerAccountId)}/pins`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      params: { page_size: pageSize, ...(bookmark ? { bookmark } : {}) },
+      timeout: 20_000,
+      maxRedirects: 0,
+    })
+    pages += 1
+    const data = res.data as { items?: Array<Record<string, unknown>>; bookmark?: string | null } | null
+    const rows = Array.isArray(data?.items) ? data!.items! : []
+    for (const row of rows) {
+      const id = typeof row.id === 'string' ? row.id : ''
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      const title = typeof row.title === 'string' && row.title.trim() ? row.title.trim() : null
+      const description = typeof row.description === 'string' && row.description.trim() ? row.description.trim() : null
+      // Postify publishes the full approved caption as the Pin description.
+      const caption = description ?? title
+      const publishedAt = isoFromProviderTimestamp(row.created_at)
+      const url = `https://www.pinterest.com/pin/${encodeURIComponent(id)}/`
+      const link = typeof row.link === 'string' && /^https?:\/\//i.test(row.link) ? row.link : null
+      const { mediaIds, mediaType } = pinterestPinMedia(row)
+      if (!caption) missing.caption += 1
+      if (!publishedAt) missing.publishedAt += 1
+      if (mediaIds.length === 0) missing.media += 1
+      items.push({
+        providerPublicationId: id, caption, publishedAt, url, mediaIds,
+        mediaType: mediaType ?? (mediaIds.length ? 'image' : 'text'),
+        ...(link ? { links: [link] } : {}),
+      })
+    }
+    if (stopAtId && rows.some(row => String(row.id ?? '') === stopAtId)) {
+      stopAtIdFound = true
+      break
+    }
+    const nextBookmark = typeof data?.bookmark === 'string' && data.bookmark ? data.bookmark : undefined
+    if (rows.length === 0 || !nextBookmark) break
+    if (pages >= maxPages) { truncated = true; paginationComplete = false; break }
+    bookmark = nextBookmark
+  }
+
+  return cursorHistoryResult({
+    platform: 'pinterest', items, pages, pageSize, truncated, paginationComplete,
+    incremental: Boolean(stopAtId), stopAtIdFound, missingFields: missing,
+  })
+}
+
 function providerFailure(error: unknown): InternalApiResponse {
   const e = error as { response?: { status?: number; headers?: Record<string, string>; data?: unknown }; code?: string }
   const status = e?.response?.status
@@ -923,6 +1010,8 @@ export async function handleInternalHistory(
       result = await (overrides.fetchInstagramHistory ?? fetchInstagramUserHistory)(pageToken, providerAccountId, opts, env)
     } else if (platform === 'bluesky') {
       result = await (overrides.fetchBlueskyHistory ?? fetchBlueskyAuthorHistory)(account.handle, providerAccountId, opts, env)
+    } else if (platform === 'pinterest') {
+      result = await (overrides.fetchPinterestHistory ?? fetchPinterestBoardHistory)(accessToken, providerAccountId, opts, env)
     } else {
       result = await (overrides.fetchTumblrHistory ?? fetchTumblrBlogHistory)(accessToken, tumblrTokenSecret, providerAccountId, opts, env)
     }
