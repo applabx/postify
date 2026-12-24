@@ -68,6 +68,7 @@ test('meta auth URL: required scopes, redirect_uri, state', async () => {
     'pages_show_list',
     'instagram_basic',
     'instagram_content_publish',
+    'business_management',
   ]) {
     assert.ok(scopes.includes(required), `missing meta scope ${required}`)
   }

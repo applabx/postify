@@ -141,7 +141,7 @@ test('Meta OAuth requests pages/Instagram scopes only (no dead Groups or Threads
   process.env.NEXT_PUBLIC_APP_URL ||= 'https://postify.example.com'
   const url = new URL(getMetaAuthUrl('state123'))
   const scope = url.searchParams.get('scope') || ''
-  for (const required of ['pages_manage_posts', 'pages_show_list', 'instagram_content_publish']) {
+  for (const required of ['pages_manage_posts', 'pages_show_list', 'instagram_content_publish', 'business_management']) {
     assert.ok(scope.split(',').includes(required), `missing ${required}: ${scope}`)
   }
   for (const dead of ['publish_to_groups', 'groups_access_member_info', 'threads_basic', 'threads_content_publish']) {

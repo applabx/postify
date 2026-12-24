@@ -19,6 +19,7 @@ export function getMetaAuthUrl(state: string, appOrigin?: string): string {
     'pages_show_list',
     'instagram_basic',
     'instagram_content_publish',
+    'business_management',
     'public_profile',
     'email',
   ].join(',')

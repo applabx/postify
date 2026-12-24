@@ -798,3 +798,56 @@ test('internal accounts endpoint requires service auth and never exposes credent
   assert.equal(serialized.includes('refreshToken'), false)
   assert.equal(serialized.includes('SECRET'), false)
 })
+
+test('internal publish accepts allowlisted Bluesky destination and returns bsky.app URL', async () => {
+  const did = 'did:plc:zpueuw2rkwmbzunwgvmkrt5u'
+  const handle = '9cv9recruitment.bsky.social'
+  const accountUrl = `https://bsky.app/profile/${handle}`
+  const caption = `Bluesky short update https://blog.9cv9.com/top-10-best-human-services-software-for-2027/\n#9cv9`
+  const env = {
+    ...ENV,
+    POSTIFY_INTERNAL_BRANDS: JSON.stringify({
+      '9cv9': brandConfig({
+        platforms: ['bluesky'],
+        accounts: [{
+          postifyAccountId: 'acc_bsky',
+          providerAccountId: did,
+          accountUrl,
+          openclawAccountId: 'bluesky-9cv9-recruitment',
+        }],
+      }),
+    }),
+  }
+  const bskyAccount: InternalAccountRow = {
+    id: 'acc_bsky', userId: 'user_1', platform: 'BLUESKY', accountType: 'PERSONAL',
+    externalId: did, name: handle, handle, isActive: true, tokenExpiry: null,
+  }
+  const bskyTarget: InternalTargetRow = {
+    ...SUCCESS_TARGET,
+    externalPostId: `at://${did}/app.bsky.feed.post/3kabc`,
+    externalUrl: `https://bsky.app/profile/${handle}/post/3kabc`,
+    externalStatus: 'published',
+    socialAccount: { handle },
+  }
+  const { deps, calls } = makeDeps({
+    env,
+    findAccountById: async id => id === 'acc_bsky' ? bskyAccount : null,
+    findTarget: async () => bskyTarget,
+  })
+  const payload = makePayload({
+    platform: 'bluesky',
+    accountId: 'bluesky-9cv9-recruitment',
+    accountUrl,
+    destinationAccountId: 'acc_bsky',
+    providerAccountId: did,
+    caption,
+    mediaUrl: null,
+    mediaHash: null,
+  })
+  const res = await handleInternalPublish(envelopeBody(payload), AUTH, deps)
+  assert.equal(res.status, 201, JSON.stringify(res.body))
+  assert.equal(res.body.platform, 'bluesky')
+  assert.equal(res.body.providerUrl, `https://bsky.app/profile/${handle}/post/3kabc`)
+  assert.equal(calls.publishPost.length, 1)
+  assert.equal(calls.ingestMedia.length, 0)
+})
