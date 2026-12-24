@@ -14,7 +14,9 @@ const NO_STORE = { 'Cache-Control': 'no-store' }
 // GET /api/analytics — executive analytics dashboard for the signed-in owner.
 // Provider metrics are normalized and missing data is returned as null, never 0.
 export async function GET(req: NextRequest) {
+  const requestStart = Date.now()
   const session = await getServerSession(authOptions)
+  const authMs = Date.now() - requestStart
   if (!session?.user?.id) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -35,11 +37,14 @@ export async function GET(req: NextRequest) {
   }
   try {
     const filters = parseDashboardFilters(req.nextUrl.searchParams)
+    const dataStart = Date.now()
     const result = await getDashboardDataCached({ owner, filters })
+    const dataMs = Date.now() - dataStart
     return NextResponse.json(result.data, {
       headers: {
         ...NO_STORE,
         'X-Analytics-Cache': result.cacheStatus + (result.cacheSource ? `-${result.cacheSource}` : ''),
+        'Server-Timing': `auth;dur=${authMs}, data;dur=${dataMs}, total;dur=${Date.now() - requestStart}`,
       },
     })
   } catch (error) {

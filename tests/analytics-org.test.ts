@@ -11,6 +11,14 @@ function day(value: string): Date {
   return new Date(`${value}T00:00:00.000Z`)
 }
 
+test('provider coverage expectations use account-level metrics only for follow-only collectors', () => {
+  return import('../lib/analytics/portfolio').then(({ EXPECTED_METRIC_KEYS }) => {
+    assert.deepEqual(EXPECTED_METRIC_KEYS.BLUESKY, ['FOLLOWERS'])
+    assert.deepEqual(EXPECTED_METRIC_KEYS.TIKTOK, ['FOLLOWERS'])
+    assert.deepEqual(EXPECTED_METRIC_KEYS.LINKEDIN_PAGE, ['FOLLOWERS', 'IMPRESSIONS', 'ENGAGEMENTS'])
+  })
+})
+
 test('brand architecture exposes effective OpenClaw/Unclassified groups and supports bulk assignment with lock and cache-safe inventory sync', { skip, timeout: 60_000 }, async () => {
   const { prisma } = await import('../lib/prisma')
   const { createBrandForOwner, listBrandsForOwner, assignAccountsBrandForOwner } = await import('../lib/analytics/brand-management')

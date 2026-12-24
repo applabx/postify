@@ -467,7 +467,7 @@ async function buildAnalysis(baseWhere: Prisma.Sql, now: Date): Promise<ContentA
       WITH ${cte},
       links AS (
         SELECT c.id, c."publishedAt",
-          lower(regexp_replace(substring(c.caption from 'https?://[^[:space:]<>"]+'), '[).,;]+$', '')) AS url
+          lower(replace(regexp_replace(substring(c.caption from 'https?://[^[:space:]<>"]+'), '[).,;]+$', ''), chr(92), '')) AS url
         FROM filtered c
         WHERE c.caption ~* 'https?://'
       )
