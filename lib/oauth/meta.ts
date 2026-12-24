@@ -343,6 +343,22 @@ export async function waitForInstagramContainer(params: {
   return status
 }
 
+/** Image containers are processed asynchronously; wait until Meta marks them FINISHED before publishing. */
+async function waitForInstagramImageContainerReady(containerId: string, pageAccessToken: string): Promise<void> {
+  const status = await waitForInstagramContainer({ containerId, pageAccessToken })
+  if (status === 'FINISHED') return
+  if (status === 'EXPIRED') {
+    throw new InstagramApiError('Instagram expired this image container (24-hour limit). Retry to create a new container.', { status: 422, data: {} })
+  }
+  if (status === 'ERROR') {
+    throw new InstagramApiError('Instagram could not process this image. Retry with a supported JPEG.', { status: 422, data: {} })
+  }
+  if (status === 'PUBLISHED') {
+    throw new InstagramApiError('Instagram reported this image container as already published. Verify the account before retrying.', { status: 409, data: {} })
+  }
+  throw new InstagramApiError('Instagram is still processing this image container. Retry shortly; if it was published, verify the account before retrying.', { status: 422, data: {} })
+}
+
 // ─── Facebook Reels ────────────────────────────────────────────────────────
 
 /** Actionable Facebook Reels failure; 4xx responses stay definitive. */
@@ -613,7 +629,10 @@ export async function postToInstagram(params: {
       )
     )
 
-    // Step 2: Create carousel container
+    // Step 2: Wait for child containers, then create the carousel container
+    for (const childId of childIds) {
+      await waitForInstagramImageContainerReady(String(childId), params.pageAccessToken)
+    }
     const containerRes = await http.post(`${META_GRAPH}/${params.igAccountId}/media`, {
       media_type: 'CAROUSEL',
       children: childIds,
@@ -621,6 +640,7 @@ export async function postToInstagram(params: {
       access_token: params.pageAccessToken,
     })
     const containerId = containerRes.data.id
+    await waitForInstagramImageContainerReady(String(containerId), params.pageAccessToken)
 
     // Step 3: Publish
     return dispatch(async () => {
@@ -646,6 +666,9 @@ export async function postToInstagram(params: {
 
   const containerRes = await http.post(`${META_GRAPH}/${params.igAccountId}/media`, mediaBody)
   const containerId = containerRes.data.id
+  if (params.mediaType !== 'VIDEO' && params.mediaType !== 'CAROUSEL') {
+    await waitForInstagramImageContainerReady(String(containerId), params.pageAccessToken)
+  }
 
   // Step 2: Publish container
   return dispatch(async () => {

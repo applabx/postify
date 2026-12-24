@@ -126,6 +126,7 @@ test('Instagram: container then publish, uses the professional account id', { sk
     const url = String(config.url)
     calls.push(`${config.method} ${url}`)
     if (url.endsWith('/media')) return { data: { id: 'container-1' }, status: 200, headers: {}, config }
+    if (url.endsWith('/container-1')) return { data: { status_code: 'FINISHED' }, status: 200, headers: {}, config }
     if (url.endsWith('/media_publish')) return { data: { id: 'ig-post-1' }, status: 200, headers: {}, config }
     throw new Error('unexpected url ' + url)
   }) as any
@@ -147,9 +148,10 @@ test('Instagram: container then publish, uses the professional account id', { sk
     })
     const r = await publishPost(post.id, { mediaCloudName: 'demo' })
     assert.equal(r.successCount, 1)
-    assert.equal(calls.length, 2)
+    assert.equal(calls.length, 3)
     assert.match(calls[0], /ig-123\/media$/)
-    assert.match(calls[1], /ig-123\/media_publish$/)
+    assert.match(calls[1], /container-1$/)
+    assert.match(calls[2], /ig-123\/media_publish$/)
     const t = await prisma.postTarget.findFirst({ where: { postId: post.id } })
     assert.equal(t?.externalPostId, 'ig-post-1')
   } finally {
