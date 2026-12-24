@@ -20,6 +20,7 @@ import {
   type InternalTargetRow,
 } from '../lib/internal-publish'
 import { isOpenClawManagedSubmission, openClawSubmissionKey } from '../lib/openclaw-managed'
+import { canonicalArticleKey, tagUrlWithUtm } from '../lib/analytics/utm'
 
 const NOW = Date.parse('2026-12-22T10:00:00.000Z')
 const SERVICE_SECRET = 'service-test-secret-not-for-production'
@@ -898,4 +899,39 @@ test('internal publish accepts allowlisted Tumblr blog destination and returns p
   assert.equal(res.body.platform, 'tumblr')
   assert.equal(res.body.providerUrl, `https://${handle}/post/123456`)
   assert.equal(calls.publishPost.length, 1)
+})
+
+
+test('differently UTM-tagged versions of the same article cannot bypass approval/destination duplicate safeguards', async () => {
+  const tagged = tagUrlWithUtm(ARTICLE_URL, {
+    source: 'linkedin',
+    medium: 'organic_social',
+    campaign: 'launch',
+    content: 'pf.li.111111.aaaaaaaa',
+  })
+  assert.equal(canonicalArticleKey(tagged.taggedUrl), canonicalArticleKey(ARTICLE_URL), 'canonical article identity ignores UTM tags')
+  assert.notEqual(tagged.taggedUrl, ARTICLE_URL)
+  const first = makeDeps()
+  const created = await handleInternalPublish(envelopeBody(makePayload()), AUTH, first.deps)
+  assert.equal(created.status, 201)
+  assert.equal(first.calls.publishPost.length, 1)
+
+  // Same approvalId + destination but a differently tagged version of the same
+  // article (different executionId/caption URL/request hash) must still be
+  // rejected by the approval duplicate safeguard before any dispatch.
+  const taggedCaption = `A practical look at the tradeoffs teams face when choosing human services software.\n${tagged.taggedUrl}\n#9cv9`
+  const replay = await handleInternalPublish(
+    envelopeBody(makePayload({
+      executionId: 'exec_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      articleUrl: tagged.taggedUrl,
+      caption: taggedCaption,
+      captionHash: captionHash(taggedCaption),
+    })),
+    AUTH,
+    first.deps,
+  )
+  assert.equal(replay.status, 409)
+  assert.equal(replay.body.error, 'approval_already_used')
+  assert.equal(first.calls.publishPost.length, 1, 'tagged variant never dispatches a second publication')
+  assert.equal(first.calls.createPost.length, 1, 'tagged variant never creates a second Post')
 })

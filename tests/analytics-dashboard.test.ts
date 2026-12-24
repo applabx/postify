@@ -672,14 +672,73 @@ test('dashboard cache returns warm hits and invalidates on version bump', { skip
     const { getSharedRedis } = await import('../lib/redis')
     const redis = await getSharedRedis()
     if (redis) {
-      const keys = await redis.keys(`postify:analytics:dashboard:v2:${owner.id}:*`)
+      const keys = await redis.keys(`postify:analytics:dashboard:v3:${owner.id}:*`)
       assert.ok(keys.length >= 1, 'cold computation stores a versioned Redis cache entry')
       const raw = await redis.get(keys[0])
-      assert.ok(raw && JSON.parse(raw).scope.accountCount === 0)
+      const parsedEnvelope = raw ? JSON.parse(raw) : null
+      assert.ok(parsedEnvelope && parsedEnvelope.data?.scope?.accountCount === 0, 'Redis entry stores the SWR envelope with data')
     }
     await invalidateAnalyticsCache(owner.id)
     const afterInvalidate = await getDashboardDataCached(input)
     assert.equal(afterInvalidate.cacheStatus, 'MISS')
+  } finally {
+    await prisma.user.delete({ where: { id: owner.id } })
+  }
+})
+
+
+test('dashboard cache supports stale-while-revalidate, prewarming and freshness statistics', { skip, timeout: 30_000 }, async () => {
+  const { getDashboardDataCached, invalidateAnalyticsCache, prewarmDashboardCache, getAnalyticsCacheStats } = await import('../lib/analytics/cache')
+  const { prisma } = await import('../lib/prisma')
+  const suffix = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`
+  const owner = await prisma.user.create({
+    data: { email: `analytics-swr-${suffix}@test.invalid`, name: 'SWR Owner', emailVerified: new Date() },
+  })
+  try {
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      ANALYTICS_CACHE_TTL_SECONDS: '1',
+      ANALYTICS_SWR_SECONDS: '5',
+    }
+    delete env.ANALYTICS_CACHE_DISABLED
+    const input = { owner: { id: owner.id, email: owner.email, name: owner.name }, now: new Date(), env, filters: {} }
+    const cold = await getDashboardDataCached(input)
+    assert.equal(cold.cacheStatus, 'MISS')
+    assert.equal(cold.ageSeconds, 0)
+    assert.ok(cold.freshUntil)
+    const fresh = await getDashboardDataCached(input)
+    assert.equal(fresh.cacheStatus, 'HIT')
+    assert.equal(fresh.data.generatedAt, cold.data.generatedAt)
+    await new Promise(resolve => setTimeout(resolve, 1150))
+    const stale = await getDashboardDataCached(input)
+    assert.equal(stale.cacheStatus, 'STALE')
+    assert.equal(stale.refreshing, true)
+    assert.equal(stale.data.generatedAt, cold.data.generatedAt, 'stale response returns cached snapshot immediately')
+    assert.ok(stale.ageSeconds >= 1)
+    let refreshed = stale
+    const deadline = Date.now() + 4000
+    while (Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 150))
+      refreshed = await getDashboardDataCached(input)
+      if (refreshed.cacheStatus === 'HIT' && refreshed.freshUntil !== stale.freshUntil) break
+    }
+    assert.equal(refreshed.cacheStatus, 'HIT')
+    assert.notEqual(refreshed.freshUntil, stale.freshUntil, 'background refresh extends the fresh window')
+
+    await invalidateAnalyticsCache(owner.id)
+    const afterInvalidate = await getDashboardDataCached(input)
+    assert.equal(afterInvalidate.cacheStatus, 'MISS')
+
+    const prewarmed = await prewarmDashboardCache({ ...input, env: { ...env, ANALYTICS_CACHE_TTL_SECONDS: '60' } })
+    assert.equal(prewarmed.cacheStatus, 'MISS')
+    const afterPrewarm = await getDashboardDataCached({ ...input, env: { ...env, ANALYTICS_CACHE_TTL_SECONDS: '60' } })
+    assert.equal(afterPrewarm.cacheStatus, 'HIT')
+    assert.equal(afterPrewarm.data.generatedAt, prewarmed.data.generatedAt)
+    const stats = await getAnalyticsCacheStats()
+    assert.ok(stats.process.total > 0)
+    assert.ok(stats.process.stale > 0)
+    assert.ok(stats.process.prewarm > 0)
+    assert.ok(stats.process.backgroundRefresh > 0)
   } finally {
     await prisma.user.delete({ where: { id: owner.id } })
   }

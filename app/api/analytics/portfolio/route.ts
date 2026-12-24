@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { safeError } from '@/lib/safe-error'
 import { buildPortfolioResponse } from '@/lib/analytics/portfolio'
+import { autoRegisterMissingInventoryForOwner } from '@/lib/analytics/inventory'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -19,6 +20,10 @@ export async function GET(req: NextRequest) {
       select: { id: true, email: true },
     })
     if (!owner) return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE })
+    // Self-heal inventory coverage for newly connected accounts (idempotent,
+    // no duplicate SocialAccount rows). Keeps provider identity coverage current
+    // even before the next scheduled sync.
+    await autoRegisterMissingInventoryForOwner(owner.id).catch(() => null)
     const sp = req.nextUrl.searchParams
     const result = await buildPortfolioResponse(owner, {
       brandId: sp.get('brandId'),

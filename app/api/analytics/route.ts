@@ -44,7 +44,10 @@ export async function GET(req: NextRequest) {
       headers: {
         ...NO_STORE,
         'X-Analytics-Cache': result.cacheStatus + (result.cacheSource ? `-${result.cacheSource}` : ''),
-        'Server-Timing': `auth;dur=${authMs}, data;dur=${dataMs}, total;dur=${Date.now() - requestStart}`,
+        'X-Analytics-Cache-Age': String(result.ageSeconds),
+        'X-Analytics-Cache-Stale': result.cacheStatus === 'STALE' ? '1' : '0',
+        ...(result.freshUntil ? { 'X-Analytics-Cache-Fresh-Until': result.freshUntil } : {}),
+        'Server-Timing': `auth;dur=${authMs}, data;dur=${dataMs}, cache;desc=${result.cacheStatus}, total;dur=${Date.now() - requestStart}`,
       },
     })
   } catch (error) {

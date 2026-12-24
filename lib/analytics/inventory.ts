@@ -525,3 +525,46 @@ export async function bulkRegisterConnectedAccountsForOwner(input: {
   }
   return result
 }
+
+/**
+ * Auto-registers one newly connected SocialAccount in AccountInventory using
+ * authoritative provider identity (postifyAccountId + platform/externalId),
+ * reusing existing unlinked rows and preserving archived rows. Never creates a
+ * duplicate SocialAccount or inventory record.
+ */
+export async function autoRegisterInventoryForConnectedAccount(accountId: string): Promise<BulkRegisterResult | null> {
+  const account = await prisma.socialAccount.findUnique({
+    where: { id: accountId },
+    select: { userId: true },
+  })
+  if (!account) return null
+  return bulkRegisterConnectedAccountsForOwner({ ownerId: account.userId, accountIds: [accountId] })
+}
+
+/**
+ * Idempotently registers every missing connected account for one owner.
+ * Called from the periodic sync-all job and analytics reads so newly connected
+ * accounts appear in inventory without an owner clicking Bulk register.
+ */
+export async function autoRegisterMissingInventoryForOwner(ownerId: string): Promise<BulkRegisterResult> {
+  return bulkRegisterConnectedAccountsForOwner({ ownerId })
+}
+
+export async function autoRegisterMissingInventoryForAllOwners(): Promise<{ owners: number; registered: number; linkedExisting: number; errors: number }> {
+  const missing = await prisma.socialAccount.findMany({
+    where: { inventoryRecord: { is: null } },
+    select: { userId: true },
+    distinct: ['userId'],
+  }).catch(() => [] as Array<{ userId: string }>)
+  let registered = 0
+  let linkedExisting = 0
+  let errors = 0
+  for (const row of missing) {
+    const result = await bulkRegisterConnectedAccountsForOwner({ ownerId: row.userId }).catch(() => null)
+    if (!result) { errors++; continue }
+    registered += result.registered
+    linkedExisting += result.linkedExisting
+    errors += result.errors.length
+  }
+  return { owners: missing.length, registered, linkedExisting, errors }
+}
