@@ -320,6 +320,9 @@ test('single image and image carousel publishing still work', { skip }, async ()
       if (call.data.is_carousel_item) return { data: { id: `child-${calls.length}` } }
       return { data: { id: call.data.media_type === 'CAROUSEL' ? 'carousel-1' : 'image-container-1' } }
     }
+    if (call.url.startsWith(`${BASE}/child-`) || call.url.endsWith('/image-container-1') || call.url.endsWith('/carousel-1')) {
+      return { data: { status_code: 'FINISHED' } }
+    }
     if (call.url === `${BASE}/${IG_ID}/media_publish`) return { data: { id: 'image-media-1' } }
     return { __error: true, status: 404, body: {} }
   })
@@ -350,6 +353,45 @@ test('single image and image carousel publishing still work', { skip }, async ()
     assert.equal(carouselCall?.data.children.length, 2)
     assert.equal(calls.filter(call => call.data?.is_carousel_item).length, 2)
     assert.equal(carouselTarget.externalPostId, 'image-media-1')
+  } finally {
+    http.defaults.adapter = original
+    await prisma.post.deleteMany({ where: { userId: user.id } })
+    await prisma.user.delete({ where: { id: user.id } }).catch(() => {})
+  }
+})
+
+test('single image waits for the container to finish processing before media_publish', { skip }, async () => {
+  const { prisma, user, account } = await fixture()
+  const { http } = await import('../lib/oauth/http')
+  const { publishPost } = await import('../lib/publisher')
+  const calls: Call[] = []
+  let statusCalls = 0
+  const original = http.defaults.adapter
+  http.defaults.adapter = adapter(calls, call => {
+    if (call.url === `${BASE}/${IG_ID}/media`) return { data: { id: 'wait-container' } }
+    if (call.url === `${BASE}/wait-container`) {
+      statusCalls += 1
+      return { data: { status_code: statusCalls < 2 ? 'IN_PROGRESS' : 'FINISHED' } }
+    }
+    if (call.url === `${BASE}/${IG_ID}/media_publish`) return { data: { id: 'wait-media' } }
+    return { __error: true, status: 404, body: {} }
+  })
+  try {
+    const post = await prisma.post.create({
+      data: {
+        userId: user.id, text: 'Image caption', mediaUrls: [imageUrl(user.id, 'wait')], mediaTypes: ['image'],
+        status: 'PUBLISHING', targets: { create: [{ socialAccountId: account.id }] },
+      },
+    })
+    await publishPost(post.id)
+    const target = await prisma.postTarget.findFirstOrThrow({ where: { postId: post.id } })
+    assert.equal(target.status, 'SUCCESS', target.errorMessage ?? '')
+    assert.equal(target.externalPostId, 'wait-media')
+    assert.equal(statusCalls, 2)
+    const publishIndex = calls.findIndex(call => call.url.endsWith('/media_publish'))
+    assert.ok(publishIndex > 0)
+    assert.equal(calls.slice(0, publishIndex).filter(call => call.url === `${BASE}/wait-container`).length, 2)
+    assert.equal(calls.filter(call => call.url.endsWith('/media_publish')).length, 1)
   } finally {
     http.defaults.adapter = original
     await prisma.post.deleteMany({ where: { userId: user.id } })
