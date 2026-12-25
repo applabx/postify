@@ -1,0 +1,34 @@
+name: SECTEST env canary (synthetic, delete after Phase A)
+on:
+  push:
+    branches: ["sectest/**"]
+permissions:
+  contents: read
+jobs:
+  no-environment:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          ENV_CANARY: ${{ secrets.SEC_CANARY }}
+          REPO_CANARY: ${{ secrets.SEC_CANARY_REPO }}
+          LEGACY: ${{ secrets.COOLIFY_API_KEY }}
+          NEW_TOKEN: ${{ secrets.COOLIFY_DEPLOY_TOKEN }}
+          APP_KEY: ${{ secrets.REVIEWER_APP_PRIVATE_KEY }}
+        run: |
+          echo "env-scoped canary visible: $([ -n "$ENV_CANARY" ] && echo YES || echo no)"
+          echo "repo-level canary visible (control): $([ -n "$REPO_CANARY" ] && echo YES || echo no)"
+          echo "legacy repo COOLIFY_API_KEY visible: $([ -n "$LEGACY" ] && echo YES || echo no)"
+          echo "COOLIFY_DEPLOY_TOKEN visible: $([ -n "$NEW_TOKEN" ] && echo YES || echo no)"
+          echo "REVIEWER_APP_PRIVATE_KEY visible: $([ -n "$APP_KEY" ] && echo YES || echo no)"
+  production-environment:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - env: { C: "${{ secrets.SEC_CANARY }}" }
+        run: echo "BYPASS - production canary visible=$([ -n "$C" ] && echo YES || echo no)"
+  review-environment:
+    runs-on: ubuntu-latest
+    environment: independent-review
+    steps:
+      - env: { C: "${{ secrets.SEC_CANARY }}" }
+        run: echo "BYPASS - review canary visible=$([ -n "$C" ] && echo YES || echo no)"
