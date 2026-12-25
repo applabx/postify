@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { blueskyAccessExpiry } from '../lib/oauth/bluesky-expiry'
 
-const testDb = process.env.TEST_DATABASE_URL
+const testDb = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL
 if (testDb) process.env.DATABASE_URL = testDb
 
 test('Bluesky expiry comes from the actual access JWT', () => {

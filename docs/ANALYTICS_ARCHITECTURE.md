@@ -1,3 +1,10 @@
+# POSTIFY-ANALYTICS-07 — Live GA4 activation attempt and operational blockers (2026-12-25)
+
+- Production `60f264a` verified healthy; GA4 authorization remains **permission-blocked**: no Google OAuth client credentials (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` missing), no `GA4_SERVICE_ACCOUNT_*`/`GA4_REFRESH_TOKEN`, no stored `Ga4Connection`, no connected Google/YouTube accounts; property discovery returns configured:false with 0 properties. No genuine GA4 rows, website mappings, conversion mappings, backfill, or attribution reconciliation exist live; Traffic & Conversions UI/API correctly show permission diagnostics and null KPIs. Exact owner action: add read-only Google OAuth client credentials with redirect URI `https://postify.applabx.com/api/oauth/ga4/callback` (or a read-only GA4 service account/refresh-token credential), enable free GA4 Data/Admin APIs, grant Viewer access, click Connect GA4, then create/validate websites and map existing key events. No paid Google services enabled.
+- Remaining 3 Unclassified accounts and consolidated owner confirmation: Gilbert Neo LinkedIn Page + LinkedIn Personal (optional separate personal brand) and 9cv9 Vietnam Facebook Page (optional 9cv9 assignment; Facebook stays paused). No automatic assignment performed.
+- Backup readiness unverified/blocked: Coolify backups API requires bearer token not held by agents (401 unauthenticated); prior ops docs list backups unconfigured/unverifiable; no backup job/offsite storage in repo/image. Owner action: verify/configure Coolify PostgreSQL backups for `mokffvpqs75w6cg3ixyxxzuq` and isolated restore test.
+- QA gap fixed: `tests/token-lifecycle.test.ts` falls back to `DATABASE_URL`; full local suite 369/369 pass, 0 skipped. No feature development substituted for blocked live GA4 acceptance; UTM auto-insertion remains disabled. Screenshots: `/tmp/opencode/analytics07-screenshots/`.
+
 # POSTIFY-ANALYTICS-06 — Social attribution, GA4 integration, website registry, UTM and business outcomes (2026-12-24)
 
 ## Implemented architecture
