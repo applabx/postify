@@ -102,6 +102,16 @@ model Brand {
   ownerId   String
   owner     User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   isActive  Boolean  @default(true)
+  logoUrl          String?
+  website          String?
+  blogSource       String?
+  primaryColor     String   @default("#7c6eff")
+  brandVoice       String?  @db.Text
+  defaultHashtags  String[] @default([])
+  isFavorite       Boolean  @default(false)
+  sortOrder        Int      @default(0)
+  isArchived       Boolean  @default(false)
+  archivedAt       DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -110,6 +120,7 @@ model Brand {
   websites         Website[]
 
   @@index([ownerId])
+  @@index([ownerId, isArchived, sortOrder])
 }
 
 // Registered portfolio record for a brand's social account. Unlike
@@ -133,6 +144,8 @@ model AccountInventory {
   postifyAccount    SocialAccount? @relation(fields: [postifyAccountId], references: [id], onDelete: SetNull)
   dedupeKey         String
   notes             String?        @db.Text
+  connectionStatus  String         @default("connect_available")
+  blockerMessage    String?        @db.Text
   isArchived        Boolean        @default(false)
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
@@ -192,6 +205,10 @@ model Post {
   // Bumped on every cancel/reschedule; a queued job may only dispatch when its
   // embedded revision still matches this value (obsolete-job rejection).
   scheduleRevision Int        @default(0)
+  // Brand workspace that owns this post (immutable for posts created after
+  // POSTIFY-BRAND-UX-01). Null for legacy/OpenClaw rows; those resolve their
+  // brand from current target account membership.
+  brandKey String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -201,6 +218,7 @@ model Post {
 
   @@unique([userId, submissionKey])
   @@index([userId])
+  @@index([userId, brandKey])
 }
 
 enum PostStatus {

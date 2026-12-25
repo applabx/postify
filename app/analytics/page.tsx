@@ -5,6 +5,7 @@ import { AnalyticsQueryError, parseDashboardFilters } from '@/lib/analytics/dash
 import { getDashboardDataCached } from '@/lib/analytics/cache'
 import type { AnalyticsDashboardResponse } from '@/lib/analytics/contracts'
 import AnalyticsClient from './analytics-client'
+import { loadBrandPortfolio } from '@/lib/brand-portfolio'
 
 export const dynamic = 'force-dynamic'
 
@@ -36,12 +37,25 @@ export default async function AnalyticsPage({
   }
   const raw = await searchParams
   const sp = buildSearchParams(raw)
+  const globalBrand = sp.get('brand')
+  let unresolvedBrand = false
+  if (globalBrand && globalBrand !== 'all' && !sp.get('brandId')) {
+    try {
+      const portfolio = await loadBrandPortfolio({ id: session.user.id, email: session.user.email })
+      const brand = portfolio.brands.find(item => item.key === globalBrand || item.id === globalBrand)
+      if (brand) sp.set('brandId', brand.id)
+      else unresolvedBrand = true
+    } catch {
+      unresolvedBrand = true
+    }
+  }
   const requestedView = sp.get('view') || 'overview'
   const initialView = (VIEWS as readonly string[]).includes(requestedView) ? requestedView : 'overview'
   let initialData: AnalyticsDashboardResponse | null = null
   let initialError: string | null = null
   let initialCacheInfo: { status: string; source: string | null; ageSeconds: number; refreshing: boolean } | null = null
   try {
+    if (unresolvedBrand) throw new AnalyticsQueryError('Brand not found.', 'brand_not_found', 404)
     const filters = parseDashboardFilters(sp)
     if (initialView === 'brands' && filters.includeAccounts === undefined) {
       filters.includeAccounts = '1'

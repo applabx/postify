@@ -5,7 +5,7 @@ export type NavIconName =
   | 'brands' | 'privacy' | 'signout' | 'menu' | 'close' | 'plus' | 'check' | 'alert'
   | 'chevron' | 'chevronRight' | 'link' | 'save' | 'search' | 'settings' | 'more'
   | 'grid' | 'list' | 'refresh' | 'external' | 'archive' | 'lock' | 'shield'
-  | 'upload' | 'info' | 'building' | 'sparkles'
+  | 'upload' | 'info' | 'building' | 'sparkles' | 'star' | 'grip' | 'arrowUp' | 'arrowDown'
 
 const paths: Record<string, ReactNode> = {
   compose: <><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3Z" /><path d="m13.5 6.5 3 3" /></>,
@@ -40,6 +40,10 @@ const paths: Record<string, ReactNode> = {
   info: <><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5M12 7.8h.01" /></>,
   building: <><path d="M5 20V5.5A1.5 1.5 0 0 1 6.5 4h7A1.5 1.5 0 0 1 15 5.5V20" /><path d="M15 9h3.5A1.5 1.5 0 0 1 20 10.5V20" /><path d="M3.5 20h17M8.5 8h3M8.5 11.5h3M8.5 15h3" /></>,
   sparkles: <><path d="m12 4 1.4 3.6L17 9l-3.6 1.4L12 14l-1.4-3.6L7 9l3.6-1.4L12 4Z" /><path d="m18 14 .7 1.8 1.8.7-1.8.7L18 19l-.7-1.8-1.8-.7 1.8-.7L18 14Z" /><path d="m5 14 .6 1.5 1.5.6-1.5.6L5 18.2l-.6-1.5-1.5-.6 1.5-.6L5 14Z" /></>,
+  star: <><path d="m12 3.8 2.5 5 5.5.8-4 3.9.9 5.5-4.9-2.6-4.9 2.6.9-5.5-4-3.9 5.5-.8L12 3.8Z" /></>,
+  grip: <><circle cx="9" cy="6" r="1" fill="currentColor" stroke="none" /><circle cx="15" cy="6" r="1" fill="currentColor" stroke="none" /><circle cx="9" cy="12" r="1" fill="currentColor" stroke="none" /><circle cx="15" cy="12" r="1" fill="currentColor" stroke="none" /><circle cx="9" cy="18" r="1" fill="currentColor" stroke="none" /><circle cx="15" cy="18" r="1" fill="currentColor" stroke="none" /></>,
+  arrowUp: <><path d="M12 19V5" /><path d="m6.5 10.5 5.5-5.5 5.5 5.5" /></>,
+  arrowDown: <><path d="M12 5v14" /><path d="m6.5 13.5 5.5 5.5 5.5-5.5" /></>,
 }
 
 export function Icon({ name, size = 18, style }: { name: NavIconName; size?: number; style?: CSSProperties }) {

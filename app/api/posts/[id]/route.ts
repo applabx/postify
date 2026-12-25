@@ -18,6 +18,7 @@ import { BlueskyMapSchema, type BlueskySettingsInput } from '@/lib/bluesky-schem
 import { z } from 'zod'
 import { detectMediaType, effectiveDestinationText } from '@/lib/platforms'
 import { validateServerDestinationContent } from '@/lib/platform-validation'
+import { loadBrandPortfolio, resolveBrandAccountScope, validatePostBrandScope } from '@/lib/brand-portfolio'
 
 // GET /api/posts/[id]
 export async function GET(
@@ -48,6 +49,17 @@ export async function GET(
   if (!post) {
     return NextResponse.json({ error: 'Post not found' }, { status: 404 })
   }
+  const requestedBrand = req.nextUrl.searchParams.get('brand')
+  if (requestedBrand) {
+    const scope = await resolveBrandAccountScope({ id: session.user.id, email: session.user.email }, requestedBrand)
+    const allowed = new Set(scope?.accountIds ?? [])
+    const inScope = post.brandKey
+      ? scope?.brandKey === post.brandKey
+      : post.targets.some(target => allowed.has(target.socialAccount.id))
+    if (!inScope) {
+      return NextResponse.json({ error: 'Post not found' }, { status: 404 })
+    }
+  }
 
   return NextResponse.json({ post })
 }
@@ -66,11 +78,23 @@ export async function DELETE(
 
   const post = await prisma.post.findFirst({
     where: { id, userId: session.user.id },
-    include: { scheduledJob: true },
+    include: { scheduledJob: true, targets: { select: { socialAccountId: true } } },
   })
 
   if (!post) {
     return NextResponse.json({ error: 'Post not found' }, { status: 404 })
+  }
+
+  const requestedBrand = req.nextUrl.searchParams.get('brand')
+  if (requestedBrand) {
+    const scope = await resolveBrandAccountScope({ id: session.user.id, email: session.user.email }, requestedBrand)
+    const allowed = new Set(scope?.accountIds ?? [])
+    const inScope = post.brandKey
+      ? scope?.brandKey === post.brandKey
+      : post.targets.some(target => allowed.has(target.socialAccountId))
+    if (!inScope) {
+      return NextResponse.json({ error: 'Post not found' }, { status: 404 })
+    }
   }
 
   if (post.status === 'DRAFT') {
@@ -124,6 +148,7 @@ const EditPostSchema = z.object({
   bluesky: BlueskyMapSchema,
   scheduledAt: z.string().datetime({ offset: true }).nullable().optional(),
   expectedUpdatedAt: z.string().datetime().optional(),
+  brand: z.string().trim().min(1).max(64).optional(),
 })
 
 // PATCH /api/posts/[id] — edit a draft or reschedule a scheduled post.
@@ -197,6 +222,24 @@ export async function PATCH(
   const targetIdSet = new Set(targetIds)
   if (targetIdSet.size !== targetIds.length) {
     return NextResponse.json({ error: 'Select distinct destinations.' }, { status: 400 })
+  }
+
+  // Brand isolation on edits: existing targets and replacement targets must
+  // stay within one brand; a post can never move brands silently.
+  let editBrandKey: string | null = post.brandKey ?? null
+  {
+    const portfolio = await loadBrandPortfolio({ id: session.user.id, email: session.user.email })
+    const scope = validatePostBrandScope({
+      portfolio,
+      requestedBrand: body.brand,
+      targetAccountIds: targetIds,
+      existingTargetAccountIds: Array.from(originalTargets.keys()),
+      existingBrandKey: post.brandKey ?? null,
+    })
+    if (!scope.ok) {
+      return NextResponse.json({ error: scope.error, code: scope.code, ...(scope.accountId && { accountId: scope.accountId }) }, { status: scope.status })
+    }
+    editBrandKey = scope.brandKey
   }
 
   // Normalize WordPress article payloads for the destinations being edited.
@@ -411,6 +454,7 @@ export async function PATCH(
       updatedAt: new Date(Math.max(Date.now(), post.updatedAt.getTime() + 1)),
       scheduledAt,
       status: scheduledAt ? 'SCHEDULED' : 'DRAFT',
+      ...(post.brandKey == null && editBrandKey && { brandKey: editBrandKey }),
       ...((scheduledAt || post.status === 'SCHEDULED') && { scheduleRevision: { increment: 1 } }),
     })
     if (!changed) return null

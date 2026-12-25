@@ -9,6 +9,7 @@ import { Icon, PlatformIcon } from '../icons'
 import { APP_TZ, APP_TZ_LABEL, dayKeyInZone, formatInZone, validateSchedule, zonedTimeToUtc } from '@/lib/time'
 import { formatMiB, MAX_IMAGE_UPLOAD_BYTES, MAX_VIDEO_UPLOAD_BYTES } from '@/lib/upload-limits'
 import { YOUTUBE_SHORTS_GUIDANCE } from '@/lib/youtube-meta'
+import { useBrand } from '../brand-ui/brand-context'
 
 type MediaKind = 'image' | 'video'
 
@@ -150,6 +151,7 @@ interface SocialAccount {
   handle?: string
   avatarUrl?: string
   isExpired?: boolean
+  isActive?: boolean
   scopes?: string[]
 }
 
@@ -268,6 +270,7 @@ function getReadinessIssues(params: {
 export default function ComposePage() {
   const { data: session, status } = useSession()
   const router = useRouter()
+  const { selectedBrandKey, selectedBrand, isAllBrands, loaded: brandsLoaded } = useBrand()
 
   const [text, setText] = useState('')
   const [mediaUrls, setMediaUrls] = useState<string[]>([])
@@ -300,6 +303,7 @@ export default function ComposePage() {
   const [instagramCovers, setInstagramCovers] = useState<Record<string, number | null>>({})
   const [videoMeta, setVideoMeta] = useState<Record<string, VideoMetadata>>({})
   const [draftId, setDraftId] = useState<string | null>(null)
+  const [accountsBrandKey, setAccountsBrandKey] = useState<string | null>(null)
   const [draftUpdatedAt, setDraftUpdatedAt] = useState<string | null>(null)
   const [autosave, setAutosave] = useState<'idle' | 'saving' | 'saved'>('idle')
   const [restorable, setRestorable] = useState<{ text: string; mediaUrls: string[]; overrides: Record<string, string>; articles?: Record<string, WordPressArticleState>; youtube?: Record<string, YouTubeState>; instagram?: Record<string, InstagramState>; facebook?: Record<string, FacebookState>; tiktok?: Record<string, TikTokState>; linkedin?: Record<string, LinkedInState>; threads?: Record<string, ThreadsState>; bluesky?: Record<string, BlueskyState>; targetAccountIds: string[] } | null>(null)
@@ -338,7 +342,8 @@ export default function ComposePage() {
     const sourceId = params.get('draft') || params.get('duplicate')
     const isDuplicate = !params.get('draft') && !!params.get('duplicate')
     if (sourceId) {
-      fetch(`/api/posts/${sourceId}`)
+      const scopeParam = selectedBrandKey && selectedBrandKey !== 'all' ? `?brand=${encodeURIComponent(selectedBrandKey)}` : ''
+      fetch(`/api/posts/${sourceId}${scopeParam}`)
         .then(r => (r.ok ? r.json() : null))
         .then(data => {
           const post = data?.post
@@ -444,7 +449,7 @@ export default function ComposePage() {
     }
     // Autosave restore prompt (only when not editing a specific draft)
     try {
-      const autosaveKey = `postify:composer-autosave:${session?.user?.id ?? 'anon'}`
+      const autosaveKey = `postify:composer-autosave:${session?.user?.id ?? 'anon'}:${selectedBrandKey}`
       const raw = localStorage.getItem(autosaveKey)
       if (raw) {
         const saved = JSON.parse(raw)
@@ -466,36 +471,75 @@ export default function ComposePage() {
         }
       }
     } catch { /* ignore corrupt autosave */ }
-  }, [status])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load draft/autosave when identity or brand scope becomes known
+  }, [status, selectedBrandKey, session?.user?.id])
 
   // Autosave to localStorage (debounced); survives refresh/crash.
   useEffect(() => {
-    if (!text.trim()) return
+    if (!text.trim() || isAllBrands) return
     const timer = setTimeout(() => {
       try {
         setAutosave('saving')
-        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`, JSON.stringify({ text, mediaUrls, overrides, articles, youtube, instagram, facebook, tiktok, linkedin, threads, bluesky, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
+        localStorage.setItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}:${selectedBrandKey}`, JSON.stringify({ text, mediaUrls, overrides, articles, youtube, instagram, facebook, tiktok, linkedin, threads, bluesky, targetAccountIds: [...selectedAccountIds], at: Date.now() }))
         setAutosave('saved')
       } catch { /* storage full/blocked */ }
     }, 700)
     return () => clearTimeout(timer)
-  }, [text, mediaUrls, overrides, articles, youtube, instagram, facebook, tiktok, linkedin, threads, bluesky, selectedAccountIds, session?.user?.id])
+  }, [text, mediaUrls, overrides, articles, youtube, instagram, facebook, tiktok, linkedin, threads, bluesky, selectedAccountIds, session?.user?.id, selectedBrandKey, isAllBrands])
 
-  // Load connected accounts
+  // Load connected accounts for the selected brand workspace only. All Brands
+  // is view-only for publishing and never loads composer destinations.
   useEffect(() => {
     if (status !== 'authenticated') return
-    fetch('/api/accounts')
+    if (isAllBrands) {
+      setAccounts({})
+      setExpandedPlatforms(new Set())
+      setAccountsBrandKey(null)
+      return
+    }
+    let cancelled = false
+    fetch(`/api/accounts?brand=${encodeURIComponent(selectedBrandKey)}`, { cache: 'no-store' })
       .then(r => r.json())
       .then(data => {
-        const grouped = data.grouped || {}
+        if (cancelled) return
+        // Only active destinations are selectable. Reconnect/expired accounts
+        // remain visible in the Accounts module, never as composer targets.
+        const grouped: GroupedAccounts = {}
+        for (const [platform, list] of Object.entries(data.grouped || {})) {
+          const active = (list as SocialAccount[]).filter(account => account.isActive !== false)
+          if (active.length > 0) grouped[platform] = active
+        }
         setAccounts(grouped)
+        setAccountsBrandKey(selectedBrandKey)
         setMediaConfigured(typeof data.media?.cloudinaryConfigured === 'boolean' ? data.media.cloudinaryConfigured : null)
         // Every platform with a connected account starts expanded so all
         // destinations are immediately discoverable.
         setExpandedPlatforms(new Set(Object.keys(grouped).filter((k) => (grouped[k] || []).length > 0)))
       })
       .catch(console.error)
-  }, [status])
+    return () => { cancelled = true }
+  }, [status, isAllBrands, selectedBrandKey])
+
+  // Drop any selected/restored/duplicated target that does not resolve to an
+  // active destination of the currently loaded brand workspace.
+  useEffect(() => {
+    if (isAllBrands || accountsBrandKey !== selectedBrandKey) return
+    const allowed = new Set(Object.values(accounts).flat().map(account => account.id))
+    setSelectedAccountIds(prev => {
+      const next = new Set([...prev].filter(id => allowed.has(id)))
+      return next.size === prev.size ? prev : next
+    })
+  }, [accounts, accountsBrandKey, selectedBrandKey, isAllBrands])
+
+  // Switching brand clears selected destinations so a draft can never carry
+  // accounts from another brand silently.
+  useEffect(() => {
+    setSelectedAccountIds(new Set())
+    setPreviewAccountId(null)
+    setDraftId(null)
+    setDraftUpdatedAt(null)
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- clear selection on brand context change
+  }, [selectedBrandKey])
 
   // Default schedule: now + 1 hour in the workspace timezone (never UTC wall
   // time); a `?date=YYYY-MM-DD` from the calendar preselects that day.
@@ -674,6 +718,7 @@ export default function ComposePage() {
   const totalSelected = selectedAccountIds.size
 
   const handleSaveDraft = async () => {
+    if (isAllBrands || !selectedBrand) { setResult({ type: 'error', msg: 'Select a brand workspace before saving a draft.' }); return }
     if (uploadPending.current || publishing || draftBusy) return
     const wordpressSelected = Object.values(accounts).flat()
       .filter(account => selectedAccountIds.has(account.id) && account.platform === 'WORDPRESS')
@@ -775,6 +820,7 @@ export default function ComposePage() {
         ...(Object.keys(linkedinPayload).length > 0 && { linkedin: linkedinPayload }),
         ...(Object.keys(threadsPayload).length > 0 && { threads: threadsPayload }),
         ...(Object.keys(blueskyPayload).length > 0 && { bluesky: blueskyPayload }),
+        brand: selectedBrandKey,
         isDraft: true,
       }
       const res = draftId
@@ -797,6 +843,7 @@ export default function ComposePage() {
 
   const handlePublish = async (schedule = false) => {
     if (uploadPending.current || publishing || draftBusy) return
+    if (isAllBrands || !selectedBrand) { setResult({ type: 'error', msg: 'Select a brand workspace before publishing.' }); return }
     const wordpressSelected = Object.values(accounts).flat()
       .filter(account => selectedAccountIds.has(account.id) && account.platform === 'WORDPRESS')
     const articlePayload: Record<string, WordPressArticleState> = {}
@@ -901,6 +948,7 @@ export default function ComposePage() {
       mediaUrls,
       targetAccountIds: [...selectedAccountIds],
       submissionKey,
+      brand: selectedBrandKey,
       ...(Object.keys(cleanedOverrides).length > 0 && { overrides: cleanedOverrides }),
       ...(Object.keys(articlePayload).length > 0 && { articles: articlePayload }),
       ...(Object.keys(youtubePayload).length > 0 && { youtube: youtubePayload }),
@@ -1154,11 +1202,38 @@ export default function ComposePage() {
 
   if (status === 'loading') return <div style={s.loading}>Loading...</div>
 
+  if (isAllBrands) {
+    return (
+      <div className={styles.columns}>
+        <div className={styles.column}>
+          <div style={s.card}>
+            <div style={s.cardLabel}>Brand required</div>
+            <p style={{ margin: '4px 0 12px', fontSize: 13, color: '#555570', lineHeight: 1.55 }}>
+              {brandsLoaded ? 'Select a brand workspace from the brand switcher before composing. All Brands is for portfolio monitoring and administration only; publishing requires an explicitly selected brand.' : 'Loading brands…'}
+            </p>
+            <a href="/brands" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '8px 12px', borderRadius: 8, background: '#7c6eff', color: '#fff', fontSize: 12, fontWeight: 600, textDecoration: 'none' }}>Open Brands</a>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className={styles.columns}>
 
       {/* Left: Composer */}
       <div className={styles.column}>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 12, padding: '9px 12px', background: '#fff', border: '1px solid rgba(20,20,40,0.09)', borderLeft: `3px solid ${selectedBrand?.primaryColor ?? '#7c6eff'}`, borderRadius: 10 }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#6f6f86' }}>Publishing as</div>
+            <div style={{ fontSize: 13, fontWeight: 700, color: '#18182c' }}>{selectedBrand?.name ?? selectedBrandKey}</div>
+          </div>
+          <div style={{ textAlign: 'right', fontSize: 11, color: '#55556c', lineHeight: 1.45 }}>
+            <strong style={{ color: '#18182c' }}>{totalSelected} of {Object.values(accounts).flat().length} destinations selected</strong>
+            <div>Only verified {selectedBrand?.name} accounts are available · owner approval still required</div>
+          </div>
+        </div>
 
         {mediaConfigured === false && (
           <div style={{ marginBottom: 12, padding: '10px 14px', background: 'rgba(196,125,0,0.08)', border: '1px solid rgba(196,125,0,0.22)', borderRadius: 8, fontSize: 12, color: '#7a5200' }}>
@@ -1575,7 +1650,7 @@ export default function ComposePage() {
             <button style={{ ...s.btn, padding: '4px 10px', fontSize: 12 }} onClick={() => {
               setText(restorable.text)
               setMediaUrls(restorable.mediaUrls)
-              setSelectedAccountIds(new Set(restorable.targetAccountIds))
+              setSelectedAccountIds(new Set(restorable.targetAccountIds)) // pruned to this brand's active destinations by the scope effect
               setOverrides(restorable.overrides)
               setArticles(restorable.articles || {})
               setYouTube(restorable.youtube || {})
@@ -1588,7 +1663,7 @@ export default function ComposePage() {
               setRestorable(null)
             }}>Restore</button>
             <button style={{ ...s.btn, padding: '4px 10px', fontSize: 12 }} onClick={() => {
-              localStorage.removeItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}`)
+              localStorage.removeItem(`postify:composer-autosave:${session?.user?.id ?? 'anon'}:${selectedBrandKey}`)
               setRestorable(null)
             }}>Discard</button>
           </div>

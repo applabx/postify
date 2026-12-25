@@ -297,5 +297,15 @@ table { border-collapse: collapse; }
   .app-main { padding: 16px; }
 }
 
-/* Design preview only: hide Next.js dev tools indicator in screenshots */
-nextjs-portal { display: none !important; }
+
+/* POSTIFY-BRAND-UX-01 sidebar brand switcher */
+.sidebar-section-label {
+  padding: 8px 12px 4px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: #8b8ba1;
+}
+.sidebar-section-label:first-child { padding-top: 2px; }
+.mobile-topbar { justify-content: flex-start; }

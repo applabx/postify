@@ -69,6 +69,7 @@ import { humanizePublishError } from '@/lib/error-message'
 import { sanitizeForLog } from '@/lib/safe-error'
 import { claimTarget, finalizeTarget, refreshPostOutcome, startTargetDispatch } from '@/lib/target-fencing'
 import type { PostStatus, SocialAccount } from '@prisma/client'
+import { archivedBrandAccountIds } from '@/lib/brand-portfolio'
 
 type PostTarget = {
   id: string
@@ -161,7 +162,24 @@ export async function publishPost(
     (post.scheduledAt !== null && post.scheduleRevision === expectedScheduleRevision)
   if (post.status === 'PUBLISHING' && due && matchingSchedule) {
     const pending = post.targets.filter((target) => target.status === 'PENDING')
+    const owner = await prisma.user.findUnique({ where: { id: post.userId }, select: { id: true, email: true } })
+    const archivedAccountIds = owner ? await archivedBrandAccountIds(owner) : new Set<string>()
     const results = await Promise.allSettled(pending.map(async (target) => {
+      if (archivedAccountIds.has(target.socialAccountId)) {
+        // Record a fenced, definitive preflight failure (never dispatched to the
+        // provider) so internal-publish returns 422 provider_rejected, History
+        // shows a normal failure, and the target is not misread as uncertain.
+        const attemptId = await claimTarget(target.id, expectedScheduleRevision)
+        if (attemptId) {
+          await finalizeTarget(target.id, attemptId, {
+            status: 'FAILED',
+            uncertain: false,
+            errorMessage: 'Brand is archived in Postify. Reactivate the brand before publishing.',
+          })
+        }
+        console.warn(`Blocked publish for archived brand destination ${target.socialAccountId} on post ${postId}`)
+        return
+      }
       const attemptId = await claimTarget(target.id, expectedScheduleRevision)
       if (!attemptId) return
 

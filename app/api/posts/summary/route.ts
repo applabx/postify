@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { z } from 'zod'
 import { summarisePosts, SUMMARY_ROW_LIMIT } from '@/lib/calendar-summary'
+import { resolveBrandAccountScope } from '@/lib/brand-portfolio'
 
 const Query = z.object({
   from: z.string().datetime().optional(),
@@ -11,6 +12,7 @@ const Query = z.object({
   status: z.string().max(20).optional(),
   platform: z.string().max(32).optional(),
   accountId: z.string().max(64).optional(),
+  brand: z.string().trim().min(1).max(64).optional(),
 })
 
 /**
@@ -31,9 +33,10 @@ export async function GET(req: NextRequest) {
     status: searchParams.get('status') ?? undefined,
     platform: searchParams.get('platform') ?? undefined,
     accountId: searchParams.get('accountId') ?? undefined,
+    brand: searchParams.get('brand') ?? undefined,
   })
   if (!parsed.success) return NextResponse.json({ error: 'Invalid query' }, { status: 400 })
-  const { from, to, status, platform, accountId } = parsed.data
+  const { from, to, status, platform, accountId, brand: brandRef } = parsed.data
 
   const windowFilter = from || to
     ? {
@@ -43,6 +46,12 @@ export async function GET(req: NextRequest) {
         ],
       }
     : {}
+  let brandScope: { brandKey: string; accountIds: string[] } | null = null
+  if (brandRef) {
+    const scope = await resolveBrandAccountScope({ id: session.user.id, email: session.user.email }, brandRef)
+    if (!scope) return NextResponse.json({ error: 'Brand not found.' }, { status: 404 })
+    brandScope = { brandKey: scope.brandKey, accountIds: scope.accountIds }
+  }
   const targetFilter = platform || accountId
     ? {
         targets: {
@@ -52,15 +61,27 @@ export async function GET(req: NextRequest) {
           },
         },
       }
-    : {}
+    : null
+  const brandFilter = brandScope
+    ? {
+        OR: [
+          { brandKey: brandScope.brandKey },
+          { brandKey: null, targets: { some: { socialAccountId: { in: brandScope.accountIds } } } },
+        ],
+      }
+    : null
+  const andClauses = [
+    ...(status ? [{ status }] : []),
+    ...(Object.keys(windowFilter).length > 0 ? [windowFilter] : []),
+    ...(targetFilter ? [targetFilter] : []),
+    ...(brandFilter ? [brandFilter] : []),
+  ]
+  const where = (andClauses.length > 0
+    ? { userId: session.user.id, AND: andClauses }
+    : { userId: session.user.id }) as import('@prisma/client').Prisma.PostWhereInput
 
   const rows = await prisma.post.findMany({
-    where: {
-      userId: session.user.id,
-      ...(status && { status: status as never }),
-      ...windowFilter,
-      ...targetFilter,
-    },
+    where,
     select: { status: true, scheduledAt: true, publishedAt: true, createdAt: true },
     orderBy: { createdAt: 'desc' },
     take: SUMMARY_ROW_LIMIT,

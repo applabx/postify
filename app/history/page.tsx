@@ -1,11 +1,12 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { PLATFORMS } from '@/lib/platforms'
 import { Icon } from '../icons'
 import { isInstagramMediaId, publicationLink } from '@/lib/publication-link'
 import { classifyRetryable, isTargetUncertain, uncertainDisplayMessage } from '@/lib/publishing-outcome'
 import { externalPostUrl } from '@/lib/external-link'
+import { useBrand } from '../brand-ui/brand-context'
 
 interface PostTarget {
   id: string
@@ -53,6 +54,8 @@ const STATUS_COLORS: Record<string, string> = {
 }
 
 export default function HistoryPage() {
+  const { selectedBrandKey, selectedBrand, isAllBrands } = useBrand()
+  const brandQuery = !isAllBrands && selectedBrandKey !== 'all' ? selectedBrandKey : null
   const [posts, setPosts] = useState<Post[]>([])
   const [loading, setLoading] = useState(true)
   const [page, setPage] = useState(1)
@@ -60,24 +63,30 @@ export default function HistoryPage() {
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [filter, setFilter] = useState<string>('ALL')
 
+  const loadSeq = useRef(0)
   const load = useCallback(async (pageNum: number, reset = false) => {
+    const seq = ++loadSeq.current
     setLoading(true)
     try {
       const statusParam = filter !== 'ALL' ? `&status=${filter}` : ''
-      const res = await fetch(`/api/posts?limit=20&page=${pageNum}${statusParam}`)
+      const brandParam = brandQuery ? `&brand=${encodeURIComponent(brandQuery)}` : ''
+      const res = await fetch(`/api/posts?limit=20&page=${pageNum}${statusParam}${brandParam}`)
       const data = await res.json()
+      if (seq !== loadSeq.current) return
       const newPosts = data.posts || []
       setPosts(prev => reset ? newPosts : [...prev, ...newPosts])
       setHasMore(newPosts.length === 20)
     } finally {
-      setLoading(false)
+      if (seq === loadSeq.current) setLoading(false)
     }
-  }, [filter])
+  }, [filter, brandQuery])
 
+  /* eslint-disable react-hooks/set-state-in-effect -- reload first page when filter or brand scope changes */
   useEffect(() => {
     setPage(1)
-    load(1, true)
-  }, [filter])
+    void load(1, true)
+  }, [load])
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   const [retrying, setRetrying] = useState<string | null>(null)
   const [retryMsg, setRetryMsg] = useState<string | null>(null)
@@ -89,7 +98,7 @@ export default function HistoryPage() {
       const res = await fetch(`/api/posts/${post.id}/retry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ expectedUpdatedAt: post.updatedAt }),
+        body: JSON.stringify({ expectedUpdatedAt: post.updatedAt, ...(brandQuery && { brand: brandQuery }) }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) setRetryMsg(data.error || 'Retry failed')
@@ -109,7 +118,7 @@ export default function HistoryPage() {
     setRetrying(postId)
     setRetryMsg(null)
     try {
-      const res = await fetch(`/api/posts/${postId}`, { method: 'DELETE' })
+      const res = await fetch(`/api/posts/${postId}${brandQuery ? `?brand=${encodeURIComponent(brandQuery)}` : ''}`, { method: 'DELETE' })
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Delete failed')
       setRetryMsg('Draft deleted')
       load(1, true)
@@ -140,9 +149,9 @@ export default function HistoryPage() {
       <div style={s.header}>
         <div>
           <h1 style={s.h1}>Post History</h1>
-          <p style={s.sub}>All posts you've created across every platform</p>
+          <p style={s.sub}>{selectedBrand ? `${selectedBrand.name} workspace · brand-scoped post history` : 'All Brands portfolio · posts across all brands'}</p>
         </div>
-        <a href="/compose" style={s.btnPrimary}>+ New Post</a>
+        <a href={`/compose${brandQuery ? `?brand=${encodeURIComponent(brandQuery)}` : ''}`} style={s.btnPrimary}>+ New Post</a>
       </div>
 
       {/* Filter tabs */}
@@ -255,7 +264,7 @@ export default function HistoryPage() {
                         </button>
                       )}
                       <a
-                        href={`/compose?${post.status === 'DRAFT' ? 'draft' : 'duplicate'}=${post.id}`}
+                        href={`/compose?${post.status === 'DRAFT' ? 'draft' : 'duplicate'}=${post.id}${brandQuery ? `&brand=${encodeURIComponent(brandQuery)}` : ''}`}
                         onClick={(e) => e.stopPropagation()}
                         style={{ display: 'inline-block', marginTop: 6, marginLeft: 6, fontSize: 11, padding: '4px 10px', borderRadius: 6, border: '1px solid #dcdce6', background: '#fff', color: '#33334d', textDecoration: 'none' }}
                       >

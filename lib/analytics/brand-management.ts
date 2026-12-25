@@ -42,7 +42,109 @@ export interface OwnedBrand {
   key: string
   name: string
   isActive: boolean
+  logoUrl?: string | null
+  website?: string | null
+  blogSource?: string | null
+  primaryColor?: string
+  brandVoice?: string | null
+  defaultHashtags?: string[]
+  isFavorite?: boolean
+  sortOrder?: number
+  isArchived?: boolean
+  archivedAt?: Date | null
 }
+
+export interface BrandSettingsInput {
+  logoUrl?: unknown
+  website?: unknown
+  blogSource?: unknown
+  primaryColor?: unknown
+  brandVoice?: unknown
+  defaultHashtags?: unknown
+  isFavorite?: unknown
+  sortOrder?: unknown
+  isArchived?: unknown
+}
+
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/
+const RESERVED_BRAND_KEYS = new Set(['all', 'unassigned', 'default', 'unclassified'])
+
+function normalizeOptionalText(value: unknown, field: string, max: number): string | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  if (typeof value !== 'string') throw new BrandManagementError(`${field} must be a string.`, 'invalid_brand_field', 400)
+  const trimmed = value.trim()
+  if (trimmed.length > max) throw new BrandManagementError(`${field} must be at most ${max} characters.`, 'invalid_brand_field', 400)
+  return trimmed || null
+}
+
+function normalizeHashtags(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) throw new BrandManagementError('defaultHashtags must be an array of strings.', 'invalid_brand_field', 400)
+  if (value.length > 30) throw new BrandManagementError('At most 30 default hashtags are allowed.', 'invalid_brand_field', 400)
+  const tags: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') throw new BrandManagementError('defaultHashtags must contain strings.', 'invalid_brand_field', 400)
+    const tag = item.trim()
+    if (!tag) continue
+    if (!/^#?[A-Za-z0-9_]{1,64}$/.test(tag)) throw new BrandManagementError('Hashtags must contain letters, numbers or underscores.', 'invalid_brand_field', 400)
+    const normalized = tag.startsWith('#') ? tag : `#${tag}`
+    if (!tags.some(existing => existing.toLowerCase() === normalized.toLowerCase())) tags.push(normalized)
+  }
+  return tags
+}
+
+const LOCAL_LOGO_PATH = /^\/[A-Za-z0-9._~\-/]+$/
+const WEBSITE_URL = /^(https:\/\/[^\s]+|[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(:\d+)?(\/[^\s]*)?)$/i
+const HTTPS_URL = /^https:\/\/[^\s]+$/i
+
+function normalizeBrandSettings(input: BrandSettingsInput) {
+  const logoUrl = normalizeOptionalText(input.logoUrl, 'logoUrl', 500)
+  const website = normalizeOptionalText(input.website, 'website', 300)
+  const blogSource = normalizeOptionalText(input.blogSource, 'blogSource', 500)
+  const brandVoice = normalizeOptionalText(input.brandVoice, 'brandVoice', 2000)
+  let primaryColor: string | undefined
+  if (input.primaryColor !== undefined) {
+    if (typeof input.primaryColor !== 'string' || !HEX_COLOR.test(input.primaryColor.trim())) {
+      throw new BrandManagementError('primaryColor must be a 6-digit hex colour such as #7c6eff.', 'invalid_brand_field', 400)
+    }
+    primaryColor = input.primaryColor.trim().toLowerCase()
+  }
+  if (logoUrl && !HTTPS_URL.test(logoUrl) && !LOCAL_LOGO_PATH.test(logoUrl)) {
+    throw new BrandManagementError('logoUrl must use https:// or a local absolute path such as /brand-logos/logo.png.', 'invalid_brand_field', 400)
+  }
+  if (website && !WEBSITE_URL.test(website)) {
+    throw new BrandManagementError('website must be an http(s) URL or a domain name.', 'invalid_brand_field', 400)
+  }
+  if (blogSource && !HTTPS_URL.test(blogSource)) {
+    throw new BrandManagementError('blogSource must use https://.', 'invalid_brand_field', 400)
+  }
+  const defaultHashtags = normalizeHashtags(input.defaultHashtags)
+  let isFavorite: boolean | undefined
+  if (input.isFavorite !== undefined) {
+    if (typeof input.isFavorite !== 'boolean') throw new BrandManagementError('isFavorite must be a boolean.', 'invalid_brand_field', 400)
+    isFavorite = input.isFavorite
+  }
+  let sortOrder: number | undefined
+  if (input.sortOrder !== undefined) {
+    if (typeof input.sortOrder !== 'number' || !Number.isInteger(input.sortOrder) || Math.abs(input.sortOrder) > 1_000_000) {
+      throw new BrandManagementError('sortOrder must be an integer.', 'invalid_brand_field', 400)
+    }
+    sortOrder = input.sortOrder
+  }
+  let isArchived: boolean | undefined
+  if (input.isArchived !== undefined) {
+    if (typeof input.isArchived !== 'boolean') throw new BrandManagementError('isArchived must be a boolean.', 'invalid_brand_field', 400)
+    isArchived = input.isArchived
+  }
+  return { logoUrl, website, blogSource, brandVoice, primaryColor, defaultHashtags, isFavorite, sortOrder, isArchived }
+}
+
+const BRAND_METADATA_SELECT = {
+  id: true, key: true, name: true, isActive: true,
+  logoUrl: true, website: true, blogSource: true, primaryColor: true, brandVoice: true,
+  defaultHashtags: true, isFavorite: true, sortOrder: true, isArchived: true, archivedAt: true,
+} as const
 
 export interface BrandMutationInput {
   ownerId: string
@@ -151,10 +253,11 @@ export async function listBrandsForOwner(ownerId: string, ownerEmail: string | n
   }
 }
 
-export async function createBrandForOwner(input: BrandMutationInput & {
+export async function createBrandForOwner(input: BrandMutationInput & BrandSettingsInput & {
   name: unknown
   key?: unknown
 }): Promise<OwnedBrand & { accountCount: number; openclawBrand: boolean }> {
+  const settings = normalizeBrandSettings(input)
   const name = typeof input.name === 'string' ? input.name.trim() : ''
   if (name.length < 1 || name.length > 80) {
     throw new BrandManagementError('Brand name must be 1–80 characters.', 'invalid_brand_name', 400)
@@ -166,6 +269,9 @@ export async function createBrandForOwner(input: BrandMutationInput & {
       'invalid_brand_key',
       400,
     )
+  }
+  if (RESERVED_BRAND_KEYS.has(requestedKey)) {
+    throw new BrandManagementError('Brand key is reserved by the brand switcher.', 'invalid_brand_key', 400)
   }
   const internalBrands = input.internalBrands ?? parseInternalBrands()
   if (requestedKey) {
@@ -188,7 +294,7 @@ export async function createBrandForOwner(input: BrandMutationInput & {
         })
         .map(([internalKey]) => internalKey),
     )
-    key = base
+    key = RESERVED_BRAND_KEYS.has(base) ? `${base}-brand` : base
     let suffix = 2
     while (existing.has(key) || otherOwnerInternal.has(key)) {
       key = `${base.slice(0, 56)}-${suffix}`
@@ -203,8 +309,21 @@ export async function createBrandForOwner(input: BrandMutationInput & {
   let brand: OwnedBrand
   try {
     brand = await prisma.brand.create({
-      data: { key, name, ownerId: input.ownerId },
-      select: { id: true, key: true, name: true, isActive: true },
+      data: {
+        key,
+        name,
+        ownerId: input.ownerId,
+        ...(settings.logoUrl !== undefined && { logoUrl: settings.logoUrl }),
+        ...(settings.website !== undefined && { website: settings.website }),
+        ...(settings.blogSource !== undefined && { blogSource: settings.blogSource }),
+        ...(settings.primaryColor !== undefined && { primaryColor: settings.primaryColor }),
+        ...(settings.brandVoice !== undefined && { brandVoice: settings.brandVoice }),
+        ...(settings.defaultHashtags !== undefined && { defaultHashtags: settings.defaultHashtags }),
+        ...(settings.isFavorite !== undefined && { isFavorite: settings.isFavorite }),
+        ...(settings.sortOrder !== undefined && { sortOrder: settings.sortOrder }),
+        ...(settings.isArchived !== undefined && { isArchived: settings.isArchived, archivedAt: settings.isArchived ? new Date() : null }),
+      },
+      select: BRAND_METADATA_SELECT,
     })
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -216,7 +335,7 @@ export async function createBrandForOwner(input: BrandMutationInput & {
   return { ...brand, accountCount: 0, openclawBrand: Boolean(internalBrands[brand.key]) }
 }
 
-export async function updateBrandForOwner(input: BrandMutationInput & {
+export async function updateBrandForOwner(input: BrandMutationInput & BrandSettingsInput & {
   brandId: string
   name?: unknown
   isActive?: unknown
@@ -224,13 +343,13 @@ export async function updateBrandForOwner(input: BrandMutationInput & {
 }): Promise<OwnedBrand> {
   const existing = await prisma.brand.findFirst({
     where: { id: input.brandId, ownerId: input.ownerId },
-    select: { id: true, key: true, name: true, isActive: true },
+    select: { id: true, key: true, name: true, isActive: true, isArchived: true },
   })
   if (!existing) throw new BrandManagementError('Brand not found.', 'brand_not_found', 404)
   if (typeof input.key === 'string' && input.key.trim().toLowerCase() !== existing.key) {
     throw new BrandManagementError('Brand key is immutable; create a new brand instead.', 'brand_key_immutable', 400)
   }
-  const data: { name?: string; isActive?: boolean } = {}
+  const data: Record<string, unknown> = {}
   if (input.name !== undefined) {
     const name = typeof input.name === 'string' ? input.name.trim() : ''
     if (name.length < 1 || name.length > 80) {
@@ -244,16 +363,59 @@ export async function updateBrandForOwner(input: BrandMutationInput & {
     }
     data.isActive = input.isActive
   }
+  const settings = normalizeBrandSettings(input)
+  for (const [key, value] of Object.entries(settings)) {
+    if (value !== undefined) data[key] = value
+  }
+  if (settings.isArchived !== undefined && settings.isArchived !== existing.isArchived) {
+    data.archivedAt = settings.isArchived ? new Date() : null
+  }
   if (Object.keys(data).length === 0) {
     throw new BrandManagementError('No supported fields to update.', 'no_updates', 400)
   }
   const updated = await prisma.brand.update({
     where: { id: existing.id },
     data,
-    select: { id: true, key: true, name: true, isActive: true },
+    select: BRAND_METADATA_SELECT,
   })
   await invalidateAnalyticsCache(input.ownerId).catch(() => {})
   return updated
+}
+
+export async function reorderBrandsForOwner(input: BrandMutationInput & {
+  brandIds: unknown
+}): Promise<{ brands: OwnedBrand[] }> {
+  if (!Array.isArray(input.brandIds) || input.brandIds.length > 500) {
+    throw new BrandManagementError('brandIds must be an ordered array of up to 500 brand ids.', 'invalid_brand_order', 400)
+  }
+  const ids = input.brandIds.map(item => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)
+  if (new Set(ids).size !== ids.length || ids.length !== input.brandIds.length) {
+    throw new BrandManagementError('brandIds must contain distinct brand ids.', 'invalid_brand_order', 400)
+  }
+  const owned = await prisma.brand.findMany({
+    where: { ownerId: input.ownerId },
+    select: { id: true, key: true, name: true, isActive: true },
+  })
+  const ownedIds = new Set(owned.map(brand => brand.id))
+  if (ids.some(id => !ownedIds.has(id))) {
+    throw new BrandManagementError('One or more brands do not belong to this owner.', 'brand_not_found', 404)
+  }
+  const requested = new Set(ids)
+  const remaining = owned
+    .filter(brand => !requested.has(brand.id))
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map(brand => brand.id)
+  const ordered = [...ids, ...remaining]
+  await prisma.$transaction(ordered.map((id, index) =>
+    prisma.brand.update({ where: { id }, data: { sortOrder: index * 10 + 10 } }),
+  ))
+  await invalidateAnalyticsCache(input.ownerId).catch(() => {})
+  const brands = await prisma.brand.findMany({
+    where: { ownerId: input.ownerId },
+    select: BRAND_METADATA_SELECT,
+    orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+  })
+  return { brands }
 }
 
 export async function deleteBrandForOwner(input: BrandMutationInput & {
@@ -291,13 +453,16 @@ export async function assignAccountBrandForOwner(input: BrandMutationInput & {
   })
   if (!account) throw new BrandManagementError('Account not found.', 'account_not_found', 404)
 
-  let targetBrand: { id: string; key: string; name: string } | null = null
+  let targetBrand: { id: string; key: string; name: string; isArchived?: boolean } | null = null
   if (input.brandId) {
     targetBrand = await prisma.brand.findFirst({
       where: { id: input.brandId, ownerId: input.ownerId },
-      select: { id: true, key: true, name: true },
+      select: { id: true, key: true, name: true, isArchived: true },
     })
     if (!targetBrand) throw new BrandManagementError('Brand not found.', 'brand_not_found', 404)
+    if (targetBrand.isArchived) {
+      throw new BrandManagementError('This brand is archived. Reactivate it before assigning accounts.', 'brand_archived', 409)
+    }
   }
 
   const internalBrands = input.internalBrands ?? parseInternalBrands()
@@ -359,13 +524,16 @@ export async function assignAccountsBrandForOwner(input: BrandMutationInput & {
   if (accountIds.length === 0 && inventoryIds.length === 0) {
     throw new BrandManagementError('Select at least one account or inventory record to assign.', 'no_targets', 400)
   }
-  let targetBrand: { id: string; key: string; name: string } | null = null
+  let targetBrand: { id: string; key: string; name: string; isArchived?: boolean } | null = null
   if (input.brandId && !input.brandId.startsWith('default:')) {
     targetBrand = await prisma.brand.findFirst({
       where: { id: input.brandId, ownerId: input.ownerId },
-      select: { id: true, key: true, name: true },
+      select: { id: true, key: true, name: true, isArchived: true },
     })
     if (!targetBrand) throw new BrandManagementError('Brand not found.', 'brand_not_found', 404)
+    if (targetBrand.isArchived) {
+      throw new BrandManagementError('This brand is archived. Reactivate it before assigning accounts.', 'brand_archived', 409)
+    }
   }
   const internalBrands = input.internalBrands ?? parseInternalBrands()
   const skipped: BulkAssignResult['skipped'] = []

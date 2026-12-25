@@ -27,6 +27,7 @@ function payloadHash(input: {
   mediaUrls: string[]
   status: string
   scheduledAt: Date | null
+  brandKey?: string | null
   targets: Array<{
     socialAccountId: string
     content?: string | null
@@ -45,6 +46,7 @@ function payloadHash(input: {
     media: input.mediaUrls,
     status: input.status,
     scheduledAt: input.scheduledAt ? input.scheduledAt.toISOString() : null,
+    brandKey: input.brandKey ?? null,
     targets: [...input.targets]
       .map((t) => `${t.socialAccountId}:${(t.content ?? '').trim()}:${t.article ? JSON.stringify(t.article) : ''}:${t.youtube ? JSON.stringify(t.youtube) : ''}:${t.instagram ? JSON.stringify(t.instagram) : ''}:${t.facebook ? JSON.stringify(t.facebook) : ''}:${t.tiktok ? JSON.stringify(t.tiktok) : ''}:${t.linkedin ? JSON.stringify(t.linkedin) : ''}:${t.threads ? JSON.stringify(t.threads) : ''}:${t.bluesky ? JSON.stringify(t.bluesky) : ''}`)
       .sort(),
@@ -60,6 +62,7 @@ type Submission = {
   mediaTypes: string[]
   status: 'DRAFT' | 'SCHEDULED' | 'PUBLISHING'
   scheduledAt: Date | null
+  brandKey?: string | null
   targets: Array<{
     socialAccountId: string
     content?: string | null
@@ -115,6 +118,7 @@ export async function createPostIdempotent(input: Submission): Promise<{ post: {
         mediaTypes: input.mediaTypes,
         status: input.status,
         scheduledAt: input.scheduledAt,
+        brandKey: input.brandKey ?? null,
         targets: {
           create: input.targets.map((t) => ({
             socialAccountId: t.socialAccountId,
