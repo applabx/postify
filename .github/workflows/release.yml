@@ -34,13 +34,11 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Log in to GHCR
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -48,7 +46,7 @@ jobs:
 
       - name: Extract metadata (tags, labels)
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ env.IMAGE }}
           tags: |
@@ -65,7 +63,7 @@ jobs:
 
       - name: Build and push with BuildKit
         id: build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           push: true
@@ -86,7 +84,7 @@ jobs:
           echo "published ref: $ref"
 
       - name: Scan image for vulnerabilities (Trivy)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           # The action defaults to Trivy v0.70.0 and a cached DB. Pin the
           # scanner and refresh the DB so stale-advisory false positives cannot
@@ -106,25 +104,24 @@ jobs:
 
       - name: Upload Trivy SARIF to code scanning
         if: always()
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: trivy-results.sarif
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4.1.2
-
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
       - name: Sign image with cosign (keyless)
         run: |
           cosign sign --yes --recursive "${{ env.IMAGE }}@${{ steps.build.outputs.digest }}"
 
       - name: Generate SBOM artifact (CycloneDX)
-        uses: anchore/sbom-action@v0.24.0
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
         with:
           image: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
           artifact-name: sbom-${{ github.sha }}
 
       - name: Upload release evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-evidence-${{ github.sha }}
           retention-days: 30
@@ -140,7 +137,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Write release manifest
         env:
           MANIFEST_IMAGE: ${{ env.IMAGE }}
@@ -151,7 +148,7 @@ jobs:
           python3 -m json.tool release-manifest.json
 
       - name: Attach manifest to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: release-${{ github.sha }}
           name: Release ${{ github.sha }}
@@ -174,8 +171,7 @@ jobs:
       checks: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Require CI success for this SHA before deploying
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -196,21 +192,32 @@ jobs:
 
   deploy-coolify:
     needs: [build-and-push, ci-gate]
+    # Only master may use the "production" environment (deployment branch
+    # policy), so no other branch, tag or modified workflow can read the token.
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.skip_deploy))
     runs-on: ubuntu-latest
-    env:
-      COOLIFY_API_KEY: ${{ secrets.COOLIFY_API_KEY }}
+    permissions: {}
+    environment:
+      name: production
+      url: https://postify.applabx.com
     steps:
       - name: Trigger Coolify deployment
-        if: env.COOLIFY_API_KEY != '' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.skip_deploy))
         env:
+          # Deploy-only Coolify token. Coolify 4.7 cannot scope a token to one
+          # application, so treat it as able to deploy every app on that server.
+          COOLIFY_DEPLOY_TOKEN: ${{ secrets.COOLIFY_DEPLOY_TOKEN }}
           COOLIFY_URL: ${{ vars.COOLIFY_URL || 'https://coolify.applabx.com' }}
           COOLIFY_APP_UUID: ${{ vars.COOLIFY_APP_UUID || 'eehzi4dz98bay175wko3wqut' }}
         run: |
+          if [ -z "$COOLIFY_DEPLOY_TOKEN" ]; then
+            echo "::error::COOLIFY_DEPLOY_TOKEN is not set in the production environment"
+            exit 1
+          fi
           # Coolify v4.7.x exposes POST /api/v1/deploy?uuid=<app>, not
           # /applications/<uuid>/deploy. cancel_previous=queued keeps exactly
           # one deployment effective when the GitHub App webhook already queued one.
-          code=$(curl -s -o /tmp/deploy.json -w '%{http_code}' -X POST \
-            -H "Authorization: Bearer ${{ secrets.COOLIFY_API_KEY }}" \
+          code=$(curl -s -o /tmp/deploy.json -w '%{http_code}' --max-time 30 -X POST \
+            -H "Authorization: Bearer $COOLIFY_DEPLOY_TOKEN" \
             -H "Content-Type: application/json" \
             "$COOLIFY_URL/api/v1/deploy?uuid=$COOLIFY_APP_UUID&cancel_previous=queued" \
             -d '{}')
@@ -227,8 +234,7 @@ jobs:
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.skip_deploy)
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Compute expected source fingerprint
         run: echo "EXPECTED_FINGERPRINT=$(node scripts/source-fingerprint.mjs)" >> "$GITHUB_ENV"
 
@@ -309,8 +315,7 @@ jobs:
     if: always() && needs.build-and-push.result == 'success' && needs.smoke-test.result == 'success'
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Verify CI passed for this SHA
         env:
           GITHUB_TOKEN: ${{ github.token }}

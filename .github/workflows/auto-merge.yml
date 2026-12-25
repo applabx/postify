@@ -44,9 +44,10 @@ jobs:
       REPO: ${{ github.repository }}
       BRANCH: ${{ github.ref_name }}
       SHA: ${{ github.sha }}
+      REVIEWER_APP_ID: ${{ vars.REVIEWER_APP_ID }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: env.ALREADY_MERGED != '1'
 
       - name: Wait for mandatory checks on the pushed SHA
@@ -78,6 +79,7 @@ jobs:
           fi
 
       - name: Wait for native auto-merge to complete
+        id: wait
         if: steps.automerge.outputs.native == 'true'
         # Native auto-merge can sit queued (observed on PR #62); fall back to the
         # merge API after five minutes instead of waiting the full 30.
@@ -107,6 +109,17 @@ jobs:
           merge_sha=$(printf '%s' "$state" | python3 -c "import json,sys;print(json.load(sys.stdin).get('merge_commit_sha') or '')")
           echo "verified merged=$merged merge_commit_sha=$merge_sha"
           if [ "$merged" = "True" ]; then exit 0; fi
+          # Owner-reviewed (CODEOWNERS) paths: native auto-merge stays enabled and
+          # merges once the owner approves in the GitHub web UI. Not a failure.
+          q=$(python3 -c "import json,os;r=os.environ['REPO'].split('/');print(json.dumps({'query':'query{repository(owner:\\\"%s\\\",name:\\\"%s\\\"){pullRequest(number:%s){reviewDecision}}}' % (r[0], r[1], os.environ['PR_NUMBER'])}))")
+          decision=$(curl -s --max-time 20 -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Content-Type: application/json' \
+            -X POST "$GITHUB_API_URL/graphql" -d "$q" | python3 -c "import json,sys;print(((json.load(sys.stdin).get('data') or {}).get('repository') or {}).get('pullRequest',{}).get('reviewDecision') or '')")
+          echo "review decision: $decision"
+          if [ "$decision" = "REVIEW_REQUIRED" ] || [ "$decision" = "CHANGES_REQUESTED" ]; then
+            echo "::notice::PR #$PR_NUMBER touches owner-reviewed paths and waits for the owner's approval; auto-merge stays enabled"
+            echo "awaiting_review=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           head -c 300 /tmp/merge2.json; exit 1
 
       - name: Fallback merge (only when native auto-merge is unavailable)
@@ -120,6 +133,7 @@ jobs:
           if [ "$code" != "200" ]; then head -c 400 /tmp/merge.json; exit 1; fi
 
       - name: Ensure CI and Release run for the merge commit
+        if: steps.wait.outputs.awaiting_review != 'true'
         run: python3 scripts/auto-merge-post-merge.py
 
       - name: Summary
