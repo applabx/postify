@@ -1355,7 +1355,6 @@
 }
 @media (max-width: 767px) {
   :global(.mobile-drawer) .brandSwitcherProminent { margin-bottom: 12px; }
-  :global(.app-main) { padding: 14px 12px 32px; }
 }
 
 .brandCellRow { display: flex; align-items: center; gap: 5px; }
