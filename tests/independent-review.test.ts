@@ -77,6 +77,8 @@ test('unreadable or oversized diffs fail closed', () => {
   assert.match(String(run({ fn: 'diff', files: [{ filename: 'lib/a.ts', status: 'modified', changes: 9000 }] }).err), /too large/)
   assert.match(String(run({ fn: 'diff', files: Array.from({ length: 300 }, (_, i) => ({ filename: `f${i}`, patch: '+x' })) }).err), /300\+/)
   assert.equal(run({ fn: 'diff', files: [{ filename: 'public/a.png', status: 'added', changes: 1 }] }).err, null)
+  assert.equal(run({ fn: 'diff', files: [{ filename: 'package-lock.json', status: 'modified', changes: 40000 }] }).err, null)
+  assert.match(String(run({ fn: 'diff', files: [{ filename: 'lib/package-lock.json', status: 'modified', changes: 40000 }] }).err), /too large/)
 })
 
 test('dependency review blocks high/critical advisories and fails closed when unavailable', () => {

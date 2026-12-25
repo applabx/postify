@@ -58,6 +58,9 @@ OWNER_PATHS = re.compile(
     r"lib/analytics/ga4/auth\.ts|middleware\.ts|app/api/oauth/|package(-lock)?\.json|\.npmrc|"
     r"next\.config\.|eslint\.config\.|tsconfig\.json)"
 )
+# A lockfile diff can exceed GitHub's patch limit and cannot be split. Its
+# content is judged by the dependency review (fail-closed) and CODEOWNERS.
+LOCKFILES = {"package-lock.json"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -182,7 +185,8 @@ def diff_files():
         return None, "diff has 300+ files; split it so it can be reviewed in full"
     for f in files:
         if "patch" not in f and f.get("status") != "removed" and f.get("changes", 0) > 0 \
-                and not f["filename"].lower().endswith(BINARY_EXT):
+                and not f["filename"].lower().endswith(BINARY_EXT) \
+                and f["filename"] not in LOCKFILES:
             return None, f"diff for {f['filename']} is too large to read; split the change"
     return files, None
 
