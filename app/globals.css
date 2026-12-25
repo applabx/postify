@@ -296,3 +296,6 @@ table { border-collapse: collapse; }
   .app-sidebar { display: none; }
   .app-main { padding: 16px; }
 }
+
+/* Design preview only: hide Next.js dev tools indicator in screenshots */
+nextjs-portal { display: none !important; }

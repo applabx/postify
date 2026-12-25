@@ -11,6 +11,7 @@ const PUBLIC_PATHS = [
 ]
 
 const PUBLIC_PREFIXES = [
+  '/preview/',
   '/api/auth/',
   '/api/csrf',
   '/api/oauth/',       // OAuth routes have their own auth + need to work on redirect
