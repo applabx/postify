@@ -20,6 +20,7 @@ import { TikTokMapSchema, type TikTokSettingsStored } from '@/lib/tiktok-schema'
 import { LinkedInMapSchema } from '@/lib/linkedin-schema'
 import { ThreadsMapSchema, type ThreadsSettingsInput } from '@/lib/threads-schema'
 import { BlueskyMapSchema, type BlueskySettingsInput } from '@/lib/bluesky-schema'
+import { loadBrandPortfolio, resolveBrandAccountScope, validatePostBrandScope } from '@/lib/brand-portfolio'
 
 const POST_STATUSES = ['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'PARTIAL', 'FAILED', 'CANCELLED'] as const
 
@@ -51,6 +52,8 @@ const CreatePostSchema = z.object({
   // Durable owner-scoped idempotency key: repeated submits of the same click
   // resolve to the same post instead of creating duplicates.
   submissionKey: z.string().trim().min(8).max(128).optional(),
+  // Explicitly selected brand workspace. Required for any brand-mapped destination.
+  brand: z.string().trim().min(1).max(64).optional(),
 })
 
 const ListPostsQuery = z.object({
@@ -61,6 +64,7 @@ const ListPostsQuery = z.object({
   to: z.string().datetime().optional(),
   platform: z.string().max(32).optional(),
   accountId: z.string().max(64).optional(),
+  brand: z.string().trim().min(1).max(64).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(20),
   page: z.coerce.number().int().min(1).default(1),
 })
@@ -93,7 +97,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: formatValidationError(details), details }, { status: 400 })
   }
 
-  const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, articles, youtube, instagram, facebook, tiktok, linkedin, threads, bluesky, isDraft, submissionKey } = parsed.data
+  const { text, mediaUrls, targetAccountIds, scheduledAt, overrides, articles, youtube, instagram, facebook, tiktok, linkedin, threads, bluesky, isDraft, submissionKey, brand: requestedBrand } = parsed.data
 
   if ((!isDraft && targetAccountIds.length === 0) || new Set(targetAccountIds).size !== targetAccountIds.length) {
     return NextResponse.json({ error: 'Select valid, distinct destinations.' }, { status: 400 })
@@ -203,6 +207,20 @@ export async function POST(req: NextRequest) {
     })
   }
 
+  // Brand isolation: a brand-scoped publish must only target accounts resolved
+  // to that exact brand. Brand-mapped accounts require an explicit brand;
+  // All Brands cannot publish through the API. Runs before the idempotency
+  // lookup so the submission hash includes the resolved brandKey.
+  let brandScopeKey: string | null = null
+  {
+    const portfolio = await loadBrandPortfolio({ id: session.user.id, email: session.user.email })
+    const scope = validatePostBrandScope({ portfolio, requestedBrand, targetAccountIds })
+    if (!scope.ok) {
+      return NextResponse.json({ error: scope.error, code: scope.code, ...(scope.accountId && { accountId: scope.accountId }) }, { status: scope.status })
+    }
+    brandScopeKey = scope.brandKey
+  }
+
   const submission = {
     userId: session.user.id,
     submissionKey,
@@ -211,6 +229,7 @@ export async function POST(req: NextRequest) {
     mediaTypes: mediaUrls.map(detectMediaType),
     status: isDraft ? 'DRAFT' as const : scheduledAt ? 'SCHEDULED' as const : 'PUBLISHING' as const,
     scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
+    brandKey: brandScopeKey,
     targets: targetAccountIds.map((accountId) => {
       const article = articleByAccount.get(accountId) ?? null
       const video = youtubeByAccount.get(accountId) ?? null
@@ -374,13 +393,14 @@ export async function GET(req: NextRequest) {
     to: searchParams.get('to') ?? undefined,
     platform: searchParams.get('platform') ?? undefined,
     accountId: searchParams.get('accountId') ?? undefined,
+    brand: searchParams.get('brand') ?? undefined,
     limit: searchParams.get('limit') ?? undefined,
     page: searchParams.get('page') ?? undefined,
   })
   if (!query.success) {
     return NextResponse.json({ error: query.error.flatten() }, { status: 400 })
   }
-  const { status, from, to, platform, accountId, limit, page } = query.data
+  const { status, from, to, platform, accountId, brand: brandRef, limit, page } = query.data
 
   const windowFilter = from || to
     ? {
@@ -391,6 +411,13 @@ export async function GET(req: NextRequest) {
       }
     : {}
 
+  let brandScope: { brandKey: string; accountIds: string[] } | null = null
+  if (brandRef) {
+    const scope = await resolveBrandAccountScope({ id: session.user.id, email: session.user.email }, brandRef)
+    if (!scope) return NextResponse.json({ error: 'Brand not found.' }, { status: 404 })
+    brandScope = { brandKey: scope.brandKey, accountIds: scope.accountIds }
+  }
+
   const targetFilter = platform || accountId
     ? {
         targets: {
@@ -400,14 +427,27 @@ export async function GET(req: NextRequest) {
           },
         },
       }
-    : {}
-
-  const where = {
-    userId: session.user.id,
-    ...(status && { status }),
-    ...windowFilter,
-    ...targetFilter,
-  }
+    : null
+  const brandFilter = brandScope
+    ? {
+        OR: [
+          // Posts pinned to the brand workspace (keeps zero-destination drafts
+          // brand-scoped and prevents reassignment from moving posts).
+          { brandKey: brandScope.brandKey },
+          // Legacy rows created before brand pinning fall back to target membership.
+          { brandKey: null, targets: { some: { socialAccountId: { in: brandScope.accountIds } } } },
+        ],
+      }
+    : null
+  const andClauses = [
+    ...(status ? [{ status }] : []),
+    ...(Object.keys(windowFilter).length > 0 ? [windowFilter] : []),
+    ...(targetFilter ? [targetFilter] : []),
+    ...(brandFilter ? [brandFilter] : []),
+  ]
+  const where = (andClauses.length > 0
+    ? { userId: session.user.id, AND: andClauses }
+    : { userId: session.user.id }) as import('@prisma/client').Prisma.PostWhereInput
 
   const posts = await prisma.post.findMany({
     where,

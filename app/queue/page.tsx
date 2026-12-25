@@ -1,8 +1,9 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { PLATFORMS } from '@/lib/platforms'
 import { Icon } from '../icons'
+import { useBrand } from '../brand-ui/brand-context'
 
 interface ScheduledPost {
   id: string
@@ -25,29 +26,36 @@ interface ScheduledPost {
 }
 
 export default function QueuePage() {
+  const { selectedBrandKey, selectedBrand, isAllBrands } = useBrand()
+  const brandQuery = !isAllBrands && selectedBrandKey !== 'all' ? selectedBrandKey : null
   const [posts, setPosts] = useState<ScheduledPost[]>([])
   const [loading, setLoading] = useState(true)
   const [cancelling, setCancelling] = useState<string | null>(null)
   const [toast, setToast] = useState('')
 
+  const loadSeq = useRef(0)
   const load = async () => {
+    const seq = ++loadSeq.current
     setLoading(true)
     try {
-      const res = await fetch('/api/posts?status=SCHEDULED&limit=50')
+      const res = await fetch(`/api/posts?status=SCHEDULED&limit=50${brandQuery ? `&brand=${encodeURIComponent(brandQuery)}` : ''}`)
       const data = await res.json()
+      if (seq !== loadSeq.current) return
       setPosts(data.posts || [])
     } finally {
-      setLoading(false)
+      if (seq === loadSeq.current) setLoading(false)
     }
   }
 
-  useEffect(() => { load() }, [])
+  useEffect(() => { void load()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload scoped queue when brand changes
+  }, [brandQuery])
 
   const cancelPost = async (postId: string) => {
     if (!confirm('Cancel this scheduled post?')) return
     setCancelling(postId)
     try {
-      const res = await fetch(`/api/posts/${postId}`, { method: 'DELETE' })
+      const res = await fetch(`/api/posts/${postId}${brandQuery ? `?brand=${encodeURIComponent(brandQuery)}` : ''}`, { method: 'DELETE' })
       if (res.ok) {
         setPosts(prev => prev.filter(p => p.id !== postId))
         showToast('Scheduled post cancelled')
@@ -85,10 +93,10 @@ export default function QueuePage() {
         <div>
           <h1 style={s.h1}>Queue</h1>
           <p style={s.sub}>
-            {posts.length} post{posts.length !== 1 ? 's' : ''} scheduled
+            {selectedBrand ? `${selectedBrand.name} workspace · ` : 'All Brands portfolio · '}{posts.length} post{posts.length !== 1 ? 's' : ''} scheduled
           </p>
         </div>
-        <a href="/compose" style={s.btnPrimary}>+ New Post</a>
+        <a href={`/compose${brandQuery ? `?brand=${encodeURIComponent(brandQuery)}` : ''}`} style={s.btnPrimary}>+ New Post</a>
       </div>
 
       {loading ? (
@@ -98,7 +106,7 @@ export default function QueuePage() {
           <div style={s.emptyIcon}><Icon name="queue" size={30} /></div>
           <p style={s.emptyTitle}>No scheduled posts</p>
           <p style={s.emptySub}>Posts you schedule will appear here</p>
-          <a href="/compose" style={{ ...s.btnPrimary, marginTop: 16, display: 'inline-block', textDecoration: 'none' }}>Compose a post</a>
+          <a href={`/compose${brandQuery ? `?brand=${encodeURIComponent(brandQuery)}` : ''}`} style={{ ...s.btnPrimary, marginTop: 16, display: 'inline-block', textDecoration: 'none' }}>Compose a post</a>
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 28 }}>

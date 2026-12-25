@@ -35,6 +35,15 @@ export async function PATCH(req: NextRequest, context: { params: Promise<{ id: s
       name: body.name,
       isActive: body.isActive,
       key: body.key,
+      logoUrl: body.logoUrl,
+      website: body.website,
+      blogSource: body.blogSource,
+      primaryColor: body.primaryColor,
+      brandVoice: body.brandVoice,
+      defaultHashtags: body.defaultHashtags,
+      isFavorite: body.isFavorite,
+      sortOrder: body.sortOrder,
+      isArchived: body.isArchived,
     })
     return NextResponse.json({ brand }, { headers: NO_STORE })
   } catch (error) {

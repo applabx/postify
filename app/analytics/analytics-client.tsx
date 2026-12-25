@@ -740,6 +740,23 @@ export default function AnalyticsClient({
   const [accountOptions, setAccountOptions] = useState<AnalyticsAccountOption[]>([])
   const [accountOptionsLoading, setAccountOptionsLoading] = useState(true)
 
+  // The global brand switcher navigates with the Next router, which re-renders
+  // the server page with a normalized query string (?brand=<key> resolved to
+  // brandId) without remounting this client component. Mirror that normalized
+  // server prop into local state AND the address bar so subsequent in-page
+  // filter changes keep the resolved brandId instead of dropping brand scoping.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sync normalized server query prop into local state
+    setQueryString(prev => (prev === initialQueryString ? prev : initialQueryString))
+    if (typeof window !== 'undefined') {
+      const current = window.location.search.replace(/^\?/, '')
+      if (current !== initialQueryString) {
+        const url = initialQueryString ? `/analytics?${initialQueryString}` : '/analytics'
+        window.history.replaceState(null, '', url)
+      }
+    }
+  }, [initialQueryString])
+
   const searchParams = useMemo(() => new URLSearchParams(queryString), [queryString])
   const rawView = searchParams.get('view') || initialView || 'overview'
   const view: WorkspaceView = WORKSPACE_VIEWS.some(item => item.key === rawView) ? rawView as WorkspaceView : 'overview'
@@ -809,14 +826,16 @@ export default function AnalyticsClient({
   }, [])
 
   const updateParams = useCallback((mutate: (params: URLSearchParams) => void, push = false) => {
-    const params = new URLSearchParams(window.location.search.replace(/^\?/, ''))
+    // Seed from the resolved query state (which includes brandId mapped from
+    // the global brand switcher), not the raw address bar.
+    const params = new URLSearchParams(queryString)
     mutate(params)
     const next = params.toString()
     setQueryString(next)
     const url = next ? `/analytics?${next}` : '/analytics'
     if (push) window.history.pushState(null, '', url)
     else window.history.replaceState(null, '', url)
-  }, [])
+  }, [queryString])
 
   const setFilter = useCallback((key: string, value: string, push = false) => {
     updateParams(params => {
@@ -859,7 +878,10 @@ export default function AnalyticsClient({
 
   const clearFilters = useCallback(() => {
     updateParams(params => {
-      for (const key of ['from', 'to', 'brandId', 'platform', 'accountId', 'brandsPage', 'freshnessPage', 'contentPage', 'accountsPage']) params.delete(key)
+      // Keep brand scoping (brand + resolved brandId) intact: the global brand
+      // switcher owns the workspace scope; Reset filters only clears local
+      // date/platform/account/pagination filters.
+      for (const key of ['from', 'to', 'platform', 'accountId', 'brandsPage', 'freshnessPage', 'contentPage', 'accountsPage']) params.delete(key)
     })
   }, [updateParams])
 

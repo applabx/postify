@@ -59,6 +59,14 @@ export async function POST(req: NextRequest) {
       ownerEmail: owner.email,
       name: body.name,
       key: body.key,
+      logoUrl: body.logoUrl,
+      website: body.website,
+      blogSource: body.blogSource,
+      primaryColor: body.primaryColor,
+      brandVoice: body.brandVoice,
+      defaultHashtags: body.defaultHashtags,
+      isFavorite: body.isFavorite,
+      sortOrder: body.sortOrder,
     })
     return NextResponse.json({ brand }, { status: 201, headers: NO_STORE })
   } catch (error) {

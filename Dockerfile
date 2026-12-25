@@ -80,6 +80,9 @@ RUN chmod +x docker-entrypoint.sh
 # Dedicated publish worker bundle (run with `PUBLISH_WORKER=true node worker.js`)
 COPY --from=builder /app/dist/worker/worker.js ./worker.js
 
+# POSTIFY-BRAND-UX-01 one-off idempotent brand portfolio backfill (run inside container).
+COPY --from=builder /app/scripts/backfill-brand-ux-01.mjs ./backfill-brand-ux-01.mjs
+
 USER nextjs
 
 EXPOSE 3000

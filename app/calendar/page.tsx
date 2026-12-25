@@ -1,9 +1,10 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { APP_TZ, APP_TZ_LABEL, dayKeyInZone, formatInZone, zonedTimeToUtc } from '@/lib/time'
 import { PLATFORMS } from '@/lib/platforms'
+import { useBrand } from '../brand-ui/brand-context'
 
 interface CalendarPost {
   id: string
@@ -50,6 +51,8 @@ function gridDays(year: number, month: number): string[] {
 }
 
 export default function CalendarPage() {
+  const { selectedBrandKey, selectedBrand, isAllBrands } = useBrand()
+  const brandQuery = !isAllBrands && selectedBrandKey !== 'all' ? selectedBrandKey : null
   const todayKey = dayKeyInZone(new Date())
   const [cursor, setCursor] = useState(() => {
     const [y, m] = todayKey.split('-').map(Number)
@@ -72,7 +75,9 @@ export default function CalendarPage() {
 
   const days = useMemo(() => gridDays(cursor.year, cursor.month), [cursor])
 
+  const summarySeq = useRef(0)
   const load = useCallback(async () => {
+    const seq = ++summarySeq.current
     setLoading(true)
     setError('')
     try {
@@ -81,15 +86,19 @@ export default function CalendarPage() {
       const qs = new URLSearchParams({ from, to })
       if (statusFilter) qs.set('status', statusFilter)
       if (platformFilter) qs.set('platform', platformFilter)
+      if (brandQuery) qs.set('brand', brandQuery)
       const res = await fetch(`/api/posts/summary?${qs.toString()}`)
       if (!res.ok) throw new Error('Could not load the calendar')
-      setSummary(await res.json())
+      const data = await res.json()
+      if (seq !== summarySeq.current) return
+      setSummary(data)
     } catch (e) {
+      if (seq !== summarySeq.current) return
       setError(e instanceof Error ? e.message : 'Could not load the calendar')
     } finally {
-      setLoading(false)
+      if (seq === summarySeq.current) setLoading(false)
     }
-  }, [days, statusFilter, platformFilter])
+  }, [days, statusFilter, platformFilter, brandQuery])
 
   // Day details are loaded on demand so thousands of posts never ship to the browser.
   useEffect(() => {
@@ -103,6 +112,7 @@ export default function CalendarPage() {
     })
     if (statusFilter) qs.set('status', statusFilter)
     if (platformFilter) qs.set('platform', platformFilter)
+    if (brandQuery) qs.set('brand', brandQuery)
     fetch(`/api/posts?${qs.toString()}`)
       .then(r => (r.ok ? r.json() : { posts: [] }))
       .then(d => {
@@ -114,9 +124,9 @@ export default function CalendarPage() {
       .catch(() => { if (!cancelled) setDayPosts([]) })
       .finally(() => { if (!cancelled) setDayLoading(false) })
     return () => { cancelled = true }
-  }, [selectedDay, statusFilter, platformFilter, dayPage])
+  }, [selectedDay, statusFilter, platformFilter, dayPage, brandQuery])
 
-  useEffect(() => { setDayPage(1) }, [selectedDay, statusFilter, platformFilter])
+  useEffect(() => { setDayPage(1) }, [selectedDay, statusFilter, platformFilter, brandQuery])
 
   useEffect(() => { load() }, [load])
 
@@ -148,7 +158,7 @@ export default function CalendarPage() {
       const res = await fetch(`/api/posts/${postId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scheduledAt: when, expectedUpdatedAt: post.updatedAt }),
+        body: JSON.stringify({ scheduledAt: when, expectedUpdatedAt: post.updatedAt, ...(brandQuery && { brand: brandQuery }) }),
       })
       const result = await res.json().catch(() => null)
       if (!res.ok) throw new Error(result?.error || 'Reschedule failed')
@@ -170,7 +180,7 @@ export default function CalendarPage() {
       ? prev.filter(x => x.id !== postId)
       : prev.map(x => (x.id === postId ? { ...x, status: 'CANCELLED' } : x)))
     try {
-      const res = await fetch(`/api/posts/${postId}`, { method: 'DELETE' })
+      const res = await fetch(`/api/posts/${postId}${brandQuery ? `?brand=${encodeURIComponent(brandQuery)}` : ''}`, { method: 'DELETE' })
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Cancel failed')
       setNotice({ kind: 'ok', text: 'Post cancelled' })
       await load()
@@ -202,14 +212,14 @@ export default function CalendarPage() {
       <div style={s.header}>
         <div>
           <h1 style={s.title}>Calendar</h1>
-          <p style={s.sub}>{APP_TZ_LABEL} · click a day to see its posts · drag-free rescheduling via the post editor</p>
+          <p style={s.sub}>{selectedBrand ? `${selectedBrand.name} workspace · ` : 'All Brands portfolio · '}{APP_TZ_LABEL} · click a day to see its posts · drag-free rescheduling via the post editor</p>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <button style={s.btn} onClick={() => move(-1)} aria-label="Previous month">‹</button>
           <strong style={{ minWidth: 150, textAlign: 'center', fontSize: 14 }}>{monthLabel}</strong>
           <button style={s.btn} onClick={() => move(1)} aria-label="Next month">›</button>
           <button style={s.btn} onClick={goToday}>Today</button>
-          <Link href={`/compose?date=${selectedDay}`} style={{ ...s.btn, textDecoration: 'none', background: '#7c6eff', color: '#fff', borderColor: '#7c6eff' }}>
+          <Link href={`/compose?date=${selectedDay}${brandQuery ? `&brand=${encodeURIComponent(brandQuery)}` : ''}`} style={{ ...s.btn, textDecoration: 'none', background: '#7c6eff', color: '#fff', borderColor: '#7c6eff' }}>
             + New post
           </Link>
         </div>

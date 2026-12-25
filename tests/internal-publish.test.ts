@@ -729,6 +729,28 @@ test('definitive provider rejection returns 422 and replay stays definitive', as
   assert.equal(calls.publishPost.length, 1)
 })
 
+test('archived-brand preflight block is a definitive 422 rejection (not uncertain)', async () => {
+  const blockedTarget: InternalTargetRow = {
+    ...SUCCESS_TARGET,
+    status: 'FAILED',
+    externalPostId: null,
+    externalStatus: null,
+    errorMessage: 'Brand is archived in Postify. Reactivate the brand before publishing.',
+    dispatchAttemptId: 'attempt_archived_block',
+    attemptStartedAt: null,
+    publishedAt: null,
+  }
+  const { deps, calls, rows } = makeDeps({ findTarget: async () => blockedTarget })
+  const body = envelopeBody(makePayload())
+  const res = await handleInternalPublish(body, AUTH, deps)
+  assert.equal(res.status, 422)
+  assert.equal(res.body.status, 'failed')
+  assert.equal(res.body.definitive, true)
+  assert.equal(res.body.error, 'provider_rejected')
+  assert.equal(rows.get('exec_0123456789abcdef0123456789abcdef')?.status, 'FAILED')
+  assert.equal(calls.publishPost.length, 1)
+})
+
 test('post creation failure is definitive and leaves no provider dispatch', async () => {
   const { deps, calls, rows } = makeDeps({
     createPost: async () => {
