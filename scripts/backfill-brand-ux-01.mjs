@@ -289,6 +289,7 @@ async function main() {
     inventoryLinked: 0, inventoryPreservedUnclassified: 0,
     inventoryMetadataReconciled: 0,
     candidatesCreated: [], candidatesExisting: [], candidatesLinkedToExistingInventory: [],
+    candidatesSkippedConnected: [],
   }
 
   const brandByKey = new Map()
@@ -346,6 +347,24 @@ async function main() {
     const target = brandByKey.get(candidate.ownerKey)
     if (!target) continue
     const { brand, owner } = target
+    // Never re-seed an onboarding candidate for an account that is already
+    // connected (linked inventory rows change dedupeKey, so the candidate key
+    // alone is not enough to detect prior connection).
+    const candidateHandle = String(candidate.handle || '').replace(/^@+/, '').trim()
+    const connectedIdentity = [
+      ...(candidate.providerAccountId ? [{ externalId: candidate.providerAccountId }] : []),
+      ...(candidateHandle ? [{ handle: { equals: candidateHandle, mode: 'insensitive' } }] : []),
+    ]
+    if (connectedIdentity.length > 0) {
+      const connected = await prisma.socialAccount.findFirst({
+        where: { userId: owner.id, platform: candidate.platform, OR: connectedIdentity },
+        select: { id: true },
+      })
+      if (connected) {
+        summary.candidatesSkippedConnected.push(`${candidate.platform.toLowerCase()}:${connected.id}`)
+        continue
+      }
+    }
     const dedupeKey = candidateDedupeKey(candidate)
     const existing = await prisma.accountInventory.findUnique({
       where: { ownerId_platform_dedupeKey: { ownerId: owner.id, platform: candidate.platform, dedupeKey } },
