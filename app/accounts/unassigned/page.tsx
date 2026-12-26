@@ -19,6 +19,7 @@ function UnassignedContent() {
   const [brandId, setBrandId] = useState('')
   const intendedKey = searchParams.get('brand')
   const [verified, setVerified] = useState(false)
+  const [evidence, setEvidence] = useState('')
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState('')
 
@@ -49,27 +50,37 @@ function UnassignedContent() {
   const openAssign = (account: BrandPortfolioAccount) => {
     setTarget(account)
     setVerified(false)
+    setEvidence('')
+    setError('')
   }
 
   const assign = async () => {
     if (!target || !selectedBrandId) { setError('Select a verified brand.'); return }
     if (!verified) { setError('Confirm that you verified ownership before assigning.'); return }
+    const trimmedEvidence = evidence.trim()
+    if (trimmedEvidence.length < 8) { setError('Provide verification evidence (at least 8 characters) describing how the account identity was confirmed.'); return }
     setBusy(true)
     setError('')
     try {
       const res = await fetch('/api/brands/assign', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accountId: target.id, brandId: selectedBrandId, identityVerified: true }),
+        body: JSON.stringify({
+          accountId: target.id,
+          brandId: selectedBrandId,
+          identityVerified: true,
+          verificationEvidence: trimmedEvidence,
+        }),
       })
       const json = await res.json()
       if (!res.ok) throw new Error(json.error || 'Could not assign account.')
       const brandName = activeBrands.find(brand => brand.id === selectedBrandId)?.name ?? 'brand'
       setTarget(null)
       setVerified(false)
+      setEvidence('')
       await load()
       await refresh()
-      showToast(`${target.name} assigned to ${brandName}. Existing history and OpenClaw mappings were preserved.`)
+      showToast(`${target.name} assigned to ${brandName}. Identity verification evidence saved to the assignment audit log; history and OpenClaw mappings preserved.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not assign account.')
     } finally {
@@ -97,7 +108,7 @@ function UnassignedContent() {
         <span className={styles.noticeIcon}><Icon name="shield" size={16} /></span>
         <div>
           <strong>Identity verification is required before assignment.</strong>
-          <p>OpenClaw-mapped accounts are locked server-side and cannot be moved to another brand. Personal or unverified accounts can remain unassigned indefinitely; assignment is optional and never automatic.</p>
+          <p>OpenClaw-mapped accounts are locked server-side and cannot be moved to another brand. Personal or unverified accounts can remain unassigned indefinitely; assignment is optional and never automatic. Each confirmed assignment stores your owner account, timestamp and verification evidence in the append-only assignment audit log.</p>
         </div>
       </div>
 
@@ -169,6 +180,18 @@ function UnassignedContent() {
                 {activeBrands.map(brand => <option key={brand.id} value={brand.id}>{brand.name} ({brand.key})</option>)}
               </select>
             </label>
+            <label className={styles.field}>
+              <span>Identity verification evidence <em>required</em></span>
+              <textarea
+                rows={2}
+                maxLength={500}
+                value={evidence}
+                aria-label="Identity verification evidence"
+                placeholder="e.g. Confirmed the official profile URL, provider account ID and owner sign-in for this account."
+                onChange={event => { setEvidence(event.target.value); setError('') }}
+              />
+              <small>Describe how you verified this account’s provider identity. Stored with your owner account and timestamp in the assignment audit log. Never include passwords or access tokens.</small>
+            </label>
             <label className={styles.verifyCheck}>
               <input type="checkbox" checked={verified} onChange={event => setVerified(event.target.checked)} />
               <span>I verified this account’s provider identity and confirm it belongs to the selected brand.</span>
@@ -176,7 +199,7 @@ function UnassignedContent() {
             {error && <div className={styles.formError} role="alert">{error}</div>}
             <div className={styles.modalActions}>
               <button type="button" className={styles.btnSecondary} onClick={() => setTarget(null)}>Cancel</button>
-              <button type="button" className={styles.btnPrimary} disabled={busy || !selectedBrandId || !verified} onClick={() => void assign()}>
+              <button type="button" className={styles.btnPrimary} disabled={busy || !selectedBrandId || !verified || evidence.trim().length < 8} onClick={() => void assign()}>
                 {busy ? 'Assigning…' : 'Verify & assign'}
               </button>
             </div>

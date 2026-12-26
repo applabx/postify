@@ -72,6 +72,10 @@ export async function POST(req: NextRequest) {
       postifyAccountId: body.postifyAccountId,
       notes: body.notes,
       isArchived: body.isArchived,
+      // Connected-account brand changes require persisted owner verification
+      // evidence; unlinked inventory records ignore these fields.
+      identityVerified: body.identityVerified,
+      verificationEvidence: body.verificationEvidence,
     })
     await invalidateAnalyticsCache(owner.id).catch(() => {})
     return NextResponse.json({

@@ -123,6 +123,39 @@ model Brand {
   @@index([ownerId, isArchived, sortOrder])
 }
 
+// Server-persisted evidence of an owner-confirmed social account brand
+// assignment (or unassignment). Rows are append-only audit evidence: they keep
+// immutable account/brand identifiers as snapshots, record the verifying owner
+// and the supplied identity evidence, and never change OpenClaw mappings or
+// stored OAuth credentials.
+model BrandAssignmentAudit {
+  id                   String   @id @default(cuid())
+  // All identifiers are immutable snapshots, not foreign keys: deleting a
+  // brand, account or user must never rewrite or cascade-delete audit evidence.
+  ownerId              String
+  accountId            String
+  accountName          String
+  platform             String
+  externalId           String
+  action               String   // ASSIGN | UNASSIGN
+  previousBrandId      String?
+  brandId              String?
+  brandKey             String
+  openclawBrandKeys    String[] @default([])
+  identityVerified     Boolean  @default(false)
+  verificationMethod   String
+  verificationEvidence String   @db.Text
+  verifiedByUserId     String
+  verifiedByEmail      String
+  source               String   @default("unassigned_admin")
+  verifiedAt           DateTime @default(now())
+  createdAt            DateTime @default(now())
+
+  @@index([ownerId, accountId, createdAt])
+  @@index([ownerId, brandId, createdAt])
+  @@index([accountId])
+}
+
 // Registered portfolio record for a brand's social account. Unlike
 // SocialAccount (a connected OAuth/API destination), an inventory record may
 // exist before connection and optionally links to one connected account

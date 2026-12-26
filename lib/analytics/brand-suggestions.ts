@@ -866,12 +866,21 @@ export async function reviewBrandSuggestionsForOwner(input: {
   const successfulAccountIds = new Set<string>()
   for (const group of assignmentGroups.values()) {
     try {
+      const firstSuggestion = group.items[0]?.suggestion
+      const evidenceSummary = (firstSuggestion?.evidence ?? [])
+        .slice(0, 2)
+        .map(item => `${item.type}: ${item.summary}`)
+        .join('; ')
+      const verificationEvidence = `Owner-reviewed brand suggestion (${group.items.length} account${group.items.length === 1 ? '' : 's'}). Evidence: ${evidenceSummary || 'owner-confirmed suggestion evidence'}`.slice(0, 500)
       const assignment: BulkAssignResult = await assignAccountsBrandForOwner({
         ownerId: input.owner.id,
         ownerEmail: input.owner.email,
         accountIds: group.items.map(item => item.decision.accountId),
         brandId: group.brand.id,
         internalBrands,
+        identityVerified: true,
+        verificationEvidence,
+        assignmentSource: 'brand_suggestion_review',
       })
       for (const updated of assignment.updatedAccounts) {
         successfulAccountIds.add(updated.accountId)

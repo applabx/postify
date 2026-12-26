@@ -46,6 +46,10 @@ export async function PATCH(req: NextRequest, context: { params: Promise<{ id: s
       ...(Object.prototype.hasOwnProperty.call(body, 'postifyAccountId') ? { postifyAccountId: body.postifyAccountId } : {}),
       ...(Object.prototype.hasOwnProperty.call(body, 'notes') ? { notes: body.notes } : {}),
       ...(Object.prototype.hasOwnProperty.call(body, 'isArchived') ? { isArchived: body.isArchived } : {}),
+      // Connected-account brand changes require persisted owner verification
+      // evidence; inventory-only edits ignore these fields.
+      identityVerified: body.identityVerified,
+      verificationEvidence: body.verificationEvidence,
     })
     await invalidateAnalyticsCache(owner.id).catch(() => {})
     return NextResponse.json({

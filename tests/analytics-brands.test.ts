@@ -119,20 +119,25 @@ test('brand management enforces ownership, stable keys, OpenClaw mapping locks a
     )
 
     // Assign owned account to owned brand, reject cross-owner targets.
+    const verification = {
+      identityVerified: true,
+      verificationEvidence: 'Verified provider profile URL and organization ID against the owner account.',
+    }
     const assigned = await assignAccountBrandForOwner({
-      ownerId: owner.id, ownerEmail, accountId: account.id, brandId: brand.id, internalBrands: {},
+      ownerId: owner.id, ownerEmail, accountId: account.id, brandId: brand.id, internalBrands: {}, ...verification,
     })
     assert.equal(assigned.brandId, brand.id)
+    assert.equal(assigned.audit?.brandKey, brand.key)
     assert.equal((await prisma.socialAccount.findUnique({ where: { id: account.id } }))?.brandId, brand.id)
     await assert.rejects(
       () => assignAccountBrandForOwner({
-        ownerId: owner.id, ownerEmail, accountId: account.id, brandId: otherBrand.id, internalBrands: {},
+        ownerId: owner.id, ownerEmail, accountId: account.id, brandId: otherBrand.id, internalBrands: {}, ...verification,
       }),
       (error: unknown) => error instanceof BrandManagementError && error.status === 404 && error.code === 'brand_not_found',
     )
     await assert.rejects(
       () => assignAccountBrandForOwner({
-        ownerId: owner.id, ownerEmail, accountId: otherAccount.id, brandId: brand.id, internalBrands: {},
+        ownerId: owner.id, ownerEmail, accountId: otherAccount.id, brandId: brand.id, internalBrands: {}, ...verification,
       }),
       (error: unknown) => error instanceof BrandManagementError && error.status === 404 && error.code === 'account_not_found',
     )
@@ -140,9 +145,10 @@ test('brand management enforces ownership, stable keys, OpenClaw mapping locks a
 
     // Unassigning removes analytics grouping only.
     const unassigned = await assignAccountBrandForOwner({
-      ownerId: owner.id, ownerEmail, accountId: account.id, brandId: null, internalBrands: {},
+      ownerId: owner.id, ownerEmail, accountId: account.id, brandId: null, internalBrands: {}, ...verification,
     })
     assert.equal(unassigned.brandId, null)
+    assert.equal(unassigned.audit?.action, 'UNASSIGN')
     assert.equal((await prisma.socialAccount.findUnique({ where: { id: account.id } }))?.brandId, null)
 
     // OpenClaw-mapped accounts cannot move to a different brand key.
@@ -154,7 +160,7 @@ test('brand management enforces ownership, stable keys, OpenClaw mapping locks a
     }
     await assert.rejects(
       () => assignAccountBrandForOwner({
-        ownerId: owner.id, ownerEmail, accountId: mappedAccount.id, brandId: brand.id, internalBrands,
+        ownerId: owner.id, ownerEmail, accountId: mappedAccount.id, brandId: brand.id, internalBrands, ...verification,
       }),
       (error: unknown) => error instanceof BrandManagementError && error.status === 409 && error.code === 'openclaw_mapping_locked',
     )
@@ -162,7 +168,7 @@ test('brand management enforces ownership, stable keys, OpenClaw mapping locks a
       ownerId: owner.id, ownerEmail, name: 'OpenClaw Brand', key: 'openclaw-brand', internalBrands,
     })
     const mappedAssign = await assignAccountBrandForOwner({
-      ownerId: owner.id, ownerEmail, accountId: mappedAccount.id, brandId: matchingBrand.id, internalBrands,
+      ownerId: owner.id, ownerEmail, accountId: mappedAccount.id, brandId: matchingBrand.id, internalBrands, ...verification,
     })
     assert.equal(mappedAssign.brandId, matchingBrand.id)
     assert.deepEqual(mappedAssign.openclawBrandKeys, ['openclaw-brand'])

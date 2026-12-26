@@ -438,7 +438,93 @@ export async function deleteBrandForOwner(input: BrandMutationInput & {
   await invalidateAnalyticsCache(input.ownerId).catch(() => {})
 }
 
-export async function assignAccountBrandForOwner(input: BrandMutationInput & {
+const IDENTITY_EVIDENCE_MIN = 8
+const IDENTITY_EVIDENCE_MAX = 500
+
+export interface IdentityVerificationInput {
+  identityVerified?: unknown
+  verificationEvidence?: unknown
+}
+
+/**
+ * Server-side gate for owner-confirmed account brand assignment. The owner must
+ * explicitly acknowledge identity verification and supply human-readable
+ * evidence; both are persisted in BrandAssignmentAudit with the owner snapshot.
+ */
+export function requireIdentityVerification(input: IdentityVerificationInput): string {
+  if (input.identityVerified !== true) {
+    throw new BrandManagementError(
+      'Confirm that the account’s provider identity was verified before assigning a brand.',
+      'identity_verification_required',
+      400,
+    )
+  }
+  if (typeof input.verificationEvidence !== 'string') {
+    throw new BrandManagementError(
+      `Provide verification evidence (at least ${IDENTITY_EVIDENCE_MIN} characters) describing how the account identity was confirmed.`,
+      'verification_evidence_required',
+      400,
+    )
+  }
+  const evidence = input.verificationEvidence.trim()
+  if (evidence.length < IDENTITY_EVIDENCE_MIN) {
+    throw new BrandManagementError(
+      `Provide verification evidence (at least ${IDENTITY_EVIDENCE_MIN} characters) describing how the account identity was confirmed.`,
+      'verification_evidence_required',
+      400,
+    )
+  }
+  if (evidence.length > IDENTITY_EVIDENCE_MAX) {
+    throw new BrandManagementError(
+      `Verification evidence must be at most ${IDENTITY_EVIDENCE_MAX} characters.`,
+      'verification_evidence_invalid',
+      400,
+    )
+  }
+  return evidence
+}
+
+export interface BrandAssignmentAuditSummary {
+  id: string
+  action: string
+  brandId: string | null
+  brandKey: string
+  verifiedAt: string
+}
+
+export function auditSnapshotData(input: {
+  ownerId: string
+  ownerEmail?: string | null
+  account: { id: string; name: string; platform: string; externalId: string; brandId: string | null }
+  action: 'ASSIGN' | 'UNASSIGN'
+  brand: { id: string; key: string } | null
+  openclawBrandKeys: string[]
+  verificationEvidence: string
+  source: string
+}) {
+  return {
+    ownerId: input.ownerId,
+    accountId: input.account.id,
+    accountName: input.account.name,
+    platform: String(input.account.platform),
+    externalId: input.account.externalId,
+    action: input.action,
+    previousBrandId: input.account.brandId ?? null,
+    brandId: input.brand?.id ?? null,
+    brandKey: input.brand?.key ?? 'unclassified',
+    openclawBrandKeys: input.openclawBrandKeys,
+    identityVerified: true,
+    // Suggestion approvals are owner-reviewed suggestion evidence, not a
+    // free-text identity-verification statement; keep the method faithful.
+    verificationMethod: input.source === 'brand_suggestion_review' ? 'owner_suggestion_review' : 'owner_identity_verification',
+    verificationEvidence: input.verificationEvidence,
+    verifiedByUserId: input.ownerId,
+    verifiedByEmail: input.ownerEmail ?? '',
+    source: input.source,
+  }
+}
+
+export async function assignAccountBrandForOwner(input: BrandMutationInput & IdentityVerificationInput & {
   accountId: string
   brandId: string | null
 }): Promise<{
@@ -446,10 +532,11 @@ export async function assignAccountBrandForOwner(input: BrandMutationInput & {
   brandId: string | null
   brand: { id: string; key: string; name: string } | null
   openclawBrandKeys: string[]
+  audit: BrandAssignmentAuditSummary | null
 }> {
   const account = await prisma.socialAccount.findFirst({
     where: { id: input.accountId, userId: input.ownerId },
-    select: { id: true, externalId: true, brandId: true },
+    select: { id: true, name: true, platform: true, externalId: true, brandId: true },
   })
   if (!account) throw new BrandManagementError('Account not found.', 'account_not_found', 404)
 
@@ -475,23 +562,46 @@ export async function assignAccountBrandForOwner(input: BrandMutationInput & {
     )
   }
 
+  // Validate the server-persisted identity evidence before any write occurs.
+  const verificationEvidence = requireIdentityVerification(input)
+
   const targetBrandId = targetBrand?.id ?? null
-  await prisma.$transaction([
-    prisma.socialAccount.update({
+  const action: 'ASSIGN' | 'UNASSIGN' = targetBrand ? 'ASSIGN' : 'UNASSIGN'
+  let audit: BrandAssignmentAuditSummary | null = null
+
+  await prisma.$transaction(async (tx) => {
+    await tx.socialAccount.update({
       where: { id: account.id },
       data: { brandId: targetBrandId },
-    }),
-    prisma.accountInventory.updateMany({
+    })
+    await tx.accountInventory.updateMany({
       where: { ownerId: input.ownerId, postifyAccountId: account.id },
       data: { brandId: targetBrandId },
-    }),
-  ])
+    })
+    if (account.brandId !== targetBrandId) {
+      const row = await tx.brandAssignmentAudit.create({
+        data: auditSnapshotData({
+          ownerId: input.ownerId,
+          ownerEmail: input.ownerEmail,
+          account,
+          action,
+          brand: targetBrand,
+          openclawBrandKeys: lockedKeys,
+          verificationEvidence,
+          source: 'unassigned_admin',
+        }),
+        select: { id: true, action: true, brandId: true, brandKey: true, verifiedAt: true },
+      })
+      audit = { ...row, verifiedAt: row.verifiedAt.toISOString() }
+    }
+  })
   await invalidateAnalyticsCache(input.ownerId).catch(() => {})
   return {
     accountId: account.id,
     brandId: targetBrandId,
     brand: targetBrand,
     openclawBrandKeys: lockedKeys,
+    audit,
   }
 }
 
@@ -500,6 +610,7 @@ export interface BulkAssignResult {
   updatedInventory: Array<{ inventoryId: string; brandId: string | null; brandName: string | null }>
   skipped: Array<{ id: string; kind: 'account' | 'inventory'; code: string; reason: string }>
   brand: { id: string; key: string; name: string } | null
+  auditEventIds: string[]
 }
 
 /**
@@ -508,10 +619,11 @@ export interface BulkAssignResult {
  * configured brand keys; invalid/foreign ids are skipped without leaking
  * other owners' records. Cache invalidation happens once after all updates.
  */
-export async function assignAccountsBrandForOwner(input: BrandMutationInput & {
+export async function assignAccountsBrandForOwner(input: BrandMutationInput & IdentityVerificationInput & {
   accountIds?: unknown
   inventoryIds?: unknown
   brandId: string | null
+  assignmentSource?: string
 }): Promise<BulkAssignResult> {
   const normalizeIds = (value: unknown): string[] => {
     if (value === undefined) return []
@@ -539,44 +651,51 @@ export async function assignAccountsBrandForOwner(input: BrandMutationInput & {
   const skipped: BulkAssignResult['skipped'] = []
   const updatedAccounts: BulkAssignResult['updatedAccounts'] = []
   const updatedInventory: BulkAssignResult['updatedInventory'] = []
+  const auditEventIds: string[] = []
   let changed = false
   const targetBrandId = targetBrand?.id ?? null
   const targetName = targetBrand?.name ?? null
+  const action: 'ASSIGN' | 'UNASSIGN' = targetBrand ? 'ASSIGN' : 'UNASSIGN'
 
-  // Resolve unconnected inventory ids first; linked inventory records are
-  // handled through their connected SocialAccount so OpenClaw locks apply.
+  // Resolve inventory rows first so any connected account (directly selected or
+  // linked through an inventory record) passes the same identity-verification
+  // gate before ANY write occurs.
   const inventoryToLink: string[] = []
-  if (inventoryIds.length > 0) {
-    const inventoryRows = await prisma.accountInventory.findMany({
-      where: { ownerId: input.ownerId, id: { in: inventoryIds } },
-      select: { id: true, postifyAccountId: true, brandId: true },
-    })
-    const found = new Map(inventoryRows.map(row => [row.id, row]))
-    for (const id of inventoryIds) {
-      const row = found.get(id)
-      if (!row) {
-        skipped.push({ id, kind: 'inventory', code: 'inventory_not_found', reason: 'Inventory record not found.' })
-        continue
-      }
-      if (row.postifyAccountId) {
-        inventoryToLink.push(row.postifyAccountId)
-        continue
-      }
-      if (row.brandId === targetBrandId) {
-        updatedInventory.push({ inventoryId: row.id, brandId: targetBrandId, brandName: targetName })
-        continue
-      }
-      await prisma.accountInventory.update({ where: { id: row.id }, data: { brandId: targetBrandId } })
-      updatedInventory.push({ inventoryId: row.id, brandId: targetBrandId, brandName: targetName })
-      changed = true
+  const inventoryRows = inventoryIds.length > 0
+    ? await prisma.accountInventory.findMany({
+        where: { ownerId: input.ownerId, id: { in: inventoryIds } },
+        select: { id: true, postifyAccountId: true, brandId: true },
+      })
+    : []
+  const inventoryFound = new Map(inventoryRows.map(row => [row.id, row]))
+  const involvesConnectedAccounts = accountIds.length > 0 || inventoryRows.some(row => Boolean(row.postifyAccountId))
+  const verificationEvidence = involvesConnectedAccounts ? requireIdentityVerification(input) : ''
+  const auditSource = input.assignmentSource ?? 'bulk_assignment'
+
+  for (const id of inventoryIds) {
+    const row = inventoryFound.get(id)
+    if (!row) {
+      skipped.push({ id, kind: 'inventory', code: 'inventory_not_found', reason: 'Inventory record not found.' })
+      continue
     }
+    if (row.postifyAccountId) {
+      inventoryToLink.push(row.postifyAccountId)
+      continue
+    }
+    if (row.brandId === targetBrandId) {
+      updatedInventory.push({ inventoryId: row.id, brandId: targetBrandId, brandName: targetName })
+      continue
+    }
+    await prisma.accountInventory.update({ where: { id: row.id }, data: { brandId: targetBrandId } })
+    updatedInventory.push({ inventoryId: row.id, brandId: targetBrandId, brandName: targetName })
+    changed = true
   }
 
   const targetAccountIds = [...new Set([...accountIds, ...inventoryToLink])]
   if (targetAccountIds.length > 0) {
     const accounts = await prisma.socialAccount.findMany({
       where: { userId: input.ownerId, id: { in: targetAccountIds } },
-      select: { id: true, externalId: true, brandId: true },
+      select: { id: true, name: true, platform: true, externalId: true, brandId: true },
     })
     const byId = new Map(accounts.map(account => [account.id, account]))
     for (const accountId of targetAccountIds) {
@@ -599,17 +718,65 @@ export async function assignAccountsBrandForOwner(input: BrandMutationInput & {
         updatedAccounts.push({ accountId, brandId: targetBrandId, brandName: targetName })
         continue
       }
-      await prisma.$transaction([
-        prisma.socialAccount.update({ where: { id: accountId }, data: { brandId: targetBrandId } }),
-        prisma.accountInventory.updateMany({
+      await prisma.$transaction(async (tx) => {
+        await tx.socialAccount.update({ where: { id: accountId }, data: { brandId: targetBrandId } })
+        await tx.accountInventory.updateMany({
           where: { ownerId: input.ownerId, postifyAccountId: accountId },
           data: { brandId: targetBrandId },
-        }),
-      ])
+        })
+        const auditRow = await tx.brandAssignmentAudit.create({
+          data: auditSnapshotData({
+            ownerId: input.ownerId,
+            ownerEmail: input.ownerEmail,
+            account,
+            action,
+            brand: targetBrand,
+            openclawBrandKeys: lockedKeys,
+            verificationEvidence,
+            source: auditSource,
+          }),
+          select: { id: true },
+        })
+        auditEventIds.push(auditRow.id)
+      })
       updatedAccounts.push({ accountId, brandId: targetBrandId, brandName: targetName })
       changed = true
     }
   }
   if (changed) await invalidateAnalyticsCache(input.ownerId).catch(() => {})
-  return { updatedAccounts, updatedInventory, skipped, brand: targetBrand }
+  return { updatedAccounts, updatedInventory, skipped, brand: targetBrand, auditEventIds }
+}
+
+/**
+ * Owner-scoped, read-only view of persisted account brand assignment audits.
+ * Never returns OAuth credentials or other owners' records.
+ */
+export async function listBrandAssignmentAuditsForOwner(input: {
+  ownerId: string
+  accountId?: string | null
+  brandId?: string | null
+  limit?: number
+}) {
+  const limit = Math.min(Math.max(Number.isFinite(input.limit) ? Math.floor(input.limit as number) : 25, 1), 100)
+  const where: Prisma.BrandAssignmentAuditWhereInput = {
+    ownerId: input.ownerId,
+    ...(input.accountId ? { accountId: input.accountId } : {}),
+    ...(input.brandId ? { brandId: input.brandId } : {}),
+  }
+  const [events, total] = await Promise.all([
+    prisma.brandAssignmentAudit.findMany({
+      where,
+      orderBy: [{ verifiedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+      take: limit,
+      select: {
+        id: true, accountId: true, accountName: true, platform: true, externalId: true,
+        action: true, previousBrandId: true, brandId: true, brandKey: true,
+        openclawBrandKeys: true, identityVerified: true, verificationMethod: true,
+        verificationEvidence: true, verifiedByUserId: true, verifiedByEmail: true,
+        source: true, verifiedAt: true, createdAt: true,
+      },
+    }),
+    prisma.brandAssignmentAudit.count({ where }),
+  ])
+  return { events, total, limit }
 }

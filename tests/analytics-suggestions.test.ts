@@ -188,6 +188,17 @@ test('brand suggestions are evidence-based, require owner confirmation, preserve
     assert.equal(brandIdByAccount.get(lockedAccount.id), null, 'OpenClaw lock prevents assignment to a different brand')
     assert.equal(brandIdByAccount.get(rejectedAccount.id), null, 'rejected suggestion is not assigned')
 
+    const suggestionAudits = await prisma.brandAssignmentAudit.findMany({
+      where: { ownerId: owner.id },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    })
+    assert.equal(suggestionAudits.length, 3, 'only the three successful suggestion assignments are audited')
+    assert.ok(suggestionAudits.every(audit => audit.source === 'brand_suggestion_review'))
+    assert.ok(suggestionAudits.every(audit => audit.verificationMethod === 'owner_suggestion_review'))
+    assert.ok(suggestionAudits.every(audit => audit.identityVerified === true))
+    assert.ok(suggestionAudits.every(audit => audit.verificationEvidence.startsWith('Owner-reviewed brand suggestion')))
+    assert.ok(suggestionAudits.every(audit => audit.verifiedByEmail === ownerEmail))
+
     const afterReview = await buildBrandSuggestionsForOwner({ id: owner.id, email: ownerEmail })
     assert.equal(afterReview.summary.rejected, 1)
     assert.equal(afterReview.summary.approved, 2)
