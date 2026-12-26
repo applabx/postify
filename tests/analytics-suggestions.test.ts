@@ -252,6 +252,7 @@ test('newly connected accounts are auto-registered in inventory using authoritat
         ownerId: owner.id, platform: 'TELEGRAM', accountType: 'CHANNEL', displayName: 'Preexisting B',
         providerAccountId: accountB.externalId,
         dedupeKey: inventoryDedupeKey({ platform: 'TELEGRAM', providerAccountId: accountB.externalId, displayName: 'Auto B' }),
+        connectionStatus: 'owner_action', blockerMessage: 'Stale invite blocker',
       },
     })
     const first = await autoRegisterInventoryForConnectedAccount(accountA.id)
@@ -265,6 +266,8 @@ test('newly connected accounts are auto-registered in inventory using authoritat
     const linkedA = rows.find(row => row.postifyAccountId === accountA.id)
     assert.equal(linkedA?.providerAccountId, accountA.externalId)
     assert.equal(linkedA?.brandId, null)
+    assert.equal(linkedA?.connectionStatus, 'connected')
+    assert.equal(linkedA?.blockerMessage, null)
     assert.equal(rows.find(row => row.id === preexistingB.id)?.postifyAccountId, null, 'missing owner auto-registration has not run yet')
 
     const all = await autoRegisterMissingInventoryForOwner(owner.id)
@@ -273,6 +276,8 @@ test('newly connected accounts are auto-registered in inventory using authoritat
     const linkedB = await prisma.accountInventory.findUnique({ where: { id: preexistingB.id } })
     assert.equal(linkedB?.postifyAccountId, accountB.id)
     assert.equal(linkedB?.displayName, 'Preexisting B', 'existing metadata preserved when linking')
+    assert.equal(linkedB?.connectionStatus, 'connected', 'stale onboarding metadata reconciled on link')
+    assert.equal(linkedB?.blockerMessage, null, 'stale blocker cleared on link')
     assert.equal(await prisma.socialAccount.count({ where: { userId: owner.id } }), 2, 'no duplicate SocialAccount rows created')
     assert.equal(await prisma.accountInventory.count({ where: { ownerId: owner.id } }), 2, 'no duplicate inventory rows created')
   } finally {

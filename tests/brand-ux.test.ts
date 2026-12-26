@@ -570,6 +570,7 @@ test('backfill script is idempotent, preserves mappings and never auto-assigns u
       data: {
         ownerId: owner.id, platform: 'LINKEDIN', accountType: 'PAGE', displayName: '9cv9 LinkedIn inventory',
         postifyAccountId: mapped.id, dedupeKey: `bf-inventory-${suffix}`,
+        connectionStatus: 'owner_action', blockerMessage: 'Stale connected-account blocker',
       },
     })
     // A pre-existing unlinked inventory row matching an AppLabx candidate must
@@ -595,6 +596,7 @@ test('backfill script is idempotent, preserves mappings and never auto-assigns u
         brandsCreated: string[]
         brandsExisting: string[]
         inventoryLinked: number
+        inventoryMetadataReconciled: number
         candidatesCreated: string[]
         candidatesExisting: string[]
         candidatesLinkedToExistingInventory: string[]
@@ -613,6 +615,10 @@ test('backfill script is idempotent, preserves mappings and never auto-assigns u
     assert.equal(first.ok, true)
     assert.deepEqual(first.brandsCreated.sort(), ['9cv9', 'applabx'])
     assert.equal(first.inventoryLinked, 1)
+    assert.equal(first.inventoryMetadataReconciled, 1, 'linked stale onboarding metadata is reconciled')
+    const reconciledLinked = await prisma.accountInventory.findUniqueOrThrow({ where: { id: inventory.id } })
+    assert.equal(reconciledLinked.connectionStatus, 'connected')
+    assert.equal(reconciledLinked.blockerMessage, null)
     assert.ok(first.candidatesCreated.length > 0, 'known onboarding/blocker candidates are seeded')
     assert.equal(first.candidatesCreated.some(key => key.startsWith('candidate:applabx:')), true)
     assert.equal(first.candidatesLinkedToExistingInventory.length, 1)
@@ -654,6 +660,7 @@ test('backfill script is idempotent, preserves mappings and never auto-assigns u
     assert.deepEqual(second.brandsCreated, [])
     assert.deepEqual(second.brandsExisting.sort(), ['9cv9', 'applabx'])
     assert.equal(second.inventoryLinked, 0)
+    assert.equal(second.inventoryMetadataReconciled, 0)
     assert.deepEqual(second.candidatesCreated, [])
     assert.deepEqual(second.candidatesExisting.sort(), [...first.candidatesCreated, ...first.candidatesExisting].sort())
     assert.equal(await prisma.brand.count({ where: { key: { in: ['9cv9', 'applabx'] } } }), 2)

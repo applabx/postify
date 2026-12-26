@@ -352,6 +352,10 @@ export async function createInventoryRecordForOwner(input: InventoryOwnerInput &
           postifyAccountId: linked?.id ?? null,
           dedupeKey,
           notes,
+          // A linked inventory record is no longer an onboarding candidate; clear
+          // candidate status fields so the UI cannot show stale blockers.
+          connectionStatus: linked ? 'connected' : 'connect_available',
+          blockerMessage: null,
           isArchived: typeof input.isArchived === 'boolean' ? input.isArchived : false,
         },
       })
@@ -462,6 +466,10 @@ export async function updateInventoryRecordForOwner(input: InventoryOwnerInput &
           postifyAccountId: linked?.id ?? null,
           dedupeKey,
           notes,
+          // Linked records always reflect the connected state; unlinked
+          // candidates keep their owner-edited onboarding metadata.
+          connectionStatus: linked ? 'connected' : existing.connectionStatus,
+          blockerMessage: linked ? null : existing.blockerMessage,
           isArchived: shouldArchive,
         },
       })
@@ -479,6 +487,7 @@ export interface BulkRegisterResult {
   candidates: number
   registered: number
   linkedExisting: number
+  reconciled: number
   skippedAlreadyRegistered: number
   skippedArchived: number
   skippedMissing: number
@@ -522,6 +531,7 @@ export async function bulkRegisterConnectedAccountsForOwner(input: {
     select: {
       id: true, platform: true, dedupeKey: true, providerAccountId: true,
       profileUrl: true, handle: true, postifyAccountId: true, isArchived: true, brandId: true,
+      connectionStatus: true, blockerMessage: true,
     },
   })
   const byPostify = new Map(existing.filter(row => row.postifyAccountId).map(row => [row.postifyAccountId as string, row]))
@@ -534,6 +544,7 @@ export async function bulkRegisterConnectedAccountsForOwner(input: {
     candidates: accounts.length,
     registered: 0,
     linkedExisting: 0,
+    reconciled: 0,
     skippedAlreadyRegistered: 0,
     skippedArchived: 0,
     skippedMissing: requestedIds ? requestedIds.length : 0,
@@ -546,7 +557,20 @@ export async function bulkRegisterConnectedAccountsForOwner(input: {
     const linked = byPostify.get(account.id)
     if (linked) {
       if (linked.isArchived) result.skippedArchived++
-      else result.skippedAlreadyRegistered++
+      else {
+        if (linked.connectionStatus !== 'connected' || linked.blockerMessage !== null) {
+          try {
+            await prisma.accountInventory.update({
+              where: { id: linked.id },
+              data: { connectionStatus: 'connected', blockerMessage: null },
+            })
+            result.reconciled++
+          } catch {
+            result.errors.push({ accountId: account.id, message: 'Could not reconcile inventory metadata.' })
+          }
+        }
+        result.skippedAlreadyRegistered++
+      }
       result.skippedMissing = Math.max(0, result.skippedMissing - 1)
       continue
     }
@@ -572,6 +596,8 @@ export async function bulkRegisterConnectedAccountsForOwner(input: {
             postifyAccountId: account.id,
             providerAccountId: existingUnlinked.providerAccountId ?? providerAccountId,
             brandId: existingUnlinked.brandId ?? account.brandId ?? null,
+            connectionStatus: 'connected',
+            blockerMessage: null,
           },
         })
         result.linkedExisting++
@@ -594,6 +620,8 @@ export async function bulkRegisterConnectedAccountsForOwner(input: {
           postifyAccountId: account.id,
           dedupeKey,
           notes: 'Registered from existing connected account.',
+          connectionStatus: 'connected',
+          blockerMessage: null,
           isArchived: false,
         },
       })
