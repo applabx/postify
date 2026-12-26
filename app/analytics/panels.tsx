@@ -71,6 +71,10 @@ interface InventoryFormState {
   providerAccountId: string
   postifyAccountId: string
   notes: string
+  evidence: string
+  originalLinked: boolean
+  originalBrandId: string
+  originalPostifyAccountId: string
 }
 
 function emptyInventoryForm(defaultPlatform = 'LINKEDIN'): InventoryFormState {
@@ -85,6 +89,10 @@ function emptyInventoryForm(defaultPlatform = 'LINKEDIN'): InventoryFormState {
     providerAccountId: '',
     postifyAccountId: '',
     notes: '',
+    evidence: '',
+    originalLinked: false,
+    originalBrandId: '',
+    originalPostifyAccountId: '',
   }
 }
 
@@ -154,6 +162,20 @@ export function AccountPortfolioPanel({
   const [busy, setBusy] = useState(false)
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set())
   const [bulkBrandId, setBulkBrandId] = useState('')
+  const [bulkEvidence, setBulkEvidence] = useState('')
+
+  const inventoryBrandChanged = !form.id || form.brandId !== form.originalBrandId
+  const inventoryLinkChanged = !form.id || !form.originalLinked || form.postifyAccountId !== form.originalPostifyAccountId
+  const includeInventoryBrand = !form.id || inventoryBrandChanged || (inventoryLinkChanged && Boolean(form.postifyAccountId))
+  const inventoryNeedsEvidence = Boolean(form.postifyAccountId) && (
+    form.id
+      ? includeInventoryBrand
+      : Boolean(form.brandId) && (
+          !form.originalLinked ||
+          form.postifyAccountId !== form.originalPostifyAccountId ||
+          form.brandId !== form.originalBrandId
+        )
+  )
 
   const fetchPortfolio = useCallback(async () => {
     try {
@@ -188,17 +210,23 @@ export function AccountPortfolioPanel({
   }, [fetchPortfolio, onChanged])
 
   const beginEdit = (entry: AnalyticsPortfolioEntry) => {
+    const existingBrandId = entry.brandId && !entry.brandId.startsWith('default:') && !entry.brandId.startsWith('openclaw:') ? entry.brandId : ''
+    const linkedAccountId = entry.postifyAccountId ?? ''
     setForm({
       id: entry.inventoryId,
-      brandId: entry.brandId && !entry.brandId.startsWith('default:') && !entry.brandId.startsWith('openclaw:') ? entry.brandId : '',
+      brandId: existingBrandId,
       platform: entry.platform,
       accountType: entry.accountType,
       displayName: entry.displayName,
       handle: entry.handle ?? '',
       profileUrl: entry.profileUrl ?? '',
       providerAccountId: entry.providerAccountId ?? '',
-      postifyAccountId: entry.postifyAccountId ?? '',
+      postifyAccountId: linkedAccountId,
       notes: entry.notes ?? '',
+      evidence: '',
+      originalLinked: Boolean(linkedAccountId),
+      originalBrandId: existingBrandId,
+      originalPostifyAccountId: linkedAccountId,
     })
     setShowForm(true)
     setMessage(null)
@@ -211,11 +239,14 @@ export function AccountPortfolioPanel({
       setError('Display name is required.')
       return
     }
+    if (inventoryNeedsEvidence && form.evidence.trim().length < 8) {
+      setError('Provide identity verification evidence (at least 8 characters) before changing a connected account’s brand.')
+      return
+    }
     setBusy(true)
     setMessage(null)
     try {
-      const payload = {
-        brandId: form.brandId || null,
+      const payload: Record<string, unknown> = {
         platform: form.platform,
         accountType: form.accountType,
         displayName: form.displayName.trim(),
@@ -224,6 +255,11 @@ export function AccountPortfolioPanel({
         providerAccountId: form.providerAccountId.trim() || null,
         postifyAccountId: form.postifyAccountId || null,
         notes: form.notes.trim() || null,
+      }
+      if (includeInventoryBrand) payload.brandId = form.brandId || null
+      if (inventoryNeedsEvidence) {
+        payload.identityVerified = true
+        payload.verificationEvidence = form.evidence.trim()
       }
       const res = await fetch(form.id ? `/api/account-inventory/${encodeURIComponent(form.id)}` : '/api/account-inventory', {
         method: form.id ? 'PATCH' : 'POST',
@@ -308,10 +344,15 @@ export function AccountPortfolioPanel({
       const selectedEntries = entries.filter(entry => selectedKeys.has(entry.id))
       const accountIds = selectedEntries.filter(entry => entry.postifyAccountId).map(entry => entry.postifyAccountId as string)
       const inventoryIds = selectedEntries.filter(entry => entry.inventoryId && !entry.postifyAccountId).map(entry => entry.inventoryId as string)
+      const payload: Record<string, unknown> = { accountIds, inventoryIds, brandId: bulkBrandId || null }
+      if (accountIds.length > 0) {
+        payload.identityVerified = true
+        payload.verificationEvidence = bulkEvidence.trim()
+      }
       const res = await fetch('/api/brands/assign', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accountIds, inventoryIds, brandId: bulkBrandId || null }),
+        body: JSON.stringify(payload),
       })
       const json = await res.json()
       if (!res.ok) {
@@ -323,6 +364,7 @@ export function AccountPortfolioPanel({
       const skippedText = skipped.length > 0 ? ` Skipped ${skipped.length}: ${skipped.slice(0, 2).map((item: { reason?: string; code?: string }) => item.reason ?? item.code).join('; ')}` : ''
       setMessage(`Assigned ${updated} record${updated === 1 ? '' : 's'} to ${json.brand?.name ?? 'Unclassified'}. Analytics caches invalidated; publishing destinations and OpenClaw locks preserved.${skippedText}`)
       setSelectedKeys(new Set())
+      setBulkEvidence('')
       await refreshAll()
     } catch {
       setError('Could not bulk assign selected accounts.')
@@ -333,6 +375,7 @@ export function AccountPortfolioPanel({
 
   const summary = data?.summary ?? initialCoverage
   const entries = data?.entries ?? []
+  const bulkHasConnected = entries.some(entry => selectedKeys.has(entry.id) && Boolean(entry.postifyAccountId))
   const options = data?.options
   const connectedEntries = (data?.entries ?? []).filter(entry => entry.connected)
   const pager = data?.pagination
@@ -443,7 +486,18 @@ export function AccountPortfolioPanel({
               <option key={brand.id} value={brand.id}>{brand.name}</option>
             ))}
           </select>
-          <button className={`${styles.button} ${styles.buttonPrimary}`} type="button" disabled={busy} onClick={() => void bulkAssignSelected()}>Assign selected</button>
+          {bulkHasConnected && (
+            <input
+              className={styles.input}
+              style={{ minWidth: 230, flex: '1 1 230px' }}
+              value={bulkEvidence}
+              maxLength={500}
+              onChange={event => setBulkEvidence(event.target.value)}
+              placeholder="Identity verification evidence (required for connected accounts)"
+              aria-label="Bulk identity verification evidence"
+            />
+          )}
+          <button className={`${styles.button} ${styles.buttonPrimary}`} type="button" disabled={busy || (bulkHasConnected && bulkEvidence.trim().length < 8)} title={bulkHasConnected && bulkEvidence.trim().length < 8 ? 'Provide identity verification evidence before assigning connected accounts' : undefined} onClick={() => void bulkAssignSelected()}>Assign selected</button>
           <button className={styles.button} type="button" disabled={busy} onClick={() => setSelectedKeys(new Set())}>Clear</button>
         </div>
       )}
@@ -506,12 +560,25 @@ export function AccountPortfolioPanel({
               <span className={styles.filterLabel}>Notes</span>
               <input className={styles.input} value={form.notes} onChange={event => setForm(prev => ({ ...prev, notes: event.target.value }))} aria-label="Inventory notes" maxLength={4000} />
             </label>
+            {inventoryNeedsEvidence && (
+              <label className={styles.filterGroup}>
+                <span className={styles.filterLabel}>Identity verification evidence *</span>
+                <input
+                  className={styles.input}
+                  value={form.evidence}
+                  onChange={event => setForm(prev => ({ ...prev, evidence: event.target.value }))}
+                  maxLength={500}
+                  placeholder="How was this connected account’s identity verified? (min 8 characters)"
+                  aria-label="Inventory identity verification evidence"
+                />
+              </label>
+            )}
           </div>
           <div className={styles.pagerActions}>
-            <button className={`${styles.button} ${styles.buttonPrimary}`} type="submit" disabled={busy}>
+            <button className={`${styles.button} ${styles.buttonPrimary}`} type="submit" disabled={busy || (inventoryNeedsEvidence && form.evidence.trim().length < 8)} title={inventoryNeedsEvidence && form.evidence.trim().length < 8 ? 'Provide identity verification evidence before changing a connected account brand' : undefined}>
               {busy ? 'Saving…' : form.id ? 'Save inventory record' : 'Add inventory record'}
             </button>
-            <span className={styles.footnote}>Linking an existing connected account does not create metrics or publishing destinations. Duplicate provider accounts are rejected.</span>
+            <span className={styles.footnote}>Linking an existing connected account does not create metrics or publishing destinations. Changing a linked account’s brand requires owner-verified evidence and is recorded in the assignment audit. Duplicate provider accounts are rejected.</span>
           </div>
         </form>
       )}

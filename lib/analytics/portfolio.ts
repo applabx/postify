@@ -142,7 +142,7 @@ export async function loadPortfolioForOwner(
   const [brandRows, rawAccounts, inventoryRows, states, latestRuns, metricRows] = await Promise.all([
     prisma.brand.findMany({
       where: { ownerId: owner.id },
-      select: { id: true, key: true, name: true, ownerId: true, isActive: true },
+      select: { id: true, key: true, name: true, ownerId: true, isActive: true, isArchived: true },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
     }),
     prisma.socialAccount.findMany({
@@ -431,7 +431,7 @@ export async function loadPortfolioForOwner(
     summary,
     brands: brandOptions,
     assignableBrands: brandRows
-      .filter(brand => brand.ownerId === owner.id && brand.isActive)
+      .filter(brand => brand.ownerId === owner.id && brand.isActive && !brand.isArchived)
       .map(brand => ({ id: brand.id, key: brand.key, name: brand.name })),
     platforms: [...platformSet].sort(),
   }

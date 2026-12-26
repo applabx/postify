@@ -15,9 +15,11 @@ export const dynamic = 'force-dynamic'
 const NO_STORE = { 'Cache-Control': 'no-store' }
 
 // PATCH /api/brands/assign — assign an owned social account to an owned brand
-// (or unassign it). This changes analytics grouping only; publishing
-// destinations are untouched. Accounts referenced by an OpenClaw internal brand
-// mapping cannot be moved to a different brand key.
+// (or unassign it). Connected-account changes require `identityVerified: true`
+// plus human-readable `verificationEvidence`, which is persisted in the
+// append-only BrandAssignmentAudit table with the confirming owner snapshot.
+// This changes brand grouping only; publishing destinations, credentials and
+// OpenClaw mapping locks are untouched.
 export async function PATCH(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session?.user?.id) {
@@ -47,6 +49,8 @@ export async function PATCH(req: NextRequest) {
         accountIds: body.accountIds,
         inventoryIds: body.inventoryIds,
         brandId: brandId || null,
+        identityVerified: body.identityVerified,
+        verificationEvidence: body.verificationEvidence,
       })
       return NextResponse.json(result, { headers: NO_STORE })
     }
@@ -59,6 +63,8 @@ export async function PATCH(req: NextRequest) {
       ownerEmail: owner.email,
       accountId,
       brandId,
+      identityVerified: body.identityVerified,
+      verificationEvidence: body.verificationEvidence,
     })
     return NextResponse.json(result, { headers: NO_STORE })
   } catch (error) {

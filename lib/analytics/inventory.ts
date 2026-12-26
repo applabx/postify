@@ -1,6 +1,11 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '../prisma'
 import { openClawKeysForAccount, parseInternalBrands } from './brands'
+import {
+  auditSnapshotData,
+  BrandManagementError,
+  requireIdentityVerification,
+} from './brand-management'
 
 export const INVENTORY_PLATFORMS = [
   'LINKEDIN', 'FACEBOOK', 'INSTAGRAM', 'TWITTER', 'THREADS', 'BLUESKY',
@@ -31,6 +36,8 @@ export interface InventoryInput {
   postifyAccountId?: unknown
   notes?: unknown
   isArchived?: unknown
+  identityVerified?: unknown
+  verificationEvidence?: unknown
 }
 
 function textOrNull(value: unknown, maxLength: number): string | null {
@@ -116,21 +123,58 @@ async function assertOwnedBrand(brandId: string | null, ownerId: string): Promis
   if (!brandId) return null
   const brand = await prisma.brand.findFirst({
     where: { id: brandId, ownerId },
-    select: { id: true, key: true, name: true },
+    select: { id: true, key: true, name: true, isArchived: true },
   })
   if (!brand) throw new InventoryError('Brand not found.', 'brand_not_found', 404)
-  return brand
+  if (brand.isArchived) {
+    throw new InventoryError('This brand is archived. Reactivate it before assigning accounts.', 'brand_archived', 409)
+  }
+  return { id: brand.id, key: brand.key, name: brand.name }
 }
 
-async function assignLinkedAccountBrand(input: {
+function requireInventoryIdentityVerification(input: {
+  identityVerified?: unknown
+  verificationEvidence?: unknown
+}): string {
+  try {
+    return requireIdentityVerification(input)
+  } catch (error) {
+    if (error instanceof BrandManagementError) {
+      throw new InventoryError(error.message, error.code, error.status)
+    }
+    throw error
+  }
+}
+
+/**
+ * Prepares a linked-account brand mutation using the same owner-verification
+ * gate, OpenClaw lock and immutable audit snapshot as /api/brands/assign.
+ * Nothing is written here; callers persist the account update, audit row and
+ * inventory record in one transaction.
+ */
+async function prepareLinkedAccountBrandChange(input: {
   ownerId: string
   ownerEmail: string | null | undefined
-  account: { id: string; externalId: string; brandId: string | null }
-  targetBrand: { id: string; key: string } | null
+  account: {
+    id: string
+    name: string
+    platform: string
+    externalId: string
+    brandId: string | null
+  }
+  targetBrand: { id: string; key: string; name: string } | null
   internalBrands?: ReturnType<typeof parseInternalBrands>
-}): Promise<string | null> {
+  identityVerified?: unknown
+  verificationEvidence?: unknown
+  source: 'inventory_create' | 'inventory_update'
+}): Promise<{
+  brandId: string | null
+  auditData: ReturnType<typeof auditSnapshotData> | null
+}> {
   const targetBrandId = input.targetBrand?.id ?? null
-  if (input.account.brandId === targetBrandId) return targetBrandId
+  if (input.account.brandId === targetBrandId) {
+    return { brandId: targetBrandId, auditData: null }
+  }
   const internalBrands = input.internalBrands ?? parseInternalBrands()
   const lockedKeys = openClawKeysForAccount(input.ownerEmail, input.account, internalBrands)
   if (lockedKeys.length > 0 && input.targetBrand && !lockedKeys.includes(input.targetBrand.key)) {
@@ -140,11 +184,18 @@ async function assignLinkedAccountBrand(input: {
       409,
     )
   }
-  await prisma.socialAccount.update({
-    where: { id: input.account.id },
-    data: { brandId: targetBrandId },
+  const verificationEvidence = requireInventoryIdentityVerification(input)
+  const auditData = auditSnapshotData({
+    ownerId: input.ownerId,
+    ownerEmail: input.ownerEmail,
+    account: input.account,
+    action: input.targetBrand ? 'ASSIGN' : 'UNASSIGN',
+    brand: input.targetBrand,
+    openclawBrandKeys: lockedKeys,
+    verificationEvidence,
+    source: input.source,
   })
-  return targetBrandId
+  return { brandId: targetBrandId, auditData }
 }
 
 async function resolveLinkAccount(input: {
@@ -253,40 +304,57 @@ export async function createInventoryRecordForOwner(input: InventoryOwnerInput &
   }
   const requestedBrand = await assertOwnedBrand(brandIdInput, input.ownerId)
   let brandId = requestedBrand?.id ?? null
+  let linkedBrandChange: {
+    brandId: string | null
+    auditData: ReturnType<typeof auditSnapshotData> | null
+  } | null = null
   if (linked) {
-    const linkedBrand = linked.brandId
-      ? await prisma.brand.findFirst({ where: { id: linked.brandId, ownerId: input.ownerId }, select: { id: true, key: true, name: true } })
-      : null
     if (requestedBrand) {
-      brandId = await assignLinkedAccountBrand({
+      linkedBrandChange = await prepareLinkedAccountBrandChange({
         ownerId: input.ownerId,
         ownerEmail: input.ownerEmail,
         account: linked,
         targetBrand: requestedBrand,
         internalBrands: input.internalBrands,
+        identityVerified: input.identityVerified,
+        verificationEvidence: input.verificationEvidence,
+        source: 'inventory_create',
       })
+      brandId = linkedBrandChange.brandId
     } else {
+      const linkedBrand = linked.brandId
+        ? await prisma.brand.findFirst({ where: { id: linked.brandId, ownerId: input.ownerId }, select: { id: true } })
+        : null
       brandId = linkedBrand?.id ?? null
     }
   }
   const dedupeKey = inventoryDedupeKey({ platform, providerAccountId, profileUrl, handle, displayName })
   await assertDedupeAvailable(input.ownerId, platform, { dedupeKey, providerAccountId, profileUrl, handle })
   try {
-    return await prisma.accountInventory.create({
-      data: {
-        ownerId: input.ownerId,
-        brandId,
-        platform: platform as never,
-        accountType: accountType as never,
-        displayName,
-        handle,
-        profileUrl,
-        providerAccountId,
-        postifyAccountId: linked?.id ?? null,
-        dedupeKey,
-        notes,
-        isArchived: typeof input.isArchived === 'boolean' ? input.isArchived : false,
-      },
+    return await prisma.$transaction(async (tx) => {
+      if (linked && linkedBrandChange?.auditData) {
+        await tx.socialAccount.update({
+          where: { id: linked.id },
+          data: { brandId },
+        })
+        await tx.brandAssignmentAudit.create({ data: linkedBrandChange.auditData })
+      }
+      return tx.accountInventory.create({
+        data: {
+          ownerId: input.ownerId,
+          brandId,
+          platform: platform as never,
+          accountType: accountType as never,
+          displayName,
+          handle,
+          profileUrl,
+          providerAccountId,
+          postifyAccountId: linked?.id ?? null,
+          dedupeKey,
+          notes,
+          isArchived: typeof input.isArchived === 'boolean' ? input.isArchived : false,
+        },
+      })
     })
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -340,6 +408,10 @@ export async function updateInventoryRecordForOwner(input: InventoryOwnerInput &
     : (linked && input.accountType === undefined ? String(existing.accountType) : String(existing.accountType))
 
   let brandId = existing.brandId
+  let linkedBrandChange: {
+    brandId: string | null
+    auditData: ReturnType<typeof auditSnapshotData> | null
+  } | null = null
   if (input.brandId !== undefined) {
     const brandIdInput = typeof input.brandId === 'string' && input.brandId.trim() ? input.brandId.trim() : null
     if (input.brandId !== null && input.brandId !== '' && typeof input.brandId !== 'string') {
@@ -347,13 +419,17 @@ export async function updateInventoryRecordForOwner(input: InventoryOwnerInput &
     }
     const targetBrand = await assertOwnedBrand(brandIdInput, input.ownerId)
     if (linked) {
-      brandId = await assignLinkedAccountBrand({
+      linkedBrandChange = await prepareLinkedAccountBrandChange({
         ownerId: input.ownerId,
         ownerEmail: input.ownerEmail,
         account: linked,
         targetBrand,
         internalBrands: input.internalBrands,
+        identityVerified: input.identityVerified,
+        verificationEvidence: input.verificationEvidence,
+        source: 'inventory_update',
       })
+      brandId = linkedBrandChange.brandId
     } else {
       brandId = targetBrand?.id ?? null
     }
@@ -365,21 +441,30 @@ export async function updateInventoryRecordForOwner(input: InventoryOwnerInput &
   const dedupeKey = inventoryDedupeKey({ platform, providerAccountId, profileUrl, handle, displayName })
   await assertDedupeAvailable(input.ownerId, platform, { dedupeKey, providerAccountId, profileUrl, handle }, existing.id)
   try {
-    return await prisma.accountInventory.update({
-      where: { id: existing.id },
-      data: {
-        brandId,
-        platform: platform as never,
-        accountType: accountType as never,
-        displayName,
-        handle,
-        profileUrl,
-        providerAccountId,
-        postifyAccountId: linked?.id ?? null,
-        dedupeKey,
-        notes,
-        isArchived: shouldArchive,
-      },
+    return await prisma.$transaction(async (tx) => {
+      if (linked && linkedBrandChange?.auditData) {
+        await tx.socialAccount.update({
+          where: { id: linked.id },
+          data: { brandId },
+        })
+        await tx.brandAssignmentAudit.create({ data: linkedBrandChange.auditData })
+      }
+      return tx.accountInventory.update({
+        where: { id: existing.id },
+        data: {
+          brandId,
+          platform: platform as never,
+          accountType: accountType as never,
+          displayName,
+          handle,
+          profileUrl,
+          providerAccountId,
+          postifyAccountId: linked?.id ?? null,
+          dedupeKey,
+          notes,
+          isArchived: shouldArchive,
+        },
+      })
     })
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {

@@ -212,20 +212,24 @@ test('brand portfolio projection is owner-scoped and derives status from real re
     assert.equal((await archivedBrandAccountIds(owner)).size, 0)
 
     // Reassigning a free account moves grouping only and keeps OpenClaw locks.
+    const verifyInput = {
+      identityVerified: true,
+      verificationEvidence: 'Verified provider profile URL and Page ID for this owner account.',
+    }
     await assert.rejects(
       () => assignAccountBrandForOwner({
-        ownerId: owner.id, ownerEmail, accountId: mappedAccount.id, brandId: explicitBrand.id,
+        ownerId: owner.id, ownerEmail, accountId: mappedAccount.id, brandId: explicitBrand.id, ...verifyInput,
       }),
       /OpenClaw brand key/,
     )
     const reassigned = await assignAccountBrandForOwner({
       ownerId: owner.id, ownerEmail, accountId: expiredAccount.id, brandId: explicitBrand.id,
-      internalBrands: { [ocKey]: { ownerEmail, accounts: [] } },
+      internalBrands: { [ocKey]: { ownerEmail, accounts: [] } }, ...verifyInput,
     })
     assert.equal(reassigned.brandId, explicitBrand.id)
     await assignAccountBrandForOwner({
       ownerId: owner.id, ownerEmail, accountId: expiredAccount.id, brandId: null,
-      internalBrands: { [ocKey]: { ownerEmail, accounts: [] } },
+      internalBrands: { [ocKey]: { ownerEmail, accounts: [] } }, ...verifyInput,
     })
     assert.equal(otherAccount.id.length > 0, true)
   } finally {
@@ -514,7 +518,10 @@ test('brand settings validation, favourites and ordering are strict and owner-sc
     })
     const { assignAccountBrandForOwner } = await import('../lib/analytics/brand-management')
     await assert.rejects(
-      () => assignAccountBrandForOwner({ ownerId: owner.id, ownerEmail, accountId: assignableAccount.id, brandId: first.id, internalBrands: {} }),
+      () => assignAccountBrandForOwner({
+        ownerId: owner.id, ownerEmail, accountId: assignableAccount.id, brandId: first.id, internalBrands: {},
+        identityVerified: true, verificationEvidence: 'Verified provider profile and Page ID before assignment.',
+      }),
       expectBrandError('brand_archived', 409),
     )
     await updateBrandForOwner({ ownerId: owner.id, ownerEmail, brandId: first.id, isArchived: false, internalBrands: {} })

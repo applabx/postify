@@ -1,5 +1,18 @@
 # TODO.md
 
+## POSTIFY-BRAND-UX-01 hardening (2026-12-26)
+
+- [x] Branch `feat/postify-hardening-01` from production baseline `b8384f4`; production preserved read-only until release.
+- [x] Additive `BrandAssignmentAudit` migration (`20261227090000_brand_assignment_audit`) with no foreign keys and DB append-only triggers (`UPDATE`/`DELETE`/`TRUNCATE` rejected); applied locally to `postify`, `postify_test`, `postify_e2e`; Prisma validate clean.
+- [x] Server-enforced identity verification (`identityVerified: true` + 8–500 char evidence) and atomic audit persistence for single/bulk `/api/brands/assign`, linked inventory create/update, and brand-suggestion approvals; rejected attempts write nothing; OpenClaw locks, credentials and history preserved. Unlinked inventory-only changes remain evidence-free.
+- [x] Archived brands rejected with `409 brand_archived` on single/bulk/inventory assignment paths and excluded from `assignableBrands`.
+- [x] Read-only owner-scoped `GET /api/brands/assignments` (`accountId`, `brandId`, `limit`); no OAuth fields returned. Updated Unassigned admin, Brand Manager and inventory Edit UIs to collect evidence; entrypoint fails fast if `POSTIFY_INTERNAL_BRANDS` is set and backfill script is missing; runbook updated.
+- [x] Tests/gates: `tsc --noEmit` clean; lint gate 27/29; **377/377** local tests; webpack production build; worker build; local production-build Playwright E2E **108/108** checks, 0 console errors. Independent Sentinel retest **READY** (N1–N6 closed, 0 blockers; 4 nonblocking Low notes documented in HANDOFF/report).
+- [x] Fresh pre-deploy Coolify backup `wd3ycamia1euqftxxf7oyyr3` (7,815,294 bytes, 2026-12-26T10:09:49Z). Corrected pre-deploy production snapshot + hashes captured (accounts/credentials/inventory-link/publications) for post-deploy comparison.
+- [ ] Isolated backup restore blocked by infrastructure access: dump exists only on Coolify host internal volume; API cannot download dump; R2 backup disabled/empty; app server lacks `/data`, sudo, Docker. Owner action: provide authorised dump copy/read-only access + isolated Postgres target, then restore/verify. No production restore attempted.
+- [ ] Release/deploy via `phase-postify-hardening-01` auto-merge/CI/Container Scan/Release/Coolify; verify `/api/health` commit, migration applied, production hashes match baseline, audit endpoint `total:0`, no new publications; write consolidated closure report.
+- [ ] Nonblocking follow-ups (Low): brand deletion FK SetNull clears explicit brand without audit (owner-only; OpenClaw-key brands protected; production explicit assignments 0); hide archived brands in Brand Manager select; concurrency-safe previous-brand snapshot; blank-brand inventory Edit evidence field edge.
+
 ## POSTIFY-ANALYTICS-07 — Live GA4 activation, attribution reconciliation and conversion outcomes (2026-12-25)
 
 - [x] Verified actual production baseline: `60f264a589677fcd4160e0403f76975fc12be865`, fingerprint `969d37b6102111f8a32163e544a79ee7f76609312bea27d020a6ff9e5ac353eb`, latest migration `20261224091536_ga4_compat_columns_real`; db/redis/queue/worker healthy. Live state unchanged: 32 connected accounts, 27 analytics-active, 32/32 inventory, 10 OpenClaw effective brands covering 29 accounts, 3 Unclassified, 0 persisted explicit Brand rows, 0 websites, 0 authorized GA4 properties, 0 genuine GA4 rows; queue diagnostics raw 20 / resolved 20 / active unresolved 0; schedules active (social sync 00:00Z, GA4 sync 02:00Z, prewarm every 5 min).

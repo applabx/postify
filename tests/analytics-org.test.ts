@@ -72,6 +72,10 @@ test('brand architecture exposes effective OpenClaw/Unclassified groups and supp
     assert.equal(listed.accounts.find(account => account.id === free.id)?.effectiveBrandSource, 'default')
 
     // Bulk assign: unlocked account moves, locked account is skipped, foreign ids are not leaked.
+    const bulkVerification = {
+      identityVerified: true,
+      verificationEvidence: 'Verified provider account IDs and owner sign-in for bulk analytics grouping.',
+    }
     const assigned = await assignAccountsBrandForOwner({
       ownerId: owner.id, ownerEmail,
       accountIds: [free.id, mapped.id, otherAccount.id],
@@ -79,7 +83,9 @@ test('brand architecture exposes effective OpenClaw/Unclassified groups and supp
       internalBrands: {
         'openclaw-org': { ownerEmail, accounts: [{ postifyAccountId: mapped.id, providerAccountId: mapped.externalId }] },
       },
+      ...bulkVerification,
     })
+    assert.equal(assigned.auditEventIds.length, 1, 'only the changed connected account is audited')
     assert.equal(assigned.updatedAccounts.length, 1)
     assert.equal(assigned.updatedAccounts[0].accountId, free.id)
     assert.equal(assigned.updatedAccounts[0].brandId, brandB.id)
@@ -96,6 +102,7 @@ test('brand architecture exposes effective OpenClaw/Unclassified groups and supp
       inventoryIds: [unconnected.id, linkedInventory.id],
       brandId: brandA.id,
       internalBrands: {},
+      ...bulkVerification,
     })
     assert.equal(inventoryAssigned.updatedInventory.length, 1)
     assert.equal(inventoryAssigned.updatedInventory[0].inventoryId, unconnected.id)
@@ -108,7 +115,7 @@ test('brand architecture exposes effective OpenClaw/Unclassified groups and supp
 
     // Assigning back to Unclassified is supported.
     const cleared = await assignAccountsBrandForOwner({
-      ownerId: owner.id, ownerEmail, accountIds: [free.id], brandId: null, internalBrands: {},
+      ownerId: owner.id, ownerEmail, accountIds: [free.id], brandId: null, internalBrands: {}, ...bulkVerification,
     })
     assert.equal(cleared.updatedAccounts.length, 1)
     assert.equal(cleared.updatedAccounts[0].brandId, null)

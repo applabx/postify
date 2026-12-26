@@ -49,6 +49,7 @@ export default function BrandManager({ onChanged }: { onChanged: () => void }) {
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [bulkBrandId, setBulkBrandId] = useState('')
+  const [bulkEvidence, setBulkEvidence] = useState('')
 
   const load = useCallback(async () => {
     try {
@@ -187,6 +188,8 @@ export default function BrandManager({ onChanged }: { onChanged: () => void }) {
         body: JSON.stringify({
           accountIds: [...selected],
           brandId: bulkBrandId || null,
+          identityVerified: true,
+          verificationEvidence: bulkEvidence.trim(),
         }),
       })
       const json = await res.json()
@@ -202,6 +205,7 @@ export default function BrandManager({ onChanged }: { onChanged: () => void }) {
         : ''
       setMessage(`Updated ${updated} account${updated === 1 ? '' : 's'} to ${targetLabel}. Publishing destinations unchanged; analytics caches invalidated.${skippedNote}`)
       setSelected(new Set())
+      setBulkEvidence('')
       await load()
       onChanged()
     } catch {
@@ -209,7 +213,7 @@ export default function BrandManager({ onChanged }: { onChanged: () => void }) {
     } finally {
       setBusy(false)
     }
-  }, [bulkBrandId, load, onChanged, selected])
+  }, [bulkBrandId, bulkEvidence, load, onChanged, selected])
 
   const platforms = useMemo(() => [...new Set(accounts.map(account => account.platform))].sort(), [accounts])
 
@@ -323,7 +327,11 @@ export default function BrandManager({ onChanged }: { onChanged: () => void }) {
                 {assignableBrands.map(brand => <option key={brand.id} value={brand.id}>{brand.name}</option>)}
               </select>
             </label>
-            <button className={`${styles.button} ${styles.buttonPrimary}`} type="button" disabled={busy || selected.size === 0} onClick={() => void bulkAssign()}>
+            <label className={styles.filterGroup} style={{ flex: '1 1 220px' }}>
+              <span className={styles.filterLabel}>Verification evidence (required for assignment)</span>
+              <input className={styles.input} value={bulkEvidence} maxLength={500} onChange={event => setBulkEvidence(event.target.value)} placeholder="How was account identity verified?" aria-label="Bulk assignment verification evidence" />
+            </label>
+            <button className={`${styles.button} ${styles.buttonPrimary}`} type="button" disabled={busy || selected.size === 0 || bulkEvidence.trim().length < 8} title={selected.size > 0 && bulkEvidence.trim().length < 8 ? 'Provide identity verification evidence before assigning accounts' : undefined} onClick={() => void bulkAssign()}>
               {busy ? 'Assigning…' : `Assign selected (${selected.size})`}
             </button>
             <button className={styles.button} type="button" disabled={selected.size === 0} onClick={() => setSelected(new Set())}>Clear</button>
