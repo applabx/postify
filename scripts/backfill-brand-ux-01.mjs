@@ -287,6 +287,7 @@ async function main() {
   const summary = {
     brandsCreated: [], brandsExisting: [], owners: [],
     inventoryLinked: 0, inventoryPreservedUnclassified: 0,
+    inventoryMetadataReconciled: 0,
     candidatesCreated: [], candidatesExisting: [], candidatesLinkedToExistingInventory: [],
   }
 
@@ -411,6 +412,21 @@ async function main() {
       }
     }
   }
+
+  // Linked inventory records represent connected accounts; clear stale
+  // onboarding candidate status/blockers. Unlinked candidate rows (including
+  // owner-edited blockers) are never touched.
+  const reconciledMetadata = await prisma.accountInventory.updateMany({
+    where: {
+      postifyAccountId: { not: null },
+      OR: [
+        { connectionStatus: { in: ['owner_action', 'externally_blocked', 'setup_required', 'deferred'] } },
+        { blockerMessage: { not: null } },
+      ],
+    },
+    data: { connectionStatus: 'connected', blockerMessage: null },
+  })
+  summary.inventoryMetadataReconciled = reconciledMetadata.count
 
   console.log(JSON.stringify({ ok: true, backfill: 'POSTIFY-BRAND-UX-01', ...summary }, null, 2))
 }

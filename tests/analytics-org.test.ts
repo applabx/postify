@@ -153,6 +153,7 @@ test('inventory bulk registration links existing connected accounts by provider 
         ownerId: owner.id, platform: 'LINKEDIN', accountType: 'PAGE', displayName: 'Pre-registered B',
         providerAccountId: accountB.externalId, dedupeKey: inventoryDedupeKey({ platform: 'LINKEDIN', providerAccountId: accountB.externalId, displayName: 'Connected b' }),
         notes: 'Manual record created before bulk registration',
+        connectionStatus: 'owner_action', blockerMessage: 'Stale onboarding blocker',
       },
     })
     // C has an archived linked inventory record: bulk registration must preserve it.
@@ -189,6 +190,8 @@ test('inventory bulk registration links existing connected accounts by provider 
     const linkedB = rows.find(row => row.id === preRegisteredB.id)!
     assert.equal(linkedB.postifyAccountId, accountB.id)
     assert.equal(linkedB.displayName, 'Pre-registered B', 'existing manual record metadata preserved on link')
+    assert.equal(linkedB.connectionStatus, 'connected', 'stale onboarding metadata reconciled on link')
+    assert.equal(linkedB.blockerMessage, null, 'stale blocker cleared on link')
     const archivedAfter = rows.find(row => row.id === archivedC.id)!
     assert.equal(archivedAfter.isArchived, true)
     assert.equal(archivedAfter.postifyAccountId, accountC.id)
@@ -200,6 +203,16 @@ test('inventory bulk registration links existing connected accounts by provider 
     assert.equal(second.skippedAlreadyRegistered, 3)
     assert.equal(second.skippedArchived, 1)
     assert.equal(await prisma.accountInventory.count({ where: { ownerId: owner.id } }), 4, 'repeat bulk registration is idempotent')
+    // Already-linked stale metadata is reconciled on the next bulk pass.
+    await prisma.accountInventory.update({
+      where: { id: linkedB.id },
+      data: { connectionStatus: 'owner_action', blockerMessage: 'Stale metadata after link' },
+    })
+    const third = await bulkRegisterConnectedAccountsForOwner({ ownerId: owner.id })
+    assert.equal(third.reconciled, 1)
+    const reconciledB = await prisma.accountInventory.findUniqueOrThrow({ where: { id: linkedB.id } })
+    assert.equal(reconciledB.connectionStatus, 'connected')
+    assert.equal(reconciledB.blockerMessage, null)
 
     // Duplicate provider identity is rejected rather than creating a second record.
     await assert.rejects(
