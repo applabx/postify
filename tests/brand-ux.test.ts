@@ -734,6 +734,48 @@ test('publisher blocks pending publications for archived brands without calling 
   }
 })
 
+test('backfill does not recreate onboarding candidates for already connected accounts', { skip }, async () => {
+  const { prisma } = await import('../lib/prisma')
+  const suffix = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`
+  const ownerEmail = `backfill-connected-${suffix}@test.invalid`
+  const owner = await prisma.user.create({ data: { email: ownerEmail, name: 'Backfill Connected Owner', emailVerified: new Date() } })
+  try {
+    const threads = await prisma.socialAccount.create({
+      data: {
+        userId: owner.id, platform: 'THREADS', accountType: 'PERSONAL',
+        externalId: `threads-connected-${suffix}`, name: 'AppLabx', handle: 'applabx.official',
+        accessToken: 'token', isActive: true,
+      },
+    })
+    const bluesky = await prisma.socialAccount.create({
+      data: {
+        userId: owner.id, platform: 'BLUESKY', accountType: 'PERSONAL',
+        externalId: `did:plc:backfill-${suffix}`, name: 'applabx.bsky.social', handle: 'applabx.bsky.social',
+        accessToken: 'token', isActive: true,
+      },
+    })
+    const internalBrands = JSON.stringify({
+      '9cv9': { ownerEmail, accounts: [] },
+      'applabx': { ownerEmail, accounts: [] },
+    })
+    const output = execFileSync(process.execPath, [path.join(process.cwd(), 'scripts/backfill-brand-ux-01.mjs')], {
+      env: { ...process.env, DATABASE_URL: dbUrl, POSTIFY_INTERNAL_BRANDS: internalBrands },
+      encoding: 'utf8',
+    })
+    const result = JSON.parse(output) as { ok: boolean; candidatesSkippedConnected: string[]; candidatesCreated: string[] }
+    assert.equal(result.ok, true)
+    assert.ok(result.candidatesSkippedConnected.includes(`threads:${threads.id}`))
+    assert.ok(result.candidatesSkippedConnected.includes(`bluesky:${bluesky.id}`))
+    assert.equal(result.candidatesCreated.some(key => key.startsWith('candidate:applabx:threads:')), false)
+    assert.equal(result.candidatesCreated.some(key => key.startsWith('candidate:applabx:bluesky:')), false)
+    const rows = await prisma.accountInventory.findMany({ where: { ownerId: owner.id } })
+    assert.equal(rows.some(row => row.platform === 'THREADS' && row.displayName === 'AppLabx' && !row.postifyAccountId), false)
+    assert.equal(rows.some(row => row.platform === 'BLUESKY' && !row.postifyAccountId), false)
+  } finally {
+    await prisma.user.delete({ where: { id: owner.id } })
+  }
+})
+
 test('backfill refuses to run when POSTIFY_INTERNAL_BRANDS is missing or empty', { skip }, async () => {
   const env: NodeJS.ProcessEnv = { ...process.env, DATABASE_URL: dbUrl }
   delete env.POSTIFY_INTERNAL_BRANDS
