@@ -28,6 +28,8 @@ Do not code in `/var/lib/oc-dev/cloud-projects/postify` (rolled-back OC-Dev copy
 
 `master` is protected by a GitHub ruleset (PR required, no force-push/deletion, **no bypass**). Merging to `master` deploys production automatically (Coolify GitHub App). Never push to `master`.
 
+Merge gates (POSTIFY-SEC-01): required checks `build`, `build-scan` and `independent-review`. The last one is posted only by the reviewer GitHub App, from `.github/workflows/independent-review.yml` loaded from master (`workflow_run`). It never runs branch code: it verifies the real CI and Container Scan runs, gitleaks on added lines, and dependency advisories. Routine paths merge on checks alone. Paths in `.github/CODEOWNERS` (workflows, scripts, Docker/deploy, package files, Prisma, auth/secrets/token storage, `app/api/oauth/`) also need the owner's approval in the GitHub web UI. A new push dismisses approvals. **No agent ever approves a PR, or uses the owner's `applabx` login to approve.**
+
 ## Dev services and environment (isolated, loopback only)
 
 - Postgres 17 `127.0.0.1:55450` — DBs `postify_claude_{dev,test}` (role `postify_claude`) and `postify_agent_{dev,test}` (role `postify_agent`). Roles cannot connect to each other's DBs.
@@ -91,7 +93,7 @@ Prisma schema/migrations, auth (`lib/auth.ts`, `middleware.ts`), token crypto (`
 - Merge to `master` → Coolify (GitHub App) source-builds and deploys `https://postify.applabx.com` (~1–2 min); `release.yml` also builds `ghcr.io/applabx/postify:<sha>` (its smoke step currently fails closed because production is not digest-pinned).
 - Verify after merge: `curl -s https://postify.applabx.com/api/health` → `commit` equals the merged SHA, all components healthy.
 - Cloudflare fronts the site; origin `178.105.157.205`. Coolify app `eehzi4dz98bay175wko3wqut` at `https://coolify.applabx.com`.
-- Coolify API access lives in exactly one place: GitHub Actions secret `COOLIFY_API_KEY` (used by `release.yml` and `scripts/pin-coolify-digest.sh`). Agents never hold it; they verify deploys via `/api/health` and the Release run.
+- Coolify API access lives in exactly one place: the deploy-only secret `COOLIFY_DEPLOY_TOKEN` in the GitHub `production` environment. Only `master` may use that environment, so branch workflows cannot read it. It is used by `release.yml` deploy-coolify and by `verify-coolify-access.yml` (manual, master only). Coolify 4.7 tokens are not app-scoped, so treat the token as able to deploy every app on that server. Agents never hold it; they verify deploys via `/api/health` and the Release run. Never add branch workflows that call Coolify. `pin-coolify-digest.sh`/`rollback.sh` need a write token, which only the owner holds.
 - Repo variable `PROD_REQUIRE_DIGEST=true` makes the Release smoke test fail until production is digest-pinned; that red run does not block the Coolify GitHub-App deploy. Judge deploys by `/api/health.commit`.
 - LinkedIn OAuth must request exactly `openid profile email w_member_social` until Community Management API approval is confirmed (test-pinned). Always build redirects with `redirectTo()` (`lib/redirect-url.ts`), never `req.url`.
 

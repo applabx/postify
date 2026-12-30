@@ -1,79 +1,66 @@
 name: Verify Coolify Access
 
-# Non-destructive verification of the COOLIFY_API_KEY secret: proves presence,
-# reachability, application UUID and token abilities WITHOUT printing the secret.
-# Never echoes the token, headers or response bodies that could contain it.
+# Non-destructive verification of the Coolify deploy credential. Never prints a
+# token, header or response body. Manual (workflow_dispatch) on master only:
+# branches no longer run it, and only master may use the "production"
+# environment that holds COOLIFY_DEPLOY_TOKEN.
+#
+# Probes use a UUID that does not exist, so nothing is deployed or changed:
+#   404 = the request passed the token's ability check, 403 = ability missing,
+#   401 = token unknown or revoked.
 
 on:
-  push:
-    branches: ['phase-**']
   workflow_dispatch:
+    inputs:
+      check_legacy:
+        description: "Also prove the superseded repository-level key is rejected"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
+env:
+  COOLIFY_URL: ${{ vars.COOLIFY_URL || 'https://coolify.applabx.com' }}
+  PROBE_UUID: does-not-exist-verification-probe
+
 jobs:
-  verify:
+  deploy-token:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    env:
+      TOKEN: ${{ secrets.COOLIFY_DEPLOY_TOKEN }}
+    steps:
+      - name: Deploy token is narrowest available (deploy only)
+        run: |
+          set -u
+          [ -n "$TOKEN" ] || { echo "::error::COOLIFY_DEPLOY_TOKEN missing in production environment"; exit 1; }
+          echo "token present: yes (value never printed)"
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$COOLIFY_URL/api/v1/health")
+          echo "GET  /api/v1/health -> $code"; [ "$code" = 200 ] || exit 1
+          probe() { curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X "$1" \
+            -H "Authorization: Bearer $TOKEN" -H 'Accept: application/json' -H 'Content-Type: application/json' "$COOLIFY_URL$2" ${3:+-d "$3"}; }
+          fail=0
+          d=$(probe POST "/api/v1/deploy?uuid=$PROBE_UUID" '{}');  echo "deploy ability      POST /deploy?uuid=<probe>        -> $d (want 404)"; [ "$d" = 404 ] || fail=1
+          r=$(probe GET  "/api/v1/applications/$PROBE_UUID");     echo "read ability        GET  /applications/<probe>       -> $r (want 403)"; [ "$r" = 403 ] || fail=1
+          w=$(probe PATCH "/api/v1/applications/$PROBE_UUID" '{}'); echo "write ability       PATCH /applications/<probe>      -> $w (want 403)"; [ "$w" = 403 ] || fail=1
+          s=$(probe GET  "/api/v1/applications/$PROBE_UUID/envs"); echo "sensitive read      GET  /applications/<probe>/envs  -> $s (want 403)"; [ "$s" = 403 ] || fail=1
+          [ $fail = 0 ] && echo "RESULT: deploy-only token verified" || { echo "::error::token abilities are not deploy-only"; exit 1; }
+
+  legacy-token:
+    if: github.ref == 'refs/heads/master' && inputs.check_legacy
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      COOLIFY_URL: ${{ vars.COOLIFY_URL || 'https://coolify.applabx.com' }}
-      COOLIFY_APP_UUID: ${{ vars.COOLIFY_APP_UUID || 'eehzi4dz98bay175wko3wqut' }}
-      COOLIFY_API_KEY: ${{ secrets.COOLIFY_API_KEY }}
+      LEGACY: ${{ secrets.COOLIFY_API_KEY }}
     steps:
-      - name: Secret presence (no value)
+      - name: Superseded repository-level key is rejected
         run: |
-          if [ -z "${COOLIFY_API_KEY}" ]; then
-            echo "::error::COOLIFY_API_KEY is empty at workflow scope (push event)"
-            exit 1
-          fi
-          echo "COOLIFY_API_KEY present: yes (length ${#COOLIFY_API_KEY}, value never printed)"
-
-      - name: Coolify reachability
-        run: |
-          set -o pipefail
-          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$COOLIFY_URL/api/v1/health")
-          echo "GET /api/v1/health -> $code"
-          [ "$code" = "200" ] || { echo "::error::Coolify is not reachable"; exit 1; }
-
-      - name: Application UUID resolves with this token (read ability)
-        run: |
-          set -o pipefail
-          code=$(curl -s -o /tmp/app.json -w '%{http_code}' --max-time 20 \
-            -H "Authorization: Bearer $COOLIFY_API_KEY" \
-            -H 'Accept: application/json' \
-            "$COOLIFY_URL/api/v1/applications/$COOLIFY_APP_UUID")
-          echo "GET /api/v1/applications/$COOLIFY_APP_UUID -> $code"
-          if [ "$code" = "200" ]; then
-            python3 -c "import json; a=json.load(open('/tmp/app.json')); print('application name:', a.get('name')); print('build pack:', a.get('build_pack')); print('fqdn:', a.get('fqdn')); print('git branch:', a.get('git_branch'))"
-          elif [ "$code" = "401" ] || [ "$code" = "403" ]; then
-            echo "::error::token rejected (401/403) — wrong token or missing read ability"; exit 1
-          elif [ "$code" = "404" ]; then
-            echo "::error::application UUID not found — check COOLIFY_APP_UUID"; exit 1
-          else
-            echo "::error::unexpected status $code"; exit 1
-          fi
-
-      - name: Token has deploy ability (non-destructive probe)
-        run: |
-          # Deploying to a non-existent UUID: 404 means the request passed the
-          # ability check, 401/403 means the token cannot deploy. Nothing is deployed.
+          if [ -z "$LEGACY" ]; then echo "RESULT: legacy repository secret is deleted"; exit 0; fi
           code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST \
-            -H "Authorization: Bearer $COOLIFY_API_KEY" \
-            -H 'Content-Type: application/json' \
-            -d '{}' \
-            "$COOLIFY_URL/api/v1/deploy?uuid=does-not-exist-verification-probe")
-          echo "POST /api/v1/deploy?uuid=<probe> -> $code"
-          case "$code" in
-            404) echo "deploy ability: present (request passed authorization)";;
-            401|403) echo "::error::token lacks deploy ability ($code)"; exit 1;;
-            *) echo "::warning::unexpected status $code — inspect manually";;
-          esac
-
-      - name: Summary
-        run: |
-          echo "### Coolify access verified" >> "$GITHUB_STEP_SUMMARY"
-          echo "- secret present (value not shown)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- endpoint reachable" >> "$GITHUB_STEP_SUMMARY"
-          echo "- application UUID readable" >> "$GITHUB_STEP_SUMMARY"
-          echo "- deploy ability probed non-destructively" >> "$GITHUB_STEP_SUMMARY"
+            -H "Authorization: Bearer $LEGACY" -H 'Content-Type: application/json' -d '{}' \
+            "$COOLIFY_URL/api/v1/deploy?uuid=$PROBE_UUID")
+          echo "legacy key POST /deploy?uuid=<probe> -> $code (want 401)"
+          [ "$code" = 401 ] && echo "RESULT: legacy key rejected (revoked)" || { echo "::error::legacy key is still accepted by Coolify"; exit 1; }

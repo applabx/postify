@@ -1,0 +1,35 @@
+# Owner approval is required ONLY for these high-risk paths (ruleset
+# "protect-master": require code owner review, 0 general approvals, stale
+# approvals dismissed, most recent push must be approved). Every other path is
+# routine and merges on the required checks alone.
+# Approve in the GitHub web UI only. Agents never approve as a code owner.
+
+# CI/CD, review gate, this file, dependabot
+/.github/                          @applabx
+# Scripts run by workflows, deploy/rollback helpers, dev-env guard
+/scripts/                          @applabx
+# Build and deployment
+/Dockerfile*                       @applabx
+/docker-compose*                   @applabx
+/docker-entrypoint.sh              @applabx
+/start.sh                          @applabx
+/deploy.sh                         @applabx
+/next.config.*                     @applabx
+# Dependencies and the commands the required checks run
+/package.json                      @applabx
+/package-lock.json                 @applabx
+/.npmrc                            @applabx
+/eslint.config.*                   @applabx
+/tsconfig.json                     @applabx
+# Database schema and migrations
+/prisma/schema.prisma              @applabx
+/prisma/migrations/                @applabx
+# Authentication, authorisation, secrets, token storage
+/middleware.ts                     @applabx
+/lib/auth.ts                       @applabx
+/lib/authz.ts                      @applabx
+/lib/secrets.ts                    @applabx
+/lib/env.ts                        @applabx
+/lib/token-refresh.ts              @applabx
+/lib/analytics/ga4/auth.ts         @applabx
+/app/api/oauth/                    @applabx

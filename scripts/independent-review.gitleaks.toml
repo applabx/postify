@@ -1,0 +1,6 @@
+# Master-side gitleaks configuration for scripts/independent-review.py.
+# Branch content is never used as gitleaks configuration or ignore list.
+title = "postify independent review"
+
+[extend]
+useDefault = true
