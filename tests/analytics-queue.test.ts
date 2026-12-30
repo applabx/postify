@@ -61,6 +61,39 @@ test('analytics queue is separate from publishing and processes blocked syncs wi
   }
 })
 
+test('intelligence refresh schedule stays on the analytics queue and respects the disable flag', { skip, timeout: 20_000 }, async () => {
+  const {
+    createAnalyticsQueue,
+    registerIntelligenceSchedule,
+    ANALYTICS_INTELLIGENCE_REFRESH_JOB,
+  } = await import('../lib/analytics/queue')
+  const suffix = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`
+  const queue = createAnalyticsQueue(`postify:analytics-intel-schedule-${suffix}`)
+  const oldEnabled = process.env.ANALYTICS_INTELLIGENCE_ENABLED
+  const oldCron = process.env.ANALYTICS_INTELLIGENCE_CRON
+  try {
+    process.env.ANALYTICS_INTELLIGENCE_ENABLED = 'false'
+    await registerIntelligenceSchedule(queue)
+    let repeatables = await queue.getRepeatableJobs()
+    assert.equal(repeatables.some(job => job.name === ANALYTICS_INTELLIGENCE_REFRESH_JOB), false)
+
+    process.env.ANALYTICS_INTELLIGENCE_ENABLED = 'true'
+    process.env.ANALYTICS_INTELLIGENCE_CRON = '15 5 * * *'
+    await registerIntelligenceSchedule(queue)
+    repeatables = await queue.getRepeatableJobs()
+    const scheduled = repeatables.find(job => job.name === ANALYTICS_INTELLIGENCE_REFRESH_JOB)
+    assert.ok(scheduled)
+    assert.equal((scheduled as { cron?: string } | undefined)?.cron, '15 5 * * *')
+  } finally {
+    if (oldEnabled === undefined) delete process.env.ANALYTICS_INTELLIGENCE_ENABLED
+    else process.env.ANALYTICS_INTELLIGENCE_ENABLED = oldEnabled
+    if (oldCron === undefined) delete process.env.ANALYTICS_INTELLIGENCE_CRON
+    else process.env.ANALYTICS_INTELLIGENCE_CRON = oldCron
+    await queue.obliterate({ force: true }).catch(() => {})
+    await queue.close().catch(() => {})
+  }
+})
+
 after(async () => {
   if (!dbUrl) return
   const { prisma } = await import('../lib/prisma')

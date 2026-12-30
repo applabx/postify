@@ -987,3 +987,34 @@
 @media (max-width: 700px) {
   .trafficMetricRow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ── Intelligence workspace ────────────────────────────────────────────── */
+.intelTabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border-radius: 8px; background: #f4f4f8; margin-bottom: 10px; width: fit-content; max-width: 100%; }
+.intelToolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-bottom: 10px; }
+.intelKpiGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.intelPills { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.intelMeta { font-size: 11px; line-height: 1.45; color: var(--text3); overflow-wrap: anywhere; }
+.intelSummary { margin: 0 0 8px; font-size: 12.5px; line-height: 1.55; color: var(--text); }
+.intelMetaGrid { display: grid; grid-template-columns: minmax(120px, max-content) 1fr; gap: 5px 12px; font-size: 11.5px; line-height: 1.45; margin-top: 6px; }
+.intelMetaGrid > span:nth-child(odd) { color: var(--text3); }
+.intelMetaGrid > strong { font-weight: 550; color: var(--text); overflow-wrap: anywhere; }
+.intelGrid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+.intelGrid2 .card { margin-bottom: 0; }
+.intelCardList { display: flex; flex-direction: column; gap: 8px; }
+.intelItem { border: 1px solid var(--border); border-radius: 9px; padding: 10px; background: #fff; min-width: 0; }
+.intelItemHead { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-start; justify-content: space-between; margin-bottom: 4px; }
+.intelItemTitle { font-size: 12.5px; font-weight: 650; color: var(--text); line-height: 1.4; overflow-wrap: anywhere; }
+.intelReviewRow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.intelWeightList { display: flex; flex-direction: column; gap: 6px; }
+.intelWeightRow { display: grid; grid-template-columns: minmax(120px, 1.4fr) 1fr 56px; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text2); }
+.intelWeightRow strong { text-align: right; font-variant-numeric: tabular-nums; color: var(--text); font-size: 11.5px; }
+.intelWeightRow em { font-style: normal; color: var(--text3); font-size: 10px; }
+.intelBarTrack { height: 6px; border-radius: 3px; background: #eeeef5; overflow: hidden; }
+.intelBarFill { height: 100%; border-radius: 3px; background: var(--accent); opacity: 0.8; }
+.intelBarFill[style*="width: 0%"] { opacity: 0; }
+.sectionTitle { font-size: 10.5px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text3); margin: 8px 0 5px; }
+@media (max-width: 700px) {
+  .intelMetaGrid { grid-template-columns: 1fr; gap: 2px; }
+  .intelMetaGrid > span:nth-child(odd) { margin-top: 4px; }
+  .intelWeightRow { grid-template-columns: minmax(96px, 1fr) 1fr 48px; }
+}
