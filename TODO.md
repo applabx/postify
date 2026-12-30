@@ -7,7 +7,7 @@
 - [x] Added `lib/test-db-guard.ts` wired into `lib/prisma.ts`: test-runner Prisma connections reject non-local `TEST_DATABASE_URL`/`DATABASE_URL` hosts by default (targeted guard for direct `tsx --test` runs bypassing `scripts/check-dev-env.cjs`), explicit `POSTIFY_ALLOW_REMOTE_TEST_DB=1` override only for isolated remote fixtures; CI/local loopback DBs unaffected.
 - [x] Validation: `tsc --noEmit` clean; `npm run lint:gate` 27/29; full local regression **389/389 pass, 0 fail, 0 skipped**; webpack production build and worker build pass. GA4 remains permission-blocked (not retried); existing daily local PostgreSQL backups preserved, S3 off-site/restore gaps unchanged (no restore/deletion).
 - [ ] Owner action for external delivery: configure `ANALYTICS_REPORT_EMAIL_TO` (+ existing SMTP) and/or `ANALYTICS_ALERT_TELEGRAM_BOT_TOKEN` + `ANALYTICS_ALERT_TELEGRAM_CHAT_ID` in Coolify, restart, and optionally verify first daily briefing/alert. No unauthorized recipients.
-- [ ] Deploy `phase-analytics/analytics-08` via auto-merge/CI/Release/Coolify and verify production `/api/health` revision + new read-only routes behavior. (Production revision recorded after deployment.)
+- [x] Merged via PR #141 (`f5f6ce3dcd5d0f127841cea4a44a05b2059d1693`) and deployed; production `/api/health` verified healthy on `f5f6ce3`, fingerprint `fc25accf931faabc22bd7f171f4e1169eb996f2d65bc3903c1442dfa95806ff4`, latest migration `20261227090000_brand_assignment_audit`, db/redis/queue/worker healthy. Public checks: owner `/api/analytics/reports` redirects to login (307); internal `/api/internal/analytics/reports` fails closed 401 `no-store` without service bearer. No live publication, outbound email, Telegram message, restore or backup deletion.
 
 # TODO.md
 
