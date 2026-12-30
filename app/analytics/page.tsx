@@ -9,7 +9,7 @@ import { loadBrandPortfolio } from '@/lib/brand-portfolio'
 
 export const dynamic = 'force-dynamic'
 
-const VIEWS = ['overview', 'brands', 'content', 'traffic', 'accounts', 'operations'] as const
+const VIEWS = ['overview', 'brands', 'content', 'traffic', 'accounts', 'operations', 'intelligence'] as const
 
 function firstValue(value: string | string[] | undefined): string | null {
   if (typeof value === 'string') return value

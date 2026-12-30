@@ -40,6 +40,8 @@ model User {
   brandSuggestionDecisions BrandSuggestionDecision[]
   utmConfigurations        UtmConfiguration[]
   utmLinks                 UtmLink[]
+  intelligenceRecommendations IntelligenceRecommendation[]
+  intelligenceReviewEvents   IntelligenceReviewEvent[]
 }
 
 // A connected social platform account (e.g. one LinkedIn Page, one Facebook Group)
@@ -899,4 +901,69 @@ model UtmLink {
   @@unique([ownerId, utmContent, canonicalKey], map: "UtmLink_owner_content_canonical_key")
   @@index([ownerId, utmContent], map: "UtmLink_owner_content_idx")
   @@index([ownerId, platform, createdAt], map: "UtmLink_owner_platform_created_idx")
+}
+
+// ─── POSTIFY-ANALYTICS-09: Social intelligence & content opportunity engine ──
+// Persisted owner review state for deterministic, evidence-backed intelligence
+// recommendations. Recommendations themselves are derived from existing
+// analytics and content data; only the owner's review lifecycle and audit
+// events are stored here. Accepting or completing a recommendation NEVER
+// publishes content or changes provider permissions.
+model IntelligenceRecommendation {
+  id               String   @id @default(cuid())
+  ownerId          String
+  owner            User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  recommendationId String
+  recommendationType String
+  brandId          String?
+  brandKey         String?
+  brandName        String?
+  accountId        String?
+  platform         String?
+  title            String   @db.Text
+  summary          String   @db.Text
+  action           String   @db.Text
+  status           String   @default("NEW") // NEW | REVIEWED | ACCEPTED | REJECTED | DISMISSED | EXPIRED | COMPLETED
+  evidenceHash     String
+  score            Float?
+  confidence       Float?
+  priority         String?
+  evidence         Json?
+  firstSeenAt      DateTime @default(now())
+  lastSeenAt       DateTime @default(now())
+  reviewedAt       DateTime?
+  completedAt      DateTime?
+  expiresAt        DateTime?
+  linkedContentId  String?
+  linkedPostId     String?
+  metadata         Json?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([ownerId, recommendationId])
+  @@index([ownerId, status])
+  @@index([ownerId, brandId, status])
+  @@index([ownerId, reviewedAt])
+  @@index([ownerId, linkedContentId])
+}
+
+// Append-only owner review history for intelligence recommendations. Powers
+// future evaluation of acceptance/completion, subsequent content outcomes and
+// false-positive review without self-modifying scoring weights.
+model IntelligenceReviewEvent {
+  id               String   @id @default(cuid())
+  ownerId          String
+  owner            User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  recommendationId String
+  fromStatus       String?
+  toStatus         String
+  note             String?  @db.Text
+  evidenceHash     String?
+  actorType        String   @default("OWNER")
+  actorId          String?
+  metadata         Json?
+  createdAt        DateTime @default(now())
+
+  @@index([ownerId, recommendationId, createdAt])
+  @@index([ownerId, createdAt])
 }

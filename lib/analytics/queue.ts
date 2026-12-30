@@ -14,6 +14,8 @@ import { Ga4Error, getGa4AuthStatus } from './ga4/auth'
 import { Ga4SyncError, syncWebsiteGa4 } from './ga4/sync'
 import { hostnameMatchesWebsite } from './ga4/schema'
 import { getReportDeliveryConfig, isReportPreset, runScheduledReports, type ReportPreset } from './reports'
+import { getIntelligenceConfig } from './intelligence/config'
+import { runScheduledIntelligenceRefresh } from './intelligence/service'
 import type { AnalyticsSyncMode } from './types'
 
 export const ANALYTICS_SYNC_JOB = 'analytics-sync-account'
@@ -23,6 +25,7 @@ export const ANALYTICS_GA4_SYNC_ALL_JOB = 'analytics-ga4-sync-all'
 export const ANALYTICS_WARM_JOB = 'analytics-warm-dashboard'
 export const ANALYTICS_WARM_ALL_JOB = 'analytics-warm-all'
 export const ANALYTICS_REPORT_JOB = 'analytics-report'
+export const ANALYTICS_INTELLIGENCE_REFRESH_JOB = 'analytics-intelligence-refresh'
 export const ANALYTICS_BACKOFF = 'postify-analytics'
 
 const MAX_RETRY_BACKOFF_MS = 15 * 60 * 1000
@@ -409,6 +412,17 @@ export function registerAnalyticsProcessor(queue: Bull.Queue = getAnalyticsQueue
     }
   })
 
+  queue.process(ANALYTICS_INTELLIGENCE_REFRESH_JOB, async (job) => {
+    const requestedOwners = Number(job.data?.maxOwners)
+    const config = getIntelligenceConfig(process.env)
+    const result = await runScheduledIntelligenceRefresh({
+      maxOwners: Number.isFinite(requestedOwners) && requestedOwners > 0
+        ? Math.min(Math.floor(requestedOwners), config.maxOwnersPerRun)
+        : config.maxOwnersPerRun,
+    })
+    return result
+  })
+
   queue.on('failed', (job, err) => {
     console.error(`[AnalyticsQueue] Job ${job.id} failed: ${sanitizeAnalyticsError(err)}`)
     safeCaptureException(err, { phase: 'analytics-job-failed', jobId: String(job.id) })
@@ -626,11 +640,37 @@ export async function registerReportSchedules(queue: Bull.Queue = getAnalyticsQu
   }
 }
 
+
+export async function registerIntelligenceSchedule(queue: Bull.Queue = getAnalyticsQueue()): Promise<void> {
+  if (process.env.ANALYTICS_INTELLIGENCE_ENABLED === 'false') {
+    console.log('[Analytics] Intelligence refresh scheduler disabled via ANALYTICS_INTELLIGENCE_ENABLED=false')
+    return
+  }
+  const cron = process.env.ANALYTICS_INTELLIGENCE_CRON?.trim() || '30 6 * * *'
+  try {
+    await queue.add(
+      ANALYTICS_INTELLIGENCE_REFRESH_JOB,
+      {},
+      {
+        repeat: { cron },
+        jobId: 'postify-analytics-intelligence-refresh',
+        attempts: 1,
+        removeOnComplete: 20,
+        removeOnFail: 20,
+      },
+    )
+    console.log(`[Analytics] Intelligence refresh scheduler registered (${cron})`)
+  } catch (err) {
+    console.error(`[Analytics] Could not register intelligence schedule: ${sanitizeAnalyticsError(err)}`)
+  }
+}
+
 export async function registerAnalyticsWorker(queue: Bull.Queue = getAnalyticsQueue()): Promise<Bull.Queue> {
   registerAnalyticsProcessor(queue)
   await registerAnalyticsSchedule(queue)
   await registerGa4Schedule(queue)
   await registerAnalyticsWarmSchedule(queue)
   await registerReportSchedules(queue)
+  await registerIntelligenceSchedule(queue)
   return queue
 }

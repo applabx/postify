@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import dynamic from 'next/dynamic'
 import { PLATFORMS } from '@/lib/platforms'
 import { addDaysIso, todayUtc } from '@/lib/analytics/dates'
 import { formatDayLabel } from '@/lib/day-label'
@@ -21,6 +22,15 @@ import ContentWorkspace from './content-workspace'
 import TrafficWorkspace from './traffic-workspace'
 import BrandSuggestionsPanel from './brand-suggestions'
 import { Ga4WebsiteSettingsPanel, UtmSettingsPanel } from './ga4-settings'
+
+const IntelligenceWorkspace = dynamic(() => import('./intelligence-workspace'), {
+  ssr: false,
+  loading: () => (
+    <div className={styles.card}>
+      <div className={styles.empty}>Loading intelligence workspace…</div>
+    </div>
+  ),
+})
 
 const PRIMARY_KPIS: Array<AnalyticsMetricSummary['metricKey']> = [
   'FOLLOWERS',
@@ -625,6 +635,7 @@ const WORKSPACE_VIEWS = [
   { key: 'traffic', label: 'Traffic & conversions' },
   { key: 'accounts', label: 'Accounts & inventory' },
   { key: 'operations', label: 'Operations' },
+  { key: 'intelligence', label: 'Intelligence' },
 ] as const
 type WorkspaceView = typeof WORKSPACE_VIEWS[number]['key']
 
@@ -1399,6 +1410,19 @@ export default function AnalyticsClient({
           filters={contentFilters}
           brands={data.options.brands}
           onViewAccount={navigateAccount}
+        />
+      )}
+
+      {view === 'intelligence' && (
+        <IntelligenceWorkspace
+          key={`intelligence-${filters.from}|${filters.to}|${filters.brandId}|${filters.platform}|${filters.accountId}`}
+          filters={{
+            from: filters.from || data.period.from,
+            to: filters.to || data.period.to,
+            brandId: filters.brandId,
+            platform: filters.platform,
+            accountId: filters.accountId,
+          }}
         />
       )}
 
