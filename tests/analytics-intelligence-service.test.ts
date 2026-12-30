@@ -281,6 +281,76 @@ test('intelligence snapshot, reviews, outcomes, brand isolation and read-only in
     assert.ok(refresh.opportunities > 0)
     assert.equal(await prisma.post.count({ where: { userId: owner.id } }), postsBefore)
 
+    // 4b) Complete lifecycle coverage: REVIEWED, REJECTED, COMPLETED and SYSTEM expiry,
+    // preserving append-only history and never creating publishing side effects.
+    const secondOpportunity = afterDismiss.opportunities.find(item => item.id !== firstOpportunity.id)
+    assert.ok(secondOpportunity)
+    const reviewed = await reviewIntelligenceRecommendation({
+      owner: { id: owner.id, email: owner.email, name: owner.name },
+      recommendationId: secondOpportunity.id,
+      action: 'REVIEWED',
+      note: 'Reviewed by owner.',
+      now: NOW,
+      env,
+    })
+    assert.equal(reviewed.status, 'REVIEWED')
+    const rejected = await reviewIntelligenceRecommendation({
+      owner: { id: owner.id, email: owner.email, name: owner.name },
+      recommendationId: secondOpportunity.id,
+      action: 'REJECTED',
+      note: 'Not a fit.',
+      now: NOW,
+      env,
+    })
+    assert.equal(rejected.status, 'REJECTED')
+    assert.equal(rejected.event?.fromStatus, 'REVIEWED')
+    const completed = await reviewIntelligenceRecommendation({
+      owner: { id: owner.id, email: owner.email, name: owner.name },
+      recommendationId: secondOpportunity.id,
+      action: 'COMPLETED',
+      note: 'Handled manually.',
+      now: NOW,
+      env,
+    })
+    assert.equal(completed.status, 'COMPLETED')
+    assert.equal(completed.event?.fromStatus, 'REJECTED')
+    assert.ok(completed.completedAt)
+
+    const reopened = await reviewIntelligenceRecommendation({
+      owner: { id: owner.id, email: owner.email, name: owner.name },
+      recommendationId: firstOpportunity.id,
+      action: 'REVIEWED',
+      note: 'Reopened for expiry verification.',
+      now: NOW,
+      env,
+    })
+    assert.equal(reopened.status, 'REVIEWED')
+    await prisma.intelligenceRecommendation.update({
+      where: { ownerId_recommendationId: { ownerId: owner.id, recommendationId: firstOpportunity.id } },
+      data: { expiresAt: new Date('2026-12-29T00:00:00.000Z') },
+    })
+    const expiryRefresh = await refreshIntelligenceForOwner({
+      owner: { id: owner.id, email: owner.email, name: owner.name },
+      now: NOW,
+      env,
+      includeAi: false,
+    })
+    assert.ok(expiryRefresh.expired >= 1)
+    const expiredRow = await prisma.intelligenceRecommendation.findUnique({
+      where: { ownerId_recommendationId: { ownerId: owner.id, recommendationId: firstOpportunity.id } },
+    })
+    assert.equal(expiredRow?.status, 'EXPIRED')
+    const lifecycleHistory = await loadReviewHistory(owner.id, 50)
+    const secondHistory = lifecycleHistory.filter(event => event.recommendationId === secondOpportunity.id)
+    assert.deepEqual(
+      secondHistory.map(event => [event.fromStatus, event.toStatus]).slice(0, 3),
+      [['REJECTED', 'COMPLETED'], ['REVIEWED', 'REJECTED'], ['NEW', 'REVIEWED']],
+    )
+    assert.ok(lifecycleHistory.some(event => event.recommendationId === firstOpportunity.id && event.toStatus === 'EXPIRED' && event.actorType === 'SYSTEM'))
+    assert.ok(lifecycleHistory.filter(event => event.recommendationId === firstOpportunity.id).length >= 4)
+    assert.equal(await prisma.post.count({ where: { userId: owner.id } }), postsBefore)
+    assert.equal(await prisma.postTarget.count({ where: { post: { userId: owner.id } } }), targetsBefore)
+
     // 5) Internal OpenClaw read-only API: auth, allowlist, brand isolation, no publishing grant.
     const secret = `intel-internal-secret-${suffix}`
     const internalBrandKey = `internal-alpha-${suffix}`

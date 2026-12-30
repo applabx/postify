@@ -103,18 +103,18 @@ export function resolveReportPeriod(preset: ReportPreset, now: Date = new Date()
       timezone: 'UTC',
     }
   }
-  const currentMonthStart = `${yesterday.slice(0, 7)}-01`
-  const previousTo = addDaysIso(currentMonthStart, -1)
-  const previousFrom = `${previousTo.slice(0, 7)}-01`
   const from = `${yesterday.slice(0, 7)}-01`
+  const days = daysInclusive(from, yesterday)
+  const previousTo = addDaysIso(from, -1)
+  const previousFrom = addDaysIso(previousTo, -(days - 1))
   return {
     preset,
     periodKey: from.slice(0, 7),
     label: `Monthly — ${from.slice(0, 7)}`,
     from,
     to: yesterday,
-    days: daysInclusive(from, yesterday),
-    previous: { from: previousFrom, to: previousTo, days: daysInclusive(previousFrom, previousTo) },
+    days,
+    previous: { from: previousFrom, to: previousTo, days },
     timezone: 'UTC',
   }
 }
