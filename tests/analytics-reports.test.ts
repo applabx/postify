@@ -188,14 +188,20 @@ test('report periods end yesterday and use equal-length preceding windows', () =
   const monthly = resolveReportPeriod('monthly', NOW)
   assert.equal(monthly.from, '2026-12-01')
   assert.equal(monthly.to, '2026-12-29')
-  assert.equal(monthly.previous.from, '2026-11-01')
-  assert.equal(monthly.previous.to, '2026-11-30')
+  assert.equal(monthly.days, 29)
+  assert.deepEqual(monthly.previous, { from: '2026-11-02', to: '2026-11-30', days: 29 })
   assert.equal(monthly.periodKey, '2026-12')
 
   const firstDay = resolveReportPeriod('monthly', new Date('2026-01-01T07:00:00.000Z'))
   assert.equal(firstDay.from, '2025-12-01')
   assert.equal(firstDay.to, '2025-12-31')
+  assert.deepEqual(firstDay.previous, { from: '2025-10-31', to: '2025-11-30', days: 31 })
   assert.equal(firstDay.periodKey, '2025-12')
+
+  const february = resolveReportPeriod('monthly', new Date('2026-03-01T07:00:00.000Z'))
+  assert.equal(february.from, '2026-02-01')
+  assert.equal(february.to, '2026-02-28')
+  assert.deepEqual(february.previous, { from: '2026-01-04', to: '2026-01-31', days: 28 })
 })
 
 test('report composition includes comparisons, content, freshness, coverage and aggregated alerts', () => {
