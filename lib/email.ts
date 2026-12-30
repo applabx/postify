@@ -1,5 +1,5 @@
 /**
- * lib/email.ts — Resend transactional email helper.
+ * lib/email.ts — SMTP transactional email helper.
  * Falls back to console.log in development when SMTP is not configured.
  */
 
@@ -15,6 +15,10 @@ const SMTP_USER = process.env.SMTP_USER
 const SMTP_PASS = process.env.SMTP_PASS
 const SMTP_FROM = process.env.SMTP_FROM || 'Postify <noreply@postify.app>'
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
+
+export function isSmtpConfigured(env: Record<string, string | undefined> = process.env): boolean {
+  return Boolean(env.SMTP_HOST?.trim() && env.SMTP_USER?.trim() && env.SMTP_PASS?.trim())
+}
 
 export async function sendEmail({ to, subject, html }: SendEmailOptions): Promise<void> {
   if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {

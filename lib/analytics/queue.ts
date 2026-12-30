@@ -13,6 +13,7 @@ import { autoRegisterMissingInventoryForAllOwners } from './inventory'
 import { Ga4Error, getGa4AuthStatus } from './ga4/auth'
 import { Ga4SyncError, syncWebsiteGa4 } from './ga4/sync'
 import { hostnameMatchesWebsite } from './ga4/schema'
+import { getReportDeliveryConfig, isReportPreset, runScheduledReports, type ReportPreset } from './reports'
 import type { AnalyticsSyncMode } from './types'
 
 export const ANALYTICS_SYNC_JOB = 'analytics-sync-account'
@@ -21,6 +22,7 @@ export const ANALYTICS_GA4_SYNC_JOB = 'analytics-ga4-sync-website'
 export const ANALYTICS_GA4_SYNC_ALL_JOB = 'analytics-ga4-sync-all'
 export const ANALYTICS_WARM_JOB = 'analytics-warm-dashboard'
 export const ANALYTICS_WARM_ALL_JOB = 'analytics-warm-all'
+export const ANALYTICS_REPORT_JOB = 'analytics-report'
 export const ANALYTICS_BACKOFF = 'postify-analytics'
 
 const MAX_RETRY_BACKOFF_MS = 15 * 60 * 1000
@@ -388,6 +390,25 @@ export function registerAnalyticsProcessor(queue: Bull.Queue = getAnalyticsQueue
     }
   })
 
+  queue.process(ANALYTICS_REPORT_JOB, async (job) => {
+    const preset = job.data?.preset
+    if (!isReportPreset(preset)) {
+      throw new AnalyticsSyncError('Report job has invalid preset.', 'invalid_job', 400)
+    }
+    const result = await runScheduledReports({ preset: preset as ReportPreset, env: process.env })
+    return {
+      preset: result.preset,
+      period: result.period,
+      owners: result.records.length,
+      deliveries: result.records.map(record => ({
+        ownerId: record.ownerId,
+        reportStored: record.reportStored,
+        email: record.email.status,
+        telegram: record.telegram.status,
+      })),
+    }
+  })
+
   queue.on('failed', (job, err) => {
     console.error(`[AnalyticsQueue] Job ${job.id} failed: ${sanitizeAnalyticsError(err)}`)
     safeCaptureException(err, { phase: 'analytics-job-failed', jobId: String(job.id) })
@@ -574,10 +595,42 @@ export async function registerAnalyticsWarmSchedule(queue: Bull.Queue = getAnaly
   }
 }
 
+export async function registerReportSchedules(queue: Bull.Queue = getAnalyticsQueue()): Promise<void> {
+  const config = getReportDeliveryConfig(process.env)
+  if (!config.reportEnabled) {
+    console.log('[Analytics] Executive report scheduler disabled via ANALYTICS_REPORT_ENABLED=false')
+    return
+  }
+  const schedules: Array<{ preset: ReportPreset; cron: string }> = [
+    { preset: 'daily', cron: config.dailyCron },
+    { preset: 'weekly', cron: config.weeklyCron },
+    { preset: 'monthly', cron: config.monthlyCron },
+  ]
+  for (const schedule of schedules) {
+    try {
+      await queue.add(
+        ANALYTICS_REPORT_JOB,
+        { preset: schedule.preset },
+        {
+          repeat: { cron: schedule.cron },
+          jobId: `postify-analytics-report-${schedule.preset}`,
+          attempts: 1,
+          removeOnComplete: 10,
+          removeOnFail: 20,
+        },
+      )
+      console.log(`[Analytics] ${schedule.preset} report schedule registered (${schedule.cron})`)
+    } catch (err) {
+      console.error(`[Analytics] Could not register ${schedule.preset} report schedule: ${sanitizeAnalyticsError(err)}`)
+    }
+  }
+}
+
 export async function registerAnalyticsWorker(queue: Bull.Queue = getAnalyticsQueue()): Promise<Bull.Queue> {
   registerAnalyticsProcessor(queue)
   await registerAnalyticsSchedule(queue)
   await registerGa4Schedule(queue)
   await registerAnalyticsWarmSchedule(queue)
+  await registerReportSchedules(queue)
   return queue
 }

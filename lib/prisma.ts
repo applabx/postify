@@ -1,4 +1,7 @@
 import { PrismaClient } from '@prisma/client'
+import { assertSafeTestDatabase } from './test-db-guard'
+
+assertSafeTestDatabase()
 
 const globalForPrisma = globalThis as unknown as { prisma: PrismaClient }
 

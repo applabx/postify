@@ -1,3 +1,14 @@
+## POSTIFY-ANALYTICS-08 — Executive reporting, briefing, alert hygiene, OpenClaw read-only reports, test DB guard (2026-12-30)
+
+- [x] Verified production baseline `47aa08535aa425f66f97eb80f7315f8744f162cb` healthy; existing analytics dashboard/portfolio/content/freshness/read-only internal overview capabilities reused; no prior reporting implementation.
+- [x] Added executive report builder (`lib/analytics/reports.ts`): daily/weekly/monthly complete UTC windows with equal previous-period comparisons; multi-brand/platform comparisons; headline KPIs/coverage; diagnostics/top content/freshness/account coverage/publishing/alerts/caveats. No schema migration, no publishing/credential/brand/OpenClaw mapping changes, $0 incremental cost.
+- [x] Added analytics Bull repeatable report schedules (daily/weekly/monthly) with deterministic job ids and Redis-backed report storage; one consolidated daily briefing email via existing SMTP to explicit `ANALYTICS_REPORT_EMAIL_TO`; weekly/monthly stored/readable without extra email; aggregated Telegram time-sensitive alerts via dedicated ops bot env with fingerprint/cooldown dedupe and per-period delivery claims (missing store fails closed). No outbound delivery occurred during tests.
+- [x] Added read-only `GET /api/internal/analytics/reports` (service bearer + OpenClaw brand allowlist, no side effects/secrets/sibling accounts) and owner `GET /api/analytics/reports` (report + delivery config booleans only). Existing `/api/internal/analytics/overview` unchanged.
+- [x] Added `lib/test-db-guard.ts` wired into `lib/prisma.ts`: test-runner Prisma connections reject non-local `TEST_DATABASE_URL`/`DATABASE_URL` hosts by default (targeted guard for direct `tsx --test` runs bypassing `scripts/check-dev-env.cjs`), explicit `POSTIFY_ALLOW_REMOTE_TEST_DB=1` override only for isolated remote fixtures; CI/local loopback DBs unaffected.
+- [x] Validation: `tsc --noEmit` clean; `npm run lint:gate` 27/29; full local regression **389/389 pass, 0 fail, 0 skipped**; webpack production build and worker build pass. GA4 remains permission-blocked (not retried); existing daily local PostgreSQL backups preserved, S3 off-site/restore gaps unchanged (no restore/deletion).
+- [ ] Owner action for external delivery: configure `ANALYTICS_REPORT_EMAIL_TO` (+ existing SMTP) and/or `ANALYTICS_ALERT_TELEGRAM_BOT_TOKEN` + `ANALYTICS_ALERT_TELEGRAM_CHAT_ID` in Coolify, restart, and optionally verify first daily briefing/alert. No unauthorized recipients.
+- [ ] Deploy `phase-analytics/analytics-08` via auto-merge/CI/Release/Coolify and verify production `/api/health` revision + new read-only routes behavior. (Production revision recorded after deployment.)
+
 # TODO.md
 
 ## POSTIFY-BRAND-UX-01 hardening (2026-12-26)

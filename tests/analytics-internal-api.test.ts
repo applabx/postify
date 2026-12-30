@@ -80,10 +80,16 @@ test('internal analytics overview fails closed and returns only the authorized b
   try {
     const { NextRequest } = await import('next/server')
     const { GET } = await import('../app/api/internal/analytics/overview/route')
+    const { GET: getInternalReport } = await import('../app/api/internal/analytics/reports/route')
     const call = (query: string, auth?: string) => {
       const headers: Record<string, string> = {}
       if (auth !== undefined) headers.authorization = auth
       return GET(new NextRequest(`http://localhost/api/internal/analytics/overview${query}`, { headers }))
+    }
+    const callReport = (query: string, auth?: string) => {
+      const headers: Record<string, string> = {}
+      if (auth !== undefined) headers.authorization = auth
+      return getInternalReport(new NextRequest(`http://localhost/api/internal/analytics/reports${query}`, { headers }))
     }
 
     process.env.POSTIFY_INTERNAL_SERVICE_SECRET = ''
@@ -126,6 +132,33 @@ test('internal analytics overview fails closed and returns only the authorized b
     assert.equal(res.status, 404)
     const outside = await res.json()
     assert.equal(outside.error, 'account_brand_mismatch')
+
+    // Read-only internal executive reports reuse the same fail-closed service
+    // bearer + brand allowlist and never expose sibling accounts or tokens.
+    res = await callReport(`?brandId=${brandKey}&preset=daily`)
+    assert.equal(res.status, 401)
+    res = await callReport(`?brandId=${brandKey}&preset=hourly`, `Bearer ${SECRET}`)
+    assert.equal(res.status, 400)
+    const invalidPreset = await res.json()
+    assert.equal(invalidPreset.error, 'invalid_report_preset')
+    res = await callReport(`?brandId=not-configured&preset=weekly`, `Bearer ${SECRET}`)
+    assert.equal(res.status, 403)
+    res = await callReport(`?brandId=${brandKey}&preset=monthly`, `Bearer ${SECRET}`)
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+    const reportBody = await res.json()
+    assert.equal(reportBody.ok, true)
+    assert.equal(reportBody.brandId, brandKey)
+    assert.equal(reportBody.preset, 'monthly')
+    assert.equal(reportBody.report.preset, 'monthly')
+    assert.equal(reportBody.report.scope.accountCount, 1)
+    assert.equal(reportBody.report.brands.length, 1)
+    assert.equal(reportBody.report.brands[0].id, `openclaw:${brandKey}`)
+    assert.ok(Array.isArray(reportBody.report.headline))
+    assert.equal(reportBody.report.freshness.summary.accountsTotal, 1)
+    const reportSerialized = JSON.stringify(reportBody)
+    assert.ok(!reportSerialized.includes('secret-access-token-should-not-leak'))
+    assert.ok(!reportSerialized.includes('Other Account'), 'sibling account metadata is not exposed')
   } finally {
     if (oldSecret === undefined) delete process.env.POSTIFY_INTERNAL_SERVICE_SECRET
     else process.env.POSTIFY_INTERNAL_SERVICE_SECRET = oldSecret
